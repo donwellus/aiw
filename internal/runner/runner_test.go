@@ -368,6 +368,14 @@ func TestCollectBlocksAndUnblocksDependencies(t *testing.T) {
 	if len(record.DependsOn) != 1 || record.DependsOn[0] != "2" {
 		t.Fatalf("record depends_on = %v", record.DependsOn)
 	}
+	time.Sleep(2 * time.Millisecond)
+	if _, _, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	again, found := store.Get("folder", "1")
+	if !found || !again.UpdatedAt.Equal(record.UpdatedAt) {
+		t.Fatalf("bloqueio idêntico atualizou timestamp: antes=%s depois=%s", record.UpdatedAt, again.UpdatedAt)
+	}
 
 	if err := store.Put(state.TaskRecord{Source: "folder", ID: "2", Status: "succeeded", ContentHash: second.ContentHash}); err != nil {
 		t.Fatal(err)

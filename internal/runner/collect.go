@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/donwellus/aiw/internal/dependency"
@@ -196,8 +197,24 @@ func (r *Runner) markBlocked(task *source.Task, result dependency.Result) error 
 			record.DependsOn = append([]string(nil), current.DependsOn...)
 		}
 		record.RunID = current.RunID
+		if sameBlockedRecord(current, record) {
+			return nil
+		}
 	}
 	return r.store.Put(record)
+}
+
+func sameBlockedRecord(left, right state.TaskRecord) bool {
+	return left.Key == right.Key &&
+		left.Source == right.Source &&
+		left.ID == right.ID &&
+		left.Title == right.Title &&
+		left.Status == right.Status &&
+		left.RunID == right.RunID &&
+		left.ContentHash == right.ContentHash &&
+		slices.Equal(left.DependsOn, right.DependsOn) &&
+		slices.Equal(left.BlockedBy, right.BlockedBy) &&
+		left.BlockedReason == right.BlockedReason
 }
 
 func (r *Runner) clearBlocked(task *source.Task) error {
