@@ -174,7 +174,7 @@ aiw status                    # apenas o que está em andamento
 - `aiw list` sem `--all` é a fila de entrada; `doing/`, `done/` e `failed/` ficam fora.
 - `--all` (fonte `folder`) mostra tudo com colunas `STATUS` e `LOCAL`.
 - Status vem do estado por tarefa; localização (`inbox/doing/done/failed`) serve de fallback para tarefas antigas sem registro.
-- `aiw status` é o resumo vivo de running/queued/paused/needs_input; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `aiw status <run-id>` detalha uma execução. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados.
+- `aiw status` é o resumo vivo de running/queued/paused/needs_input; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `aiw status <run-id>` detalha uma execução. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`.
 - Tarefas na fila do `work`/daemon aparecem como `queued` e sobrevivem a um restart: o próximo ciclo as reencontra e processa.
 - `aiw runs` mostra só a run atual de cada tarefa; tarefas queued/todo não exibem a run cancelada antiga como atual. `aiw runs --all` inclui tentativas antigas e marca `SUPERSEDIDA POR`.
 - Aliases `folder`/`wave-*` apontando para a mesma pasta compartilham o claim canônico `folder:<pasta>:<id>`, evitando runs duplicadas.

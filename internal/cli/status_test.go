@@ -44,8 +44,11 @@ func TestStatusTableOneLinePerTask(t *testing.T) {
 	if !strings.Contains(text, "TÍTULO") || strings.Contains(text, "TÍTULO / DESCRIÇÃO") || strings.Contains(text, "Descrição") {
 		t.Fatalf("tabela não deveria mostrar descrição:\n%s", text)
 	}
-	if !strings.Contains(text, "RUN") || !strings.Contains(text, "ATUALIZADO") || !strings.Contains(text, "DELIVERY") {
+	if !strings.Contains(text, "RUN") || !strings.Contains(text, "ATUALIZADO") || !strings.Contains(text, "PR") {
 		t.Fatalf("tabela larga sem colunas opcionais:\n%s", text)
+	}
+	if strings.Contains(text, "DELIVERY") {
+		t.Fatalf("tabela não deveria ter coluna DELIVERY:\n%s", text)
 	}
 	for _, line := range lines {
 		if runeLen(line) > 200 {
@@ -143,6 +146,47 @@ func TestStatusTableDependencyColumn(t *testing.T) {
 	renderStatusTable(&withoutDeps, []statusRow{{ID: "6", Status: "paused", Stage: "-", DependsOn: "-", Title: "Sem deps"}}, 200)
 	if strings.Contains(withoutDeps.String(), "DEPS") {
 		t.Fatalf("sem dependências não deveria ter DEPS:\n%s", withoutDeps.String())
+	}
+}
+
+func TestFormatStatusStage(t *testing.T) {
+	cases := []struct {
+		stage    string
+		delivery string
+		want     string
+	}{
+		{"deliver", "waiting_ci", "deliver:waiting_ci"},
+		{"deliver", "paused", "deliver:paused"},
+		{"deliver", "resolving_conflict", "deliver:resolving_conflict"},
+		{"deliver", "-", "deliver"},
+		{"requirements", "-", "requirements"},
+		{"-", "waiting_ci", "deliver:waiting_ci"},
+		{"test", "remediating", "test:remediating"},
+	}
+	for _, tc := range cases {
+		got := formatStatusStage(statusRow{Stage: tc.stage, Delivery: tc.delivery})
+		if got != tc.want {
+			t.Fatalf("formatStatusStage(%q, %q) = %q, esperado %q", tc.stage, tc.delivery, got, tc.want)
+		}
+	}
+}
+
+func TestStatusTableShowsCompactDelivery(t *testing.T) {
+	row := statusRow{
+		ID:       "95",
+		Status:   "running",
+		Stage:    "deliver",
+		Delivery: "waiting_ci",
+		Title:    "Provider",
+	}
+	var out strings.Builder
+	renderStatusTable(&out, []statusRow{row}, 200)
+	text := out.String()
+	if !strings.Contains(text, "deliver:waiting_ci") {
+		t.Fatalf("delivery não foi concatenado:\n%s", text)
+	}
+	if strings.Contains(text, "DELIVERY") {
+		t.Fatalf("coluna DELIVERY ainda presente:\n%s", text)
 	}
 }
 

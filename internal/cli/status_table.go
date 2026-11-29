@@ -119,7 +119,7 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	columns := []statusColumn{
 		{header: "TAREFA", width: 6, value: func(row statusRow) string { return row.ID }},
 		{header: "STATUS", width: 8, value: func(row statusRow) string { return row.Status }},
-		{header: "ESTÁGIO", width: 9, value: func(row statusRow) string { return row.Stage }},
+		{header: "ESTÁGIO", width: 9, value: func(row statusRow) string { return formatStatusStage(row) }},
 		{header: "CUSTO", width: 10, value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
 	}
 	for i := range columns {
@@ -133,7 +133,6 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 		optional = append(optional, statusColumn{header: "DEPS", optional: "deps", width: 4, value: func(row statusRow) string { return row.DependsOn }})
 	}
 	optional = append(optional,
-		statusColumn{header: "DELIVERY", optional: "delivery", width: 10, value: func(row statusRow) string { return row.Delivery }},
 		statusColumn{header: "RUN", optional: "run", width: 34, value: func(row statusRow) string { return row.RunID }},
 		statusColumn{header: "FONTE", optional: "source", width: 8, value: func(row statusRow) string { return row.Source }},
 		statusColumn{header: "ATUALIZADO", optional: "updated", width: 16, value: func(row statusRow) string {
@@ -164,6 +163,21 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	}
 	columns = append(columns, statusColumn{header: "TÍTULO", width: titleWidth, value: func(row statusRow) string { return row.Title }})
 	return columns, titleWidth
+}
+
+func formatStatusStage(row statusRow) string {
+	stage := strings.TrimSpace(row.Stage)
+	delivery := strings.TrimSpace(row.Delivery)
+	if stage == "" {
+		stage = "-"
+	}
+	if delivery == "" || delivery == "-" {
+		return stage
+	}
+	if stage == "-" || stage == "deliver" {
+		return "deliver:" + delivery
+	}
+	return stage + ":" + delivery
 }
 
 func formatStatusDependencies(deps []string) string {
