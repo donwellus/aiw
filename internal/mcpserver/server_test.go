@@ -216,7 +216,7 @@ func TestWriteTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "ci_status", "ci_decision", "questions", "situation"} {
+	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ci_status", "ci_decision", "questions", "situation"} {
 		if !names[want] {
 			t.Fatalf("tool %q ausente", want)
 		}
@@ -302,6 +302,68 @@ func TestUnpauseTool(t *testing.T) {
 	}
 	if pause.Active(cfg.DataDir()) {
 		t.Fatal("pausa global permaneceu")
+	}
+}
+
+func TestSetDependenciesTool(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	cfg.DefaultSource = "folder"
+	enabled := true
+	cfg.Sources = map[string]config.SourceConfig{
+		"folder": {Driver: "folder", Path: "./tasks", WriteBack: &enabled},
+	}
+	path := filepath.Join(cfg.Root, "tasks", "task-1.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("---\nid: task-1\ntitle: Tarefa\n---\ncorpo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_dependencies","arguments":{"issue_id":"task-1","depends_on":["70","#72"]}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 1 || responses[0].Error != nil {
+		t.Fatalf("respostas = %+v", responses)
+	}
+	result := toolStructured(t, responses[0])
+	if result["source"] != "folder" {
+		t.Fatalf("result = %+v", result)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "depends_on:") || !strings.Contains(string(data), "70") || !strings.Contains(string(data), "72") {
+		t.Fatalf("arquivo sem dependências:\n%s", data)
+	}
+}
+
+func TestSituationIncludesBlockedTasks(t *testing.T) {
+	server, _, store := newTestServer(t)
+	if err := store.Put(state.TaskRecord{
+		Source:        "folder",
+		ID:            "blocked-1",
+		Status:        "blocked",
+		BlockedBy:     []string{"72"},
+		BlockedReason: "#72 ainda não concluída",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}` + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 1 || responses[0].Error != nil {
+		t.Fatalf("respostas = %+v", responses)
+	}
+	result := toolStructured(t, responses[0])
+	blocked, ok := result["blocked"].([]any)
+	if !ok || len(blocked) != 1 {
+		t.Fatalf("blocked = %#v", result["blocked"])
+	}
+	entry, _ := blocked[0].(map[string]any)
+	if entry["id"] != "blocked-1" || entry["blocked_reason"] != "#72 ainda não concluída" {
+		t.Fatalf("blocked[0] = %#v", entry)
 	}
 }
 

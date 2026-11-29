@@ -318,6 +318,87 @@ func TestCollectSkipsOpenPullRequest(t *testing.T) {
 	}
 }
 
+type fakeDependencySource struct {
+	tasks []*source.Task
+}
+
+func (f fakeDependencySource) Name() string      { return "folder" }
+func (f fakeDependencySource) Caps() source.Caps { return source.Caps{Dependencies: true} }
+func (f fakeDependencySource) List(context.Context, source.Filter) ([]source.Ref, error) {
+	refs := make([]source.Ref, 0, len(f.tasks))
+	for _, task := range f.tasks {
+		refs = append(refs, source.Ref{Source: "folder", ID: task.ExternalID})
+	}
+	return refs, nil
+}
+func (f fakeDependencySource) Fetch(_ context.Context, ref source.Ref) (*source.Task, error) {
+	for _, task := range f.tasks {
+		if task.ExternalID == ref.ID {
+			return task, nil
+		}
+	}
+	return nil, nil
+}
+
+func TestCollectBlocksAndUnblocksDependencies(t *testing.T) {
+	run, store := newTestRunner(t)
+	first := testTask("1")
+	first.DependsOn = []string{"2"}
+	second := testTask("2")
+	src := fakeDependencySource{tasks: []*source.Task{first, second}}
+
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Task.ExternalID != "2" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if len(skips) != 1 || skips[0].Status != "blocked" || len(skips[0].BlockedBy) != 1 || skips[0].BlockedBy[0] != "2" {
+		t.Fatalf("skips = %+v", skips)
+	}
+	record, found := store.Get("folder", "1")
+	if !found || record.Status != "blocked" || record.BlockedReason == "" {
+		t.Fatalf("record = %+v found=%v", record, found)
+	}
+
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "2", Status: "succeeded", ContentHash: second.ContentHash}); err != nil {
+		t.Fatal(err)
+	}
+	candidates, skips, err = run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Task.ExternalID != "1" {
+		t.Fatalf("candidates após unblock = %+v", candidates)
+	}
+	if len(skips) != 1 || skips[0].TaskID != "2" || skips[0].Status != "skipped" {
+		t.Fatalf("skips após unblock = %+v", skips)
+	}
+	record, _ = store.Get("folder", "1")
+	if record.Status != "todo" || len(record.BlockedBy) != 0 {
+		t.Fatalf("bloqueio não foi limpo: %+v", record)
+	}
+}
+
+func TestCollectForceDoesNotBypassDependencies(t *testing.T) {
+	run, _ := newTestRunner(t)
+	first := testTask("1")
+	first.DependsOn = []string{"2"}
+	second := testTask("2")
+	src := fakeDependencySource{tasks: []*source.Task{first, second}}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Task.ExternalID != "2" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if len(skips) != 1 || skips[0].Status != "blocked" {
+		t.Fatalf("force ignorou dependência: %+v", skips)
+	}
+}
+
 func TestResumeOptionsPreserveCreatePR(t *testing.T) {
 	run := &pipeline.RunState{CreatePR: true}
 	if opts := resumeOptions(run, pipeline.Options{}); !opts.CreatePR {

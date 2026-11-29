@@ -24,6 +24,7 @@ type situationSummary struct {
 	PROpen      []situationTask     `json:"pr_open"`
 	Paused      []situationTask     `json:"paused"`
 	NeedsInput  []situationTask     `json:"needs_input"`
+	Blocked     []situationTask     `json:"blocked"`
 	Failed      []situationTask     `json:"failed"`
 	Operations  []control.Operation `json:"operations"`
 	Claims      []report.Claim      `json:"claims"`
@@ -61,6 +62,9 @@ type situationTask struct {
 	RunID          string    `json:"run_id,omitempty"`
 	Gate           string    `json:"gate,omitempty"`
 	Reason         string    `json:"reason,omitempty"`
+	DependsOn      []string  `json:"depends_on,omitempty"`
+	BlockedBy      []string  `json:"blocked_by,omitempty"`
+	BlockedReason  string    `json:"blocked_reason,omitempty"`
 	Blockers       []string  `json:"blockers,omitempty"`
 	PRURL          string    `json:"pr_url,omitempty"`
 	CostUSD        float64   `json:"cost_usd"`
@@ -104,6 +108,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		Running:     []situationTask{},
 		Paused:      []situationTask{},
 		NeedsInput:  []situationTask{},
+		Blocked:     []situationTask{},
 		Failed:      []situationTask{},
 		Operations:  operations,
 		Claims:      built.Claims,
@@ -127,6 +132,9 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		case "needs_input":
 			entry.Reason = firstNonEmpty(entry.Reason, "aguardando resposta humana")
 			snapshot.NeedsInput = append(snapshot.NeedsInput, entry)
+		case "blocked":
+			entry.Reason = firstNonEmpty(task.BlockedReason, entry.Reason, "bloqueada por dependências")
+			snapshot.Blocked = append(snapshot.Blocked, entry)
 		case "failed":
 			snapshot.Failed = append(snapshot.Failed, entry)
 		}
@@ -176,16 +184,19 @@ func (s *Server) situationOperations() ([]control.Operation, int, int) {
 
 func (s *Server) situationTask(task report.Task) situationTask {
 	result := situationTask{
-		ID:        task.ID,
-		Title:     task.Title,
-		Source:    task.Source,
-		Status:    task.Status,
-		Stage:     task.Stage,
-		Delivery:  task.Delivery,
-		RunID:     task.RunID,
-		CostUSD:   task.CostUSD,
-		Reason:    task.Error,
-		UpdatedAt: task.UpdatedAt,
+		ID:            task.ID,
+		Title:         task.Title,
+		Source:        task.Source,
+		Status:        task.Status,
+		Stage:         task.Stage,
+		Delivery:      task.Delivery,
+		RunID:         task.RunID,
+		DependsOn:     append([]string(nil), task.DependsOn...),
+		BlockedBy:     append([]string(nil), task.BlockedBy...),
+		BlockedReason: task.BlockedReason,
+		CostUSD:       task.CostUSD,
+		Reason:        task.Error,
+		UpdatedAt:     task.UpdatedAt,
 	}
 	if task.RunID != "" {
 		if run, err := pipeline.LoadRun(s.cfg, task.RunID); err == nil {

@@ -24,6 +24,7 @@ type frontmatter struct {
 	ID         string   `yaml:"id"`
 	Title      string   `yaml:"title"`
 	Repo       string   `yaml:"repo"`
+	DependsOn  []string `yaml:"depends_on,omitempty"`
 	Labels     []string `yaml:"labels"`
 	Priority   string   `yaml:"priority"`
 	Assignee   string   `yaml:"assignee"`
@@ -70,7 +71,7 @@ func (d *Driver) Name() string {
 }
 
 func (d *Driver) Caps() source.Caps {
-	return source.Caps{Attachments: true, WriteBack: d.cfg.WriteBackEnabled(), Create: true}
+	return source.Caps{Attachments: true, WriteBack: d.cfg.WriteBackEnabled(), Create: true, Dependencies: true}
 }
 
 func (d *Driver) List(ctx context.Context, f source.Filter) ([]source.Ref, error) {
@@ -174,6 +175,7 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 		ID:         id,
 		Title:      title,
 		Repo:       strings.TrimSpace(draft.Repo),
+		DependsOn:  source.NormalizeDependencies(draft.DependsOn),
 		Labels:     draft.Labels,
 		Priority:   strings.TrimSpace(draft.Priority),
 		Assignee:   strings.TrimSpace(draft.Assignee),
@@ -300,6 +302,135 @@ func (d *Driver) Fetch(ctx context.Context, ref source.Ref) (*source.Task, error
 	task.Source = d.name
 	task.ClaimKey = d.claimKey(task.ExternalID)
 	return task, nil
+}
+
+func (d *Driver) SetDependencies(ctx context.Context, ref source.Ref, deps []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id := strings.TrimPrefix(strings.TrimSpace(ref.ID), "#")
+	if id == "" {
+		return errors.New("id da tarefa vazio")
+	}
+	deps = source.NormalizeDependencies(deps)
+	for _, dep := range deps {
+		if dep == id {
+			return errors.New("uma tarefa não pode depender de si mesma")
+		}
+	}
+	path, err := d.locateAny(ref)
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		return errors.New("tarefa não encontrada para atualizar dependências")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	header, body, hasHeader := splitFrontmatter(data)
+	root := &yaml.Node{Kind: yaml.DocumentNode}
+	if hasHeader {
+		if err := yaml.Unmarshal(header, root); err != nil {
+			return fmt.Errorf("frontmatter inválido: %w", err)
+		}
+	}
+	if len(root.Content) == 0 {
+		root.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+	}
+	mapping := root.Content[0]
+	if mapping.Kind != yaml.MappingNode {
+		return errors.New("frontmatter não é um objeto YAML")
+	}
+	setDependsOn(mapping, deps)
+	updatedHeader, err := yaml.Marshal(root)
+	if err != nil {
+		return err
+	}
+	content := "---\n" + string(updatedHeader) + "---\n" + string(body)
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), info.Mode().Perm())
+}
+
+func (d *Driver) LocateDependency(ctx context.Context, id string) (source.DependencyLocation, error) {
+	if err := ctx.Err(); err != nil {
+		return source.DependencyLocation{}, err
+	}
+	id = strings.TrimPrefix(strings.TrimSpace(id), "#")
+	if id == "" {
+		return source.DependencyLocation{}, nil
+	}
+	for _, dir := range []string{d.done, d.doing, d.base, d.failed} {
+		if dir == "" {
+			continue
+		}
+		if findByID(dir, id) == "" {
+			continue
+		}
+		location := "inbox"
+		switch {
+		case samePath(dir, d.done):
+			location = "done"
+		case samePath(dir, d.doing):
+			location = "doing"
+		case samePath(dir, d.failed):
+			location = "failed"
+		}
+		return source.DependencyLocation{Exists: true, Location: location}, nil
+	}
+	return source.DependencyLocation{}, nil
+}
+
+func setDependsOn(mapping *yaml.Node, deps []string) {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if mapping.Content[index].Value != "depends_on" {
+			continue
+		}
+		if len(deps) == 0 {
+			mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
+			return
+		}
+		mapping.Content[index+1] = stringSequence(deps)
+		return
+	}
+	if len(deps) == 0 {
+		return
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "depends_on"},
+		stringSequence(deps),
+	)
+}
+
+func stringSequence(values []string) *yaml.Node {
+	sequence := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, value := range values {
+		sequence.Content = append(sequence.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+	}
+	return sequence
+}
+
+func (d *Driver) locateAny(ref source.Ref) (string, error) {
+	if ref.URL != "" {
+		if _, err := os.Stat(ref.URL); err == nil {
+			return ref.URL, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	for _, dir := range []string{d.doing, d.base, d.done, d.failed} {
+		if dir == "" {
+			continue
+		}
+		if path := findByID(dir, ref.ID); path != "" {
+			return path, nil
+		}
+	}
+	return "", nil
 }
 
 func (d *Driver) MarkRunning(ctx context.Context, ref source.Ref, runID string) error {
@@ -563,6 +694,7 @@ func ParseFile(path string) (*source.Task, error) {
 		Title:         title,
 		Description:   description,
 		Acceptance:    fm.Acceptance,
+		DependsOn:     source.NormalizeDependencies(fm.DependsOn),
 		Labels:        fm.Labels,
 		Priority:      strings.TrimSpace(fm.Priority),
 		Assignee:      strings.TrimSpace(fm.Assignee),

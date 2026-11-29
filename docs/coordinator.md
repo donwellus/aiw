@@ -116,7 +116,8 @@ Controle:
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para fases sequenciais — confirmação no OpenCode |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual — confirmação no OpenCode |
+| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source — confirmação no OpenCode |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery |
 
 `resume` não bloqueia: o daemon executa e o coordenador acompanha:
@@ -204,7 +205,7 @@ Coordenador:
 ## Segurança
 
 - O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_restart`, `release` e `clean_apply` pedem confirmação no OpenCode.
+- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies` e `clean_apply` pedem confirmação no OpenCode.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.
@@ -218,6 +219,11 @@ Coordenador:
   não gera spec/plano.
 - `folder` aceita labels no frontmatter, mas não adiciona/remove labels
   dinamicamente; a seção `## Campos pendentes` é o marcador universal.
+- Dependências são resolvidas na mesma source. GitHub usa o marcador
+  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
+  Uma dependência folder é satisfeita por `done_dir` ou estado `succeeded`;
+  GitHub exige run `succeeded` ou PR mergeado. O coordinator vê o bucket
+  `blocked` em `aiw_situation` e não precisa usar `aiw:hold` para fases.
 - `refine` exige `preview_id` de `aiw_refine_preview`; o MCP revalida o token
   antes de enfileirar e o executor revalida antes de aplicar.
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
@@ -239,7 +245,8 @@ Coordenador:
 
 ## Limitações atuais
 
-- Sem prioridade/hold por issue e sem dependências (issue #6).
+- Dependências são same-source; cross-source ainda não é suportado.
+- Sem prioridade por issue; `aiw:hold` continua sendo pausa manual.
 - Sem notificações proativas.
 - Operações `running` órfãs após crash do daemon exigem recuperação manual.
 - É necessário manter OpenCode e o daemon vivos.

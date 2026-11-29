@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -94,7 +95,7 @@ func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
 func (d *Driver) Name() string { return d.name }
 
 func (d *Driver) Caps() source.Caps {
-	return source.Caps{Comments: true, Attachments: true, Pagination: true, WriteBack: true, Create: true}
+	return source.Caps{Comments: true, Attachments: true, Pagination: true, WriteBack: true, Create: true, Dependencies: true}
 }
 
 type pullRequest struct {
@@ -109,7 +110,7 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 	if title == "" {
 		return nil, errors.New("título da issue é obrigatório")
 	}
-	body := source.RenderTaskBody(draft)
+	body := source.UpsertDependencyBlock(source.RenderTaskBody(draft), draft.DependsOn)
 	if err := d.ensureLabels(ctx, draft.Labels); err != nil {
 		return nil, err
 	}
@@ -144,6 +145,7 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 		Title:         title,
 		Description:   body,
 		Acceptance:    draft.Acceptance,
+		DependsOn:     source.NormalizeDependencies(draft.DependsOn),
 		Labels:        draft.Labels,
 		Priority:      strings.TrimSpace(draft.Priority),
 		Assignee:      strings.TrimSpace(draft.Assignee),
@@ -152,7 +154,7 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 		RepoHint:      d.repoPath,
 		CreatedAt:     now,
 		UpdatedAt:     now,
-		ContentHash:   source.HashContent(title, body, draft.Acceptance),
+		ContentHash:   source.HashContent(title, source.StripManagedDependencyBlock(body), draft.Acceptance),
 		Attachments:   append([]string(nil), draft.Attachments...),
 		ProviderMeta:  map[string]string{"repo": d.repo, "number": number, "state": "OPEN"},
 	}
@@ -273,7 +275,8 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 		}
 	}
 	acceptance := taskItems(item.Body)
-	hash := source.HashContent(item.Title, item.Body+"\n"+commentText.String(), acceptance)
+	hashBody := source.StripManagedDependencyBlock(item.Body) + "\n" + commentText.String()
+	hash := source.HashContent(item.Title, hashBody, acceptance)
 	number := strconv.Itoa(item.Number)
 	return &source.Task{
 		SchemaVersion: 1,
@@ -282,6 +285,7 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 		Title:         item.Title,
 		Description:   item.Body,
 		Acceptance:    acceptance,
+		DependsOn:     source.ParseDependencyMarker(item.Body),
 		Labels:        labels,
 		Assignee:      assignee,
 		Status:        strings.ToLower(item.State),
@@ -390,6 +394,82 @@ func (d *Driver) CloseIssue(ctx context.Context, ref source.Ref, reason string) 
 	number := strings.TrimPrefix(strings.TrimSpace(ref.ID), "#")
 	_, err = d.run(ctx, "issue", "close", number, "--repo", d.repo, "--comment", reason)
 	return err
+}
+
+func (d *Driver) LocateDependency(ctx context.Context, id string) (source.DependencyLocation, error) {
+	number := strings.TrimPrefix(strings.TrimSpace(id), "#")
+	if _, err := strconv.Atoi(number); err != nil {
+		return source.DependencyLocation{}, nil
+	}
+	output, err := d.run(ctx, "issue", "view", number, "--repo", d.repo, "--json", "number,state")
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "not found") || strings.Contains(lower, "could not resolve") || strings.Contains(lower, "no issues found") {
+			return source.DependencyLocation{}, nil
+		}
+		return source.DependencyLocation{}, err
+	}
+	var item struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+	}
+	if err := json.Unmarshal(output, &item); err != nil {
+		return source.DependencyLocation{}, fmt.Errorf("parseando issue #%s: %w", number, err)
+	}
+	return source.DependencyLocation{Exists: true, Location: strings.ToLower(item.State)}, nil
+}
+
+func (d *Driver) SetDependencies(ctx context.Context, ref source.Ref, deps []string) error {
+	number := strings.TrimPrefix(strings.TrimSpace(ref.ID), "#")
+	if _, err := strconv.Atoi(number); err != nil {
+		return fmt.Errorf("id de issue inválido: %q", ref.ID)
+	}
+	deps = source.NormalizeDependencies(deps)
+	for _, dep := range deps {
+		if _, err := strconv.Atoi(dep); err != nil {
+			return fmt.Errorf("dependência inválida para GitHub: %q", dep)
+		}
+		if dep == number {
+			return errors.New("uma issue não pode depender de si mesma")
+		}
+	}
+	task, err := d.Fetch(ctx, source.Ref{Source: d.name, ID: number})
+	if err != nil {
+		return err
+	}
+	if sameDependencies(task.DependsOn, deps) {
+		return nil
+	}
+	body := source.UpsertDependencyBlock(task.Description, deps)
+	file, err := os.CreateTemp("", "aiw-deps-*.md")
+	if err != nil {
+		return err
+	}
+	path := file.Name()
+	defer os.Remove(path)
+	if _, err := file.WriteString(body); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	_, err = d.run(ctx, "issue", "edit", number, "--repo", d.repo, "--body-file", path)
+	return err
+}
+
+func sameDependencies(left, right []string) bool {
+	left = source.NormalizeDependencies(left)
+	right = source.NormalizeDependencies(right)
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Driver) AddLabels(ctx context.Context, ref source.Ref, labels []string) error {

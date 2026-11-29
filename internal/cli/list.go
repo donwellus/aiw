@@ -84,7 +84,7 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 					switch record.Status {
 					case "succeeded":
 						eligible = record.ContentHash != task.ContentHash
-					case "running", "paused", "needs_input":
+					case "running", "paused", "needs_input", "blocked":
 						eligible = false
 					}
 				}
@@ -129,6 +129,6 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&eligibleOnly, "eligible", false, "mostra apenas tarefas elegíveis para execução")
 	cmd.Flags().BoolVar(&all, "all", false, "inclui doing/done/failed (histórico local)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "saída em JSON")
-	cmd.Flags().StringVar(&statusFilter, "status", "", "filtra por status (todo, running, paused, succeeded, failed)")
+	cmd.Flags().StringVar(&statusFilter, "status", "", "filtra por status (todo, running, blocked, paused, succeeded, failed)")
 	return cmd
 }

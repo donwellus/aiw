@@ -279,6 +279,7 @@ func TestCreateTask(t *testing.T) {
 		Description: "Corpo criado pelo coordinator.",
 		Acceptance:  []string{"O critério é verificável."},
 		Labels:      []string{"aiw", "reader"},
+		DependsOn:   []string{"#70", "72"},
 		Priority:    "high",
 		Assignee:    "ana",
 		Repo:        "./repo",
@@ -296,7 +297,7 @@ func TestCreateTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	for _, want := range []string{"title: Nova tarefa", "labels:", "reader", "## Critérios de aceite", "## Campos pendentes", "- assignee"} {
+	for _, want := range []string{"title: Nova tarefa", "labels:", "reader", "depends_on:", "- \"70\"", "- \"72\"", "## Critérios de aceite", "## Campos pendentes", "- assignee"} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("arquivo sem %q:\n%s", want, content)
 		}
@@ -313,6 +314,72 @@ func TestCreateTask(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("task criada não apareceu no filtro: %+v", refs)
+	}
+}
+
+func TestSetDependenciesPreservesFrontmatterAndBody(t *testing.T) {
+	root, driver := newFixture(t)
+	path := filepath.Join(root, "tasks", "custom.md")
+	mustWrite(t, path, `---
+id: custom
+title: Custom
+custom_field: keep
+depends_on:
+  - old
+---
+Corpo original.
+`)
+	if err := driver.SetDependencies(context.Background(), source.Ref{Source: "folder", ID: "custom"}, []string{"001", "#002"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	for _, want := range []string{"custom_field: keep", "depends_on:", "- \"001\"", "- \"002\"", "Corpo original."} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("arquivo sem %q:\n%s", want, content)
+		}
+	}
+	if strings.Contains(content, "old") {
+		t.Fatalf("dependência antiga não foi substituída:\n%s", content)
+	}
+	task, err := driver.Fetch(context.Background(), source.Ref{Source: "folder", URL: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(task.DependsOn) != 2 || task.DependsOn[0] != "001" || task.DependsOn[1] != "002" {
+		t.Fatalf("DependsOn = %v", task.DependsOn)
+	}
+	if err := driver.SetDependencies(context.Background(), source.Ref{Source: "folder", ID: "custom"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "depends_on:") {
+		t.Fatalf("depends_on não foi removido:\n%s", data)
+	}
+}
+
+func TestLocateDependency(t *testing.T) {
+	_, driver := newFixture(t)
+	cases := map[string]source.DependencyLocation{
+		"001":       {Exists: true, Location: "inbox"},
+		"antiga":    {Exists: true, Location: "done"},
+		"falha":     {Exists: true, Location: "failed"},
+		"naoexiste": {},
+	}
+	for id, want := range cases {
+		got, err := driver.LocateDependency(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("LocateDependency(%q) = %+v, esperado %+v", id, got, want)
+		}
 	}
 }
 

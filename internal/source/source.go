@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -17,6 +18,7 @@ type Task struct {
 	Title         string            `json:"title"`
 	Description   string            `json:"description"`
 	Acceptance    []string          `json:"acceptance,omitempty"`
+	DependsOn     []string          `json:"depends_on,omitempty"`
 	Labels        []string          `json:"labels,omitempty"`
 	Priority      string            `json:"priority,omitempty"`
 	Assignee      string            `json:"assignee,omitempty"`
@@ -58,17 +60,19 @@ type Filter struct {
 }
 
 type Caps struct {
-	Comments    bool `json:"comments"`
-	Attachments bool `json:"attachments"`
-	Pagination  bool `json:"pagination"`
-	WriteBack   bool `json:"write_back"`
-	Create      bool `json:"create"`
+	Comments     bool `json:"comments"`
+	Attachments  bool `json:"attachments"`
+	Pagination   bool `json:"pagination"`
+	WriteBack    bool `json:"write_back"`
+	Create       bool `json:"create"`
+	Dependencies bool `json:"dependencies"`
 }
 
 type TaskDraft struct {
 	Title                 string   `json:"title"`
 	Description           string   `json:"description,omitempty"`
 	Acceptance            []string `json:"acceptance,omitempty"`
+	DependsOn             []string `json:"depends_on,omitempty"`
 	Labels                []string `json:"labels,omitempty"`
 	Priority              string   `json:"priority,omitempty"`
 	Assignee              string   `json:"assignee,omitempty"`
@@ -80,6 +84,151 @@ type TaskDraft struct {
 
 type TaskCreator interface {
 	CreateTask(ctx context.Context, draft TaskDraft) (*Task, error)
+}
+
+type DependencyEditor interface {
+	SetDependencies(ctx context.Context, ref Ref, deps []string) error
+}
+
+type DependencyLocation struct {
+	Exists   bool   `json:"exists"`
+	Location string `json:"location,omitempty"`
+}
+
+type DependencyLocator interface {
+	LocateDependency(ctx context.Context, id string) (DependencyLocation, error)
+}
+
+const (
+	dependencyStartMarker = "<!-- aiw:depends-on:start -->"
+	dependencyEndMarker   = "<!-- aiw:depends-on:end -->"
+)
+
+var dependencyMarkerPattern = regexp.MustCompile(`<!--\s*aiw:depends-on[ \t]+([^>]*?)\s*-->`)
+
+func NormalizeDependencies(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, id := range ParseDependencyText(value) {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			result = append(result, id)
+		}
+	}
+	return result
+}
+
+func ParseDependencyText(value string) []string {
+	value = strings.NewReplacer(",", " ", ";", " ", "\n", " ", "\t", " ").Replace(value)
+	fields := strings.Fields(value)
+	result := make([]string, 0, len(fields))
+	for _, field := range fields {
+		field = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(field), "#"))
+		if field != "" {
+			result = append(result, field)
+		}
+	}
+	return result
+}
+
+func ParseDependencyMarker(body string) []string {
+	match := dependencyMarkerPattern.FindStringSubmatch(body)
+	if len(match) != 2 {
+		return nil
+	}
+	return NormalizeDependencies([]string{match[1]})
+}
+
+func RenderDependencyBlock(deps []string) string {
+	deps = NormalizeDependencies(deps)
+	if len(deps) == 0 {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString(dependencyStartMarker)
+	builder.WriteString("\n## Dependências\n\n")
+	for _, id := range deps {
+		fmt.Fprintf(&builder, "- #%s\n", id)
+	}
+	builder.WriteString("\n<!-- aiw:depends-on ")
+	builder.WriteString(strings.Join(deps, ", "))
+	builder.WriteString(" -->\n")
+	builder.WriteString(dependencyEndMarker)
+	builder.WriteString("\n")
+	return builder.String()
+}
+
+func UpsertDependencyBlock(body string, deps []string) string {
+	base := StripManagedDependencyBlock(body)
+	deps = NormalizeDependencies(deps)
+	if len(deps) == 0 {
+		return base
+	}
+	block := RenderDependencyBlock(deps)
+	if base == "" {
+		return block
+	}
+	return base + "\n" + block
+}
+
+func StripManagedDependencyBlock(body string) string {
+	if start := strings.LastIndex(body, dependencyStartMarker); start >= 0 {
+		if relative := strings.Index(body[start:], dependencyEndMarker); relative >= 0 {
+			end := start + relative + len(dependencyEndMarker)
+			if end < len(body) && body[end] == '\n' {
+				end++
+			}
+			if start > 0 && body[start-1] == '\n' {
+				start--
+			}
+			return body[:start] + body[end:]
+		}
+	}
+	if !strings.Contains(body, "aiw:depends-on") {
+		return body
+	}
+	return stripLegacyDependencyBlock(body)
+}
+
+func stripLegacyDependencyBlock(body string) string {
+	lines := strings.Split(body, "\n")
+	kept := make([]string, 0, len(lines))
+	for index := 0; index < len(lines); index++ {
+		if isDependencyHeading(lines[index]) {
+			end := index + 1
+			managed := false
+			for end < len(lines) {
+				if isMarkdownHeading(lines[end]) {
+					break
+				}
+				if dependencyMarkerPattern.MatchString(lines[end]) {
+					managed = true
+				}
+				end++
+			}
+			if managed {
+				index = end - 1
+				continue
+			}
+		}
+		if dependencyMarkerPattern.MatchString(lines[index]) {
+			continue
+		}
+		kept = append(kept, lines[index])
+	}
+	return strings.Join(kept, "\n")
+}
+
+func isDependencyHeading(line string) bool {
+	line = strings.TrimSpace(line)
+	return line == "## Dependências" || line == "## Dependencias"
+}
+
+func isMarkdownHeading(line string) bool {
+	return strings.HasPrefix(strings.TrimSpace(line), "## ")
 }
 
 func RenderTaskBody(draft TaskDraft) string {

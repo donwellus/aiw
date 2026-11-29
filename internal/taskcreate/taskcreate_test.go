@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -66,6 +67,36 @@ func TestPreviewInvalidatesOnDraftChange(t *testing.T) {
 	changed.Title = "Outra"
 	if _, err := service.Create(ctx, Request{Draft: changed, PreviewID: preview.PreviewID}); err == nil {
 		t.Fatal("preview alterado deveria falhar")
+	}
+}
+
+func TestCreateWithDependencies(t *testing.T) {
+	cfg := testConfig(t)
+	service := New(cfg)
+	ctx := context.Background()
+	draft := source.TaskDraft{
+		Title:       "Fase 2",
+		Description: "Depende da fase 1.",
+		Acceptance:  []string{"Funciona."},
+		DependsOn:   []string{"#70", "70"},
+	}
+	preview, err := service.Prepare(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Draft.DependsOn) != 1 || preview.Draft.DependsOn[0] != "70" {
+		t.Fatalf("preview depends_on = %v", preview.Draft.DependsOn)
+	}
+	result, err := service.Create(ctx, Request{Draft: draft, PreviewID: preview.PreviewID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.Root, "tasks", result.ExternalID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "depends_on:") || !strings.Contains(string(data), "- \"70\"") {
+		t.Fatalf("arquivo sem dependências:\n%s", data)
 	}
 }
 

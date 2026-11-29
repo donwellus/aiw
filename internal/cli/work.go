@@ -18,21 +18,22 @@ import (
 )
 
 type workJSON struct {
-	TaskID       string  `json:"task_id"`
-	Title        string  `json:"title,omitempty"`
-	Status       string  `json:"status"`
-	RunID        string  `json:"run_id,omitempty"`
-	Stage        string  `json:"stage,omitempty"`
-	Branch       string  `json:"branch,omitempty"`
-	Worktree     string  `json:"worktree,omitempty"`
-	RunDir       string  `json:"run_dir,omitempty"`
-	PRURL        string  `json:"pr_url,omitempty"`
-	CostUSD      float64 `json:"cost_usd"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
-	DurationMS   int64   `json:"duration_ms"`
-	Error        string  `json:"error,omitempty"`
-	Reason       string  `json:"reason,omitempty"`
+	TaskID       string   `json:"task_id"`
+	Title        string   `json:"title,omitempty"`
+	Status       string   `json:"status"`
+	RunID        string   `json:"run_id,omitempty"`
+	Stage        string   `json:"stage,omitempty"`
+	Branch       string   `json:"branch,omitempty"`
+	Worktree     string   `json:"worktree,omitempty"`
+	RunDir       string   `json:"run_dir,omitempty"`
+	PRURL        string   `json:"pr_url,omitempty"`
+	CostUSD      float64  `json:"cost_usd"`
+	InputTokens  int      `json:"input_tokens"`
+	OutputTokens int      `json:"output_tokens"`
+	DurationMS   int64    `json:"duration_ms"`
+	Error        string   `json:"error,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	BlockedBy    []string `json:"blocked_by,omitempty"`
 }
 
 func newWorkCommand(opts *rootOptions) *cobra.Command {
@@ -211,6 +212,7 @@ func printWorkOutcome(out io.Writer, asJSON bool, outcome runner.Outcome) {
 			OutputTokens: outcome.OutputTokens,
 			DurationMS:   outcome.Duration.Milliseconds(),
 			Reason:       outcome.Reason,
+			BlockedBy:    outcome.BlockedBy,
 		}
 		if outcome.Err != nil {
 			payload.Error = oneLine(outcome.Err.Error(), 500)
@@ -239,6 +241,8 @@ func printWorkOutcome(out io.Writer, asJSON bool, outcome runner.Outcome) {
 		fmt.Fprintf(out, "[%s] needs_input run=%s perguntas=%s\n", outcome.TaskID, outcome.RunID, filepath.Join(outcome.RunDir, "questions.md"))
 	case "canceled":
 		fmt.Fprintf(out, "[%s] cancelada run=%s\n", outcome.TaskID, outcome.RunID)
+	case "blocked":
+		fmt.Fprintf(out, "[%s] bloqueada: %s\n", outcome.TaskID, outcome.Reason)
 	case "pr_open":
 		fmt.Fprintf(out, "[%s] PR aberto %s\n", outcome.TaskID, outcome.PRURL)
 	case "skipped", "busy":

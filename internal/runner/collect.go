@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/donwellus/aiw/internal/dependency"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
@@ -90,7 +91,12 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			}
 		}
 	}
-	candidates := make([]Candidate, 0, len(refs))
+	type fetched struct {
+		ref  source.Ref
+		task *source.Task
+	}
+	loaded := make([]fetched, 0, len(refs))
+	tasks := make(map[string]*source.Task, len(refs))
 	var skips []Outcome
 	for _, ref := range refs {
 		task, err := src.Fetch(ctx, ref)
@@ -105,6 +111,14 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			}
 			return nil, nil, fmt.Errorf("buscando %s: %w", ref.ID, err)
 		}
+		loaded = append(loaded, fetched{ref: ref, task: task})
+		tasks[task.ExternalID] = task
+	}
+
+	resolver := dependency.New(r.cfg, r.store, src)
+	candidates := make([]Candidate, 0, len(loaded))
+	for _, item := range loaded {
+		task := item.task
 		repo := r.cfg.ResolveRepo(task, repoOverride)
 		if repo == "" {
 			skips = append(skips, Outcome{
@@ -134,10 +148,64 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			})
 			continue
 		}
+		dependencyResult := resolver.Evaluate(ctx, tasks, task)
+		if dependencyResult.Blocked {
+			if err := r.markBlocked(task, dependencyResult); err != nil {
+				r.pipe.Log.Warn("falha ao registrar bloqueio", "task", task.ExternalID, "error", err)
+			}
+			skips = append(skips, Outcome{
+				TaskID:    task.ExternalID,
+				Title:     task.Title,
+				Status:    "blocked",
+				Reason:    dependencyResult.Reason,
+				BlockedBy: dependencyResult.BlockedBy,
+			})
+			continue
+		}
+		if err := r.clearBlocked(task); err != nil {
+			r.pipe.Log.Warn("falha ao limpar bloqueio", "task", task.ExternalID, "error", err)
+		}
 		if maxTasks > 0 && len(candidates) >= maxTasks {
 			continue
 		}
-		candidates = append(candidates, Candidate{Task: task, Ref: ref, Repo: repo})
+		candidates = append(candidates, Candidate{Task: task, Ref: item.ref, Repo: repo})
 	}
 	return candidates, skips, nil
+}
+
+func (r *Runner) markBlocked(task *source.Task, result dependency.Result) error {
+	record := state.TaskRecord{
+		Key:           task.ClaimKey,
+		Source:        task.Source,
+		ID:            task.ExternalID,
+		Status:        "blocked",
+		ContentHash:   task.ContentHash,
+		BlockedBy:     append([]string(nil), result.BlockedBy...),
+		BlockedReason: result.Reason,
+	}
+	if current, found := r.lookupRecord(task); found {
+		record.Key = firstNonEmpty(record.Key, current.Key)
+		record.RunID = current.RunID
+	}
+	return r.store.Put(record)
+}
+
+func (r *Runner) clearBlocked(task *source.Task) error {
+	record, found := r.lookupRecord(task)
+	if !found || record.Status != "blocked" {
+		return nil
+	}
+	record.Status = "todo"
+	record.BlockedBy = nil
+	record.BlockedReason = ""
+	return r.store.Put(record)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }

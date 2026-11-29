@@ -47,6 +47,7 @@ type Outcome struct {
 	Duration     time.Duration
 	Err          error
 	Reason       string
+	BlockedBy    []string
 }
 
 type Job struct {

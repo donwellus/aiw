@@ -73,12 +73,18 @@ func (s *Service) Prepare(ctx context.Context, draft source.TaskDraft) (*Preview
 	if draft.Title == "" {
 		return nil, errors.New("title é obrigatório")
 	}
+	if len(draft.DependsOn) > 0 && !src.Caps().Dependencies {
+		return nil, fmt.Errorf("fonte %s não suporta dependências", name)
+	}
 	if err := validateAttachments(draft); err != nil {
 		return nil, err
 	}
 	missing, warnings := validateDraft(s.cfg, draft)
 	draft.Pending = append([]string(nil), missing...)
 	body := source.RenderTaskBody(draft)
+	if driver == "github" {
+		body = source.UpsertDependencyBlock(body, draft.DependsOn)
+	}
 	preview := &Preview{
 		Source:       name,
 		Driver:       driver,
@@ -159,6 +165,7 @@ func normalizeDraft(draft source.TaskDraft, sc config.SourceConfig, cfg *config.
 		draft.Repo = strings.TrimSpace(cfg.Workspace.DefaultRepo)
 	}
 	draft.Acceptance = normalizeStringList(draft.Acceptance)
+	draft.DependsOn = source.NormalizeDependencies(draft.DependsOn)
 	labels := append([]string(nil), sc.Labels...)
 	labels = append(labels, draft.Labels...)
 	draft.Labels = normalizeStringList(labels)

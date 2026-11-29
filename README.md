@@ -238,7 +238,8 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
-  clean, create_issue e close_issue. `refine`, `close_issue`, `release` e
+  clean, create_issue, close_issue, hold/unhold e set_dependencies.
+  `refine`, `close_issue`, `release`, `hold`, `unhold`, `set_dependencies` e
   `clean_apply` pedem confirmação no OpenCode; `clean_apply` também exige
   `confirm=true`.
 - `aiw_create_issue` cria na fonte ativa do daemon. O coordinator recebe o
@@ -252,6 +253,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - `aiw_close_issue` fecha a issue/tarefa com motivo. Se houver run ativa, exige
   `cancel_run=true`, cancela primeiro e só fecha quando o cancelamento estiver
   confirmado; `closed=false` significa que ainda há cancelamento pendente.
+- `aiw_set_dependencies` define dependências na mesma source. GitHub usa
+  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
+  Tasks bloqueadas aparecem em `blocked` no `aiw_situation` e são liberadas
+  automaticamente quando a dependência conclui (GitHub: run succeeded/PR
+  mergeado; folder: `done_dir`/succeeded). O hold continua sendo pausa manual.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
   evidência da spec e guardrails. Casos ambíguos/security pausam com
@@ -275,7 +281,8 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   nunca trabalha nas tarefas.
 - Setup do coordinator: `aiw opencode install`; detalhes em
   [docs/coordinator.md](docs/coordinator.md).
-- Ainda não expostos: prioridade/hold, dependências e notificações proativas.
+- Ainda não expostos: prioridade e notificações proativas; dependências são
+  same-source.
 
 ### Review, correção e merge
 
@@ -817,7 +824,8 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - Review externo exige token com permissão de leitura/escrita no PR e ocupa o worker enquanto aguarda aprovação.
 - Runs antigas com PR aberto precisam de `aiw merge` ou reconciliação; o guard só age nas coletas novas.
 - Auto-merge valida CI pelo aiw porque o repo de exemplo não tem branch protection; não usa `--admin`.
-- Prioridade/hold, dependências e notificações proativas ainda não estão expostos ao coordenador.
+- Prioridade e notificações proativas ainda não estão expostas ao coordenador;
+  dependências são same-source.
 - Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`).
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
 - Worktrees/branches não são removidos automaticamente após a entrega; use `aiw clean` (branches remotas/PRs não são apagadas).

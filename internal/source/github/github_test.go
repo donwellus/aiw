@@ -37,6 +37,9 @@ func setupFakeGH(t *testing.T, listJSON, viewJSON string) (string, *Driver) {
 	logPath := filepath.Join(dir, "gh.log")
 	script := `#!/bin/sh
 echo "$@" >> "$GH_LOG"
+if [ "$2" = "edit" ] && [ "$6" = "--body-file" ]; then
+  cp "$7" "$GH_FIXTURES/edited-body.md"
+fi
 case "$1 $2" in
   "issue list") cat "$GH_FIXTURES/list.json" ;;
   "issue view") cat "$GH_FIXTURES/view.json" ;;
@@ -268,6 +271,7 @@ func TestCreateTask(t *testing.T) {
 		Description:           "Contexto da issue.",
 		Acceptance:            []string{"O fluxo funciona."},
 		Labels:                []string{"aiw", "backend"},
+		DependsOn:             []string{"#70", "72"},
 		Assignee:              "ana",
 		Attachments:           []string{image},
 		AttachmentsAuthorized: true,
@@ -281,8 +285,14 @@ func TestCreateTask(t *testing.T) {
 	if len(task.Acceptance) != 1 || !strings.Contains(task.Description, "## Critérios de aceite") {
 		t.Fatalf("conteúdo = %+v", task)
 	}
+	if len(task.DependsOn) != 2 || task.DependsOn[0] != "70" || task.DependsOn[1] != "72" {
+		t.Fatalf("depends_on = %v", task.DependsOn)
+	}
+	if !strings.Contains(task.Description, "<!-- aiw:depends-on 70, 72 -->") {
+		t.Fatalf("marcador de dependência ausente:\n%s", task.Description)
+	}
 	log := readFile(t, logPath)
-	for _, want := range []string{"label create aiw", "label create backend", "issue create --repo owner/repo", "--title Nova issue", "--attach " + image, "--label aiw", "--label backend", "--assignee ana"} {
+	for _, want := range []string{"label create aiw", "label create backend", "issue create --repo owner/repo", "--title Nova issue", "--attach " + image, "--label aiw", "--label backend", "--assignee ana", "aiw:depends-on 70, 72"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("log sem %q: %s", want, log)
 		}
@@ -291,6 +301,42 @@ func TestCreateTask(t *testing.T) {
 		if strings.Contains(log, forbidden) {
 			t.Fatalf("body não deveria conter %q: %s", forbidden, log)
 		}
+	}
+}
+
+func TestTaskHashIgnoresDependencyBlock(t *testing.T) {
+	base := issue{
+		Number: 1,
+		Title:  "Tarefa",
+		Body:   "Corpo\n\n- [ ] critério",
+		State:  "OPEN",
+	}
+	withDeps := base
+	withDeps.Body = source.UpsertDependencyBlock(base.Body, []string{"70", "72"})
+	plainTask := (&Driver{}).taskFromIssue(base, "github")
+	dependencyTask := (&Driver{}).taskFromIssue(withDeps, "github")
+	if plainTask.ContentHash != dependencyTask.ContentHash {
+		t.Fatalf("hash mudou ao adicionar dependências: %q != %q", plainTask.ContentHash, dependencyTask.ContentHash)
+	}
+	if len(dependencyTask.DependsOn) != 2 || dependencyTask.DependsOn[0] != "70" {
+		t.Fatalf("DependsOn = %v", dependencyTask.DependsOn)
+	}
+}
+
+func TestSetDependenciesUpdatesBody(t *testing.T) {
+	logPath, driver := setupFakeGH(t, listFixture, viewFixture)
+	if err := driver.SetDependencies(context.Background(), source.Ref{Source: "github", ID: "1"}, []string{"#70", "72"}); err != nil {
+		t.Fatal(err)
+	}
+	body := readFile(t, filepath.Join(filepath.Dir(logPath), "fixtures", "edited-body.md"))
+	if !strings.Contains(body, "## Dependências") || !strings.Contains(body, "<!-- aiw:depends-on 70, 72 -->") {
+		t.Fatalf("body sem dependências:\n%s", body)
+	}
+	if !strings.Contains(body, "Corpo com tarefas") {
+		t.Fatalf("body original perdido:\n%s", body)
+	}
+	if log := readFile(t, logPath); !strings.Contains(log, "issue edit 1 --repo owner/repo --body-file") {
+		t.Fatalf("comando de edição ausente:\n%s", log)
 	}
 }
 

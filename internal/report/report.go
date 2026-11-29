@@ -55,20 +55,23 @@ type StatusCount struct {
 }
 
 type Task struct {
-	ID           string    `json:"id" yaml:"id"`
-	Title        string    `json:"title" yaml:"title"`
-	Source       string    `json:"source" yaml:"source"`
-	Status       string    `json:"status" yaml:"status"`
-	Stage        string    `json:"stage,omitempty" yaml:"stage,omitempty"`
-	Delivery     string    `json:"delivery,omitempty" yaml:"delivery,omitempty"`
-	RunID        string    `json:"run_id,omitempty" yaml:"run_id,omitempty"`
-	Location     string    `json:"location,omitempty" yaml:"location,omitempty"`
-	CostUSD      float64   `json:"cost_usd" yaml:"cost_usd"`
-	InputTokens  int       `json:"input_tokens" yaml:"input_tokens"`
-	OutputTokens int       `json:"output_tokens" yaml:"output_tokens"`
-	UpdatedAt    time.Time `json:"updated_at" yaml:"updated_at"`
-	PRURL        string    `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
-	Error        string    `json:"error,omitempty" yaml:"error,omitempty"`
+	ID            string    `json:"id" yaml:"id"`
+	Title         string    `json:"title" yaml:"title"`
+	Source        string    `json:"source" yaml:"source"`
+	Status        string    `json:"status" yaml:"status"`
+	Stage         string    `json:"stage,omitempty" yaml:"stage,omitempty"`
+	Delivery      string    `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	RunID         string    `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Location      string    `json:"location,omitempty" yaml:"location,omitempty"`
+	DependsOn     []string  `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	BlockedBy     []string  `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
+	BlockedReason string    `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
+	CostUSD       float64   `json:"cost_usd" yaml:"cost_usd"`
+	InputTokens   int       `json:"input_tokens" yaml:"input_tokens"`
+	OutputTokens  int       `json:"output_tokens" yaml:"output_tokens"`
+	UpdatedAt     time.Time `json:"updated_at" yaml:"updated_at"`
+	PRURL         string    `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
+	Error         string    `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
 type Claim struct {
@@ -90,13 +93,14 @@ type Alert struct {
 var statusOrder = map[string]int{
 	"running":     0,
 	"queued":      1,
-	"pr_open":     2,
-	"paused":      3,
-	"needs_input": 4,
-	"failed":      5,
-	"todo":        6,
-	"canceled":    7,
-	"succeeded":   8,
+	"blocked":     2,
+	"pr_open":     3,
+	"paused":      4,
+	"needs_input": 5,
+	"failed":      6,
+	"todo":        7,
+	"canceled":    8,
+	"succeeded":   9,
 }
 
 func (s Summary) OrderedStatuses() []StatusCount {
@@ -157,10 +161,12 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 	var missing []Alert
 	for key, record := range records {
 		row := Task{
-			ID:        record.ID,
-			Source:    record.Source,
-			Status:    record.Status,
-			UpdatedAt: record.UpdatedAt,
+			ID:            record.ID,
+			Source:        record.Source,
+			Status:        record.Status,
+			BlockedBy:     append([]string(nil), record.BlockedBy...),
+			BlockedReason: record.BlockedReason,
+			UpdatedAt:     record.UpdatedAt,
 		}
 		var run *pipeline.RunState
 		if record.RunID != "" {
@@ -211,6 +217,9 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 		}
 		if row.Title == "" {
 			row.Title = snapshot.Task.Title
+		}
+		if len(row.DependsOn) == 0 {
+			row.DependsOn = append([]string(nil), snapshot.Task.DependsOn...)
 		}
 		if row.Location == "" {
 			row.Location = snapshot.Location
