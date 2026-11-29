@@ -11,6 +11,10 @@ import (
 
 func (p *Pipeline) prepareRequirementsAttachments(ctx context.Context, run *RunState) error {
 	refs := source.MediaReferences(&run.Task)
+	if len(refs) == 0 && source.VisualReferenceWaived(&run.Task) {
+		appendEvent(p.runDir(run), "requirements.visual_reference_waived", map[string]any{"reason": "marcador aiw:visual-reference:none"})
+		return nil
+	}
 	if len(refs) == 0 && !source.MentionsVisualRequirement(&run.Task) {
 		return nil
 	}

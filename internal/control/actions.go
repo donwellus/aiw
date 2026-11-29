@@ -337,6 +337,37 @@ func Answer(ctx context.Context, cfg *config.Config, runID, text string) (Answer
 	return result, nil
 }
 
+func IgnoreVisualReference(ctx context.Context, cfg *config.Config, runID, reason string) (AnswerResult, error) {
+	if err := ValidateRunID(runID); err != nil {
+		return AnswerResult{}, err
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return AnswerResult{}, errors.New("motivo vazio")
+	}
+	run, err := pipeline.LoadRun(cfg, runID)
+	if err != nil {
+		return AnswerResult{}, err
+	}
+	if run.Status != "needs_input" || run.Stage != "requirements" {
+		return AnswerResult{}, fmt.Errorf("run %s não está bloqueada no gate de anexos", run.ID)
+	}
+	if len(source.MediaReferences(&run.Task)) > 0 {
+		return AnswerResult{}, errors.New("a run tem referência visual; corrija o download em vez de ignorar")
+	}
+	blocker := strings.ToLower(run.Error)
+	if !strings.Contains(blocker, "referência visual") && !strings.Contains(blocker, "referencia visual") {
+		if data, err := os.ReadFile(filepath.Join(cfg.RunsDir(), run.ID, "requirements-blockers.md")); err == nil {
+			blocker = strings.ToLower(string(data))
+		}
+	}
+	if !strings.Contains(blocker, "referência visual") && !strings.Contains(blocker, "referencia visual") {
+		return AnswerResult{}, errors.New("run não está bloqueada por referência visual sem anexo")
+	}
+	body := "## Decisão do AIW: referência visual ignorada\n\n" + reason + "\n\n" + source.VisualReferenceWaiverMarker
+	return Answer(ctx, cfg, run.ID, body)
+}
+
 func appendWarning(current, warning string) string {
 	if current == "" {
 		return warning

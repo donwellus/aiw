@@ -216,7 +216,7 @@ func TestWriteTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ci_status", "ci_decision", "questions", "situation"} {
+	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_status", "ci_decision", "questions", "situation"} {
 		if !names[want] {
 			t.Fatalf("tool %q ausente", want)
 		}
@@ -337,6 +337,63 @@ func TestSetDependenciesTool(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "depends_on:") || !strings.Contains(string(data), "70") || !strings.Contains(string(data), "72") {
 		t.Fatalf("arquivo sem dependências:\n%s", data)
+	}
+}
+
+func TestIgnoreVisualReferenceTool(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	cfg.DefaultSource = "folder"
+	enabled := true
+	cfg.Sources = map[string]config.SourceConfig{
+		"folder": {Driver: "folder", Path: "./tasks", WriteBack: &enabled},
+	}
+	path := filepath.Join(cfg.Root, "tasks", "task-75.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("---\nid: task-75\ntitle: Fase 5\n---\ncorpo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := &pipeline.RunState{
+		ID:        "run-75",
+		Task:      source.Task{Source: "folder", ExternalID: "task-75", Title: "Fase 5"},
+		Source:    "folder",
+		Ref:       source.Ref{Source: "folder", ID: "task-75", URL: path},
+		Repo:      cfg.Root,
+		Worktree:  filepath.Join(cfg.WorktreesDir(), "run-75"),
+		Branch:    "aiw/run-75",
+		Status:    "needs_input",
+		Stage:     "requirements",
+		Error:     "referência visual mencionada, mas nenhum anexo acessível foi encontrado",
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ignore_visual_reference","arguments":{"run_id":"run-75","reason":"Screenshot é terminologia de teste."}}}` + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 1 || responses[0].Error != nil {
+		t.Fatalf("respostas = %+v", responses)
+	}
+	result := toolStructured(t, responses[0])
+	if result["answered"] != true || result["operation_id"] == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), source.VisualReferenceWaiverMarker) {
+		t.Fatalf("marcador ausente:\n%s", data)
+	}
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations, err := ops.List(0)
+	if err != nil || len(operations) != 1 || operations[0].Action != control.ActionRerun {
+		t.Fatalf("operations = %+v, err=%v", operations, err)
 	}
 }
 

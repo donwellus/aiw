@@ -118,6 +118,7 @@ Controle:
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual — confirmação no OpenCode |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source — confirmação no OpenCode |
+| `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun — confirmação no OpenCode |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery |
 
 `resume` não bloqueia: o daemon executa e o coordenador acompanha:
@@ -205,7 +206,7 @@ Coordenador:
 ## Segurança
 
 - O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies` e `clean_apply` pedem confirmação no OpenCode.
+- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.
@@ -230,6 +231,11 @@ Coordenador:
   erro indicar conflito de requisitos/spec/plano, mostre `last_error` e
   `conflict_files` e peça decisão humana. Falhas operacionais podem ser
   retentadas pelo AIW.
+- No gate de anexos, `screenshot`, `baseline`, `Playwright` e “regressão
+  visual” em contexto de teste não exigem imagem. Se ainda houver bloqueio,
+  confirme com o humano e use `aiw_ignore_visual_reference`; o AIW grava
+  `<!-- aiw:visual-reference:none -->` e enfileira o rerun. Nunca dispense uma
+  imagem real ou um download quebrado.
 - `refine` exige `preview_id` de `aiw_refine_preview`; o MCP revalida o token
   antes de enfileirar e o executor revalida antes de aplicar.
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar

@@ -239,9 +239,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   operações de controle e capacidade real (`worker_slots` × runs ativas).
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
   clean, create_issue, close_issue, hold/unhold e set_dependencies.
-  `refine`, `close_issue`, `release`, `hold`, `unhold`, `set_dependencies` e
-  `clean_apply` pedem confirmação no OpenCode; `clean_apply` também exige
-  `confirm=true`.
+  `refine`, `close_issue`, `release`, `hold`, `unhold`, `set_dependencies`,
+  `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode;
+  `clean_apply` também exige `confirm=true`.
 - `aiw_create_issue` cria na fonte ativa do daemon. O coordinator recebe o
   pedido em texto livre, estrutura os campos, chama `aiw_prepare_issue` e só
   cria com o `preview_id`; o draft exato fica no cache do MCP, sem reenviar os
@@ -263,6 +263,10 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `base_sync` e continua sem intervenção humana. Conflitos em requisitos,
   spec ou plano (ou resolução ambígua) param para decisão humana. Runs com
   código não commitado não são sincronizadas automaticamente.
+- O gate de anexos diferencia referência visual real de terminologia de teste
+  (`screenshot`, `baseline`, `Playwright`, “regressão visual”). Para falsos
+  positivos ambíguos, `aiw_ignore_visual_reference` grava um marcador
+  auditável e enfileira rerun; não é possível dispensar download de imagem real.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
   evidência da spec e guardrails. Casos ambíguos/security pausam com

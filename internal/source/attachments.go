@@ -9,6 +9,33 @@ var (
 	markdownImagePattern = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)`)
 	htmlImagePattern     = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)`)
 	rawImageURLPattern   = regexp.MustCompile(`https?://[^\s)>"']+`)
+	codeBlockPattern     = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
+	inlineCodePattern    = regexp.MustCompile("`[^`\n]*`")
+	strongVisualPhrases  = []string{
+		"wireframe",
+		"mockup",
+		"mock-up",
+		"protótipo",
+		"prototipo",
+		"figma",
+		"conforme desenho",
+		"conforme o desenho",
+		"imagem de referência",
+		"imagem de referencia",
+		"referência visual",
+		"referencia visual",
+		"captura de tela",
+	}
+	testContextTerms = []string{
+		"teste", "testes", "tests", "playwright",
+		"baseline", "baselines", "snapshot", "snapshots",
+		"regressão visual", "regressao visual", "regression",
+		"tohavescreenshot", "tohave",
+	}
+	visualContextTerms = []string{
+		"conforme", "veja", "vide", "anexo", "anexado", "anexar",
+		"referência", "referencia", "imagem", "tela", "print",
+	}
 )
 
 func MediaReferences(task *Task) []string {
@@ -56,12 +83,100 @@ func MentionsVisualRequirement(task *Task) bool {
 	if task == nil {
 		return false
 	}
-	text := strings.ToLower(task.Description)
+	var builder strings.Builder
+	builder.WriteString(task.Description)
 	for _, comment := range task.Comments {
-		text += "\n" + strings.ToLower(comment.Body)
+		builder.WriteString("\n")
+		builder.WriteString(comment.Body)
 	}
-	for _, phrase := range []string{"wireframe", "conforme desenho", "conforme o desenho", "referência visual", "referencia visual", "screenshot", "captura de tela"} {
-		if strings.Contains(text, phrase) {
+	text := strings.ToLower(stripCode(builder.String()))
+	for _, phrase := range strongVisualPhrases {
+		if hasUnnegatedPhrase(text, phrase) {
+			return true
+		}
+	}
+	for _, index := range phraseIndexes(text, "screenshot") {
+		window := sentenceWindow(text, index, len("screenshot"))
+		if containsAny(window, testContextTerms) {
+			continue
+		}
+		if containsAny(window, visualContextTerms) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripCode(value string) string {
+	value = codeBlockPattern.ReplaceAllString(value, " ")
+	return inlineCodePattern.ReplaceAllString(value, " ")
+}
+
+func hasUnnegatedPhrase(text, phrase string) bool {
+	for _, index := range phraseIndexes(text, phrase) {
+		prefix := sentencePrefix(text, index)
+		if containsAny(prefix, []string{"não há", "nao ha", "não existe", "nao existe", "não é", "nao e", "nenhum", "nenhuma", "sem "}) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func phraseIndexes(text, phrase string) []int {
+	var indexes []int
+	offset := 0
+	for {
+		index := strings.Index(text[offset:], phrase)
+		if index < 0 {
+			return indexes
+		}
+		index += offset
+		indexes = append(indexes, index)
+		offset = index + len(phrase)
+	}
+}
+
+func sentencePrefix(text string, index int) string {
+	start := 0
+	if boundary := strings.LastIndexAny(text[:index], "\n.;!?"); boundary >= 0 {
+		start = boundary + 1
+	}
+	return strings.TrimSpace(text[start:index])
+}
+
+func sentenceWindow(text string, index, length int) string {
+	start := 0
+	if boundary := strings.LastIndexAny(text[:index], "\n.;!?"); boundary >= 0 {
+		start = boundary + 1
+	}
+	end := len(text)
+	if boundary := strings.IndexAny(text[index+length:], "\n.;!?"); boundary >= 0 {
+		end = index + length + boundary
+	}
+	return strings.TrimSpace(text[start:end])
+}
+
+func containsAny(text string, terms []string) bool {
+	for _, term := range terms {
+		if strings.Contains(text, term) {
+			return true
+		}
+	}
+	return false
+}
+
+const VisualReferenceWaiverMarker = "<!-- aiw:visual-reference:none -->"
+
+func VisualReferenceWaived(task *Task) bool {
+	if task == nil {
+		return false
+	}
+	if strings.Contains(task.Description, VisualReferenceWaiverMarker) {
+		return true
+	}
+	for _, comment := range task.Comments {
+		if strings.Contains(comment.Body, VisualReferenceWaiverMarker) {
 			return true
 		}
 	}

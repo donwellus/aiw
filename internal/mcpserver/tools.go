@@ -321,6 +321,16 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
 		},
 		map[string]any{
+			"name":        "ignore_visual_reference",
+			"title":       "Ignorar referência visual",
+			"description": "Registra que uma task bloqueada no gate de anexos não tem referência visual obrigatória, grava um marcador auditável e enfileira o rerun. Use apenas após confirmar que o texto é terminologia de teste ou que a imagem não se aplica.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id": map[string]any{"type": "string", "description": "Run bloqueada em requirements"},
+				"reason": map[string]any{"type": "string", "description": "Motivo da dispensa da referência visual"},
+			}, "run_id", "reason"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
 			"name":        "ci_decision",
 			"title":       "Decidir correção de CI",
 			"description": "Registra a decisão humana para uma run pausada em delivery e enfileira o resume. Use FIX_CODE, FIX_TEST ou RETRY_CI.",
@@ -463,6 +473,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolHold(ctx, params.Arguments, false)
 	case "set_dependencies":
 		return s.toolSetDependencies(ctx, params.Arguments)
+	case "ignore_visual_reference":
+		return s.toolIgnoreVisualReference(ctx, params.Arguments)
 	case "release":
 		return s.toolRelease(ctx, params.Arguments)
 	case "clean_apply":
@@ -476,7 +488,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ci_decision":
+	case "pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
 		return true
 	default:
 		return false
@@ -554,6 +566,28 @@ func (s *Server) toolSetDependencies(ctx context.Context, raw json.RawMessage) (
 		"source":     sourceName,
 		"depends_on": deps,
 	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolIgnoreVisualReference(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID  string `json:"run_id"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	result, err := control.IgnoreVisualReference(ctx, s.cfg, args.RunID, args.Reason)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(result)
 	if err != nil {
 		return nil, invalidParams(err)
 	}
