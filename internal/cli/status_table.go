@@ -12,6 +12,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
 )
 
@@ -20,6 +21,7 @@ type statusRow struct {
 	Status    string
 	Stage     string
 	Delivery  string
+	DependsOn string
 	RunID     string
 	CostUSD   float64
 	Source    string
@@ -38,10 +40,15 @@ type statusColumn struct {
 func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.RunState) []statusRow {
 	rows := make([]statusRow, 0, len(records))
 	for _, record := range records {
+		dependencies := record.DependsOn
+		if len(dependencies) == 0 {
+			dependencies = record.BlockedBy
+		}
 		row := statusRow{
 			ID:        record.ID,
 			Source:    record.Source,
 			Status:    record.Status,
+			DependsOn: formatStatusDependencies(dependencies),
 			RunID:     record.RunID,
 			Title:     record.Title,
 			UpdatedAt: record.UpdatedAt,
@@ -57,12 +64,18 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			row.Title = run.Task.Title
 			row.PR = prLabel(run.PRURL)
 			row.UpdatedAt = run.UpdatedAt
+			if strings.TrimSpace(row.DependsOn) == "" {
+				row.DependsOn = formatStatusDependencies(run.Task.DependsOn)
+			}
 		}
 		if strings.TrimSpace(row.Stage) == "" {
 			row.Stage = "-"
 		}
 		if strings.TrimSpace(row.Delivery) == "" {
 			row.Delivery = "-"
+		}
+		if strings.TrimSpace(row.DependsOn) == "" {
+			row.DependsOn = "-"
 		}
 		if strings.TrimSpace(row.Title) == "" {
 			row.Title = "-"
@@ -115,18 +128,22 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 			columns[i].width = max(columns[i].width, runeLen(columns[i].value(row)))
 		}
 	}
-	optional := []statusColumn{
-		{header: "DELIVERY", optional: "delivery", width: 10, value: func(row statusRow) string { return row.Delivery }},
-		{header: "RUN", optional: "run", width: 34, value: func(row statusRow) string { return row.RunID }},
-		{header: "FONTE", optional: "source", width: 8, value: func(row statusRow) string { return row.Source }},
-		{header: "ATUALIZADO", optional: "updated", width: 16, value: func(row statusRow) string {
+	optional := make([]statusColumn, 0, 6)
+	if statusHasDependencies(rows) {
+		optional = append(optional, statusColumn{header: "DEPS", optional: "deps", width: 4, value: func(row statusRow) string { return row.DependsOn }})
+	}
+	optional = append(optional,
+		statusColumn{header: "DELIVERY", optional: "delivery", width: 10, value: func(row statusRow) string { return row.Delivery }},
+		statusColumn{header: "RUN", optional: "run", width: 34, value: func(row statusRow) string { return row.RunID }},
+		statusColumn{header: "FONTE", optional: "source", width: 8, value: func(row statusRow) string { return row.Source }},
+		statusColumn{header: "ATUALIZADO", optional: "updated", width: 16, value: func(row statusRow) string {
 			if row.UpdatedAt.IsZero() {
 				return "-"
 			}
 			return row.UpdatedAt.Local().Format("2006-01-02 15:04")
 		}},
-		{header: "PR", optional: "pr", width: 6, value: func(row statusRow) string { return row.PR }},
-	}
+		statusColumn{header: "PR", optional: "pr", width: 6, value: func(row statusRow) string { return row.PR }},
+	)
 	for i := range optional {
 		optional[i].width = max(optional[i].width, runeLen(optional[i].header))
 		for _, row := range rows {
@@ -147,6 +164,19 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	}
 	columns = append(columns, statusColumn{header: "TÍTULO", width: titleWidth, value: func(row statusRow) string { return row.Title }})
 	return columns, titleWidth
+}
+
+func formatStatusDependencies(deps []string) string {
+	return strings.Join(source.NormalizeDependencies(deps), ",")
+}
+
+func statusHasDependencies(rows []statusRow) bool {
+	for _, row := range rows {
+		if strings.TrimSpace(row.DependsOn) != "" && row.DependsOn != "-" {
+			return true
+		}
+	}
+	return false
 }
 
 func statusColumnsWidth(columns []statusColumn) int {

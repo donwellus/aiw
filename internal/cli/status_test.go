@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
 )
 
@@ -74,6 +76,73 @@ func TestStatusRowsUseRecordTitleWithoutRun(t *testing.T) {
 	}}, nil)
 	if len(rows) != 1 || rows[0].Title != "Fase 3" {
 		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestStatusRowsShowAllDependencies(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:        "75",
+		Source:    "github",
+		Title:     "Fase 5",
+		Status:    "blocked",
+		DependsOn: []string{"#72", "73", "72"},
+	}}, nil)
+	if len(rows) != 1 || rows[0].DependsOn != "72,73" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	rows = statusRowsFromTasks([]state.TaskRecord{{
+		ID:        "legacy",
+		Source:    "github",
+		Title:     "Bloqueada antiga",
+		Status:    "blocked",
+		BlockedBy: []string{"72"},
+	}}, nil)
+	if len(rows) != 1 || rows[0].DependsOn != "72" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	runs := map[string]*pipeline.RunState{
+		"run-79": {ID: "run-79", Task: source.Task{DependsOn: []string{"74"}}},
+	}
+	rows = statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "79",
+		Source: "github",
+		Title:  "Header",
+		Status: "running",
+		RunID:  "run-79",
+	}}, runs)
+	if len(rows) != 1 || rows[0].DependsOn != "74" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	rows = statusRowsFromTasks([]state.TaskRecord{{ID: "6", Source: "github", Title: "Sem deps", Status: "paused"}}, nil)
+	if len(rows) != 1 || rows[0].DependsOn != "-" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestStatusTableDependencyColumn(t *testing.T) {
+	row := statusRow{
+		ID:        "75",
+		Status:    "blocked",
+		Stage:     "-",
+		DependsOn: "72,73,74",
+		Title:     "Fase 5",
+	}
+	var wide strings.Builder
+	renderStatusTable(&wide, []statusRow{row}, 200)
+	if !strings.Contains(wide.String(), "DEPS") || !strings.Contains(wide.String(), "72,73,74") {
+		t.Fatalf("tabela larga sem DEPS:\n%s", wide.String())
+	}
+
+	var narrow strings.Builder
+	renderStatusTable(&narrow, []statusRow{row}, 80)
+	if strings.Contains(narrow.String(), "DEPS") {
+		t.Fatalf("tabela estreita não deveria ter DEPS:\n%s", narrow.String())
+	}
+
+	var withoutDeps strings.Builder
+	renderStatusTable(&withoutDeps, []statusRow{{ID: "6", Status: "paused", Stage: "-", DependsOn: "-", Title: "Sem deps"}}, 200)
+	if strings.Contains(withoutDeps.String(), "DEPS") {
+		t.Fatalf("sem dependências não deveria ter DEPS:\n%s", withoutDeps.String())
 	}
 }
 

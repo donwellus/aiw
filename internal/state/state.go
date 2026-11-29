@@ -18,6 +18,7 @@ type TaskRecord struct {
 	Source        string    `json:"source"`
 	ID            string    `json:"id"`
 	Title         string    `json:"title,omitempty"`
+	DependsOn     []string  `json:"depends_on,omitempty"`
 	Status        string    `json:"status"`
 	RunID         string    `json:"run_id,omitempty"`
 	ContentHash   string    `json:"content_hash,omitempty"`

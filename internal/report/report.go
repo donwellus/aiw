@@ -165,6 +165,7 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 			ID:            record.ID,
 			Title:         record.Title,
 			Source:        record.Source,
+			DependsOn:     append([]string(nil), record.DependsOn...),
 			Status:        record.Status,
 			BlockedBy:     append([]string(nil), record.BlockedBy...),
 			BlockedReason: record.BlockedReason,

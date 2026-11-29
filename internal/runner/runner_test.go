@@ -233,12 +233,16 @@ func TestPoolProcessesQuickJobWhileLongRuns(t *testing.T) {
 func TestMarkQueued(t *testing.T) {
 	run, store := newTestRunner(t)
 	task := testTask("queued")
+	task.DependsOn = []string{"dep-1", "#dep-2"}
 	if err := run.MarkQueued([]Candidate{{Task: task}}); err != nil {
 		t.Fatal(err)
 	}
 	record, found := store.Get("folder", "queued")
 	if !found || record.Status != "queued" || record.RunID != "" {
 		t.Fatalf("record = %+v found=%v", record, found)
+	}
+	if len(record.DependsOn) != 2 || record.DependsOn[0] != "dep-1" || record.DependsOn[1] != "dep-2" {
+		t.Fatalf("record depends_on = %v", record.DependsOn)
 	}
 	if _, skip := run.Check(task, false); skip {
 		t.Fatal("tarefa queued deveria ser elegível")
@@ -360,6 +364,9 @@ func TestCollectBlocksAndUnblocksDependencies(t *testing.T) {
 	record, found := store.Get("folder", "1")
 	if !found || record.Status != "blocked" || record.BlockedReason == "" || record.Title != first.Title {
 		t.Fatalf("record = %+v found=%v", record, found)
+	}
+	if len(record.DependsOn) != 1 || record.DependsOn[0] != "2" {
+		t.Fatalf("record depends_on = %v", record.DependsOn)
 	}
 
 	if err := store.Put(state.TaskRecord{Source: "folder", ID: "2", Status: "succeeded", ContentHash: second.ContentHash}); err != nil {
