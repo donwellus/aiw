@@ -224,6 +224,12 @@ Coordenador:
   Uma dependência folder é satisfeita por `done_dir` ou estado `succeeded`;
   GitHub exige run `succeeded` ou PR mergeado. O coordinator vê o bucket
   `blocked` em `aiw_situation` e não precisa usar `aiw:hold` para fases.
+- Worktrees pré-implementação atrasados em relação à base são sincronizados
+  automaticamente pelo AIW (`base_sync`). O coordinator não deve pedir
+  cancelamento/rerun só por isso. Se `base_sync.status` for `conflict` ou o
+  erro indicar conflito de requisitos/spec/plano, mostre `last_error` e
+  `conflict_files` e peça decisão humana. Falhas operacionais podem ser
+  retentadas pelo AIW.
 - `refine` exige `preview_id` de `aiw_refine_preview`; o MCP revalida o token
   antes de enfileirar e o executor revalida antes de aplicar.
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
@@ -246,6 +252,8 @@ Coordenador:
 ## Limitações atuais
 
 - Dependências são same-source; cross-source ainda não é suportado.
+- Sincronização automática de base cobre estágios pré-implementação com
+  worktree limpo; runs com código não commitado ainda exigem decisão humana.
 - Sem prioridade por issue; `aiw:hold` continua sendo pausa manual.
 - Sem notificações proativas.
 - Operações `running` órfãs após crash do daemon exigem recuperação manual.

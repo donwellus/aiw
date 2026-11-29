@@ -127,6 +127,22 @@ func (s *OperationStore) List(limit int) ([]Operation, error) {
 	return operations, nil
 }
 
+func (s *OperationStore) HasActive(action, runID string) bool {
+	operations, err := s.List(0)
+	if err != nil {
+		return false
+	}
+	for _, operation := range operations {
+		if operation.Action != action || operation.RunID != runID {
+			continue
+		}
+		if operation.Status == StatusQueued || operation.Status == StatusRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *OperationStore) ClaimNext() (*Operation, error) {
 	operations, err := s.List(0)
 	if err != nil {

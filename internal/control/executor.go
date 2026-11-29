@@ -228,6 +228,12 @@ func operationOptions(args map[string]any) pipeline.Options {
 	if value, ok := args["create_pr"].(bool); ok {
 		options.CreatePR = value
 	}
+	if value, ok := args["sync_base"].(bool); ok {
+		options.SyncBase = value
+	}
+	if value, ok := args["allow_needs_input"].(bool); ok {
+		options.AllowNeedsInput = value
+	}
 	switch value := args["budget_usd"].(type) {
 	case float64:
 		options.BudgetUSD = value

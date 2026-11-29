@@ -208,6 +208,72 @@ func TestRemoveSafetyAndBranches(t *testing.T) {
 	}
 }
 
+func TestSyncBaseBringsMainIntoWorktree(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main advance")
+
+	behind, target, err := wt.BaseBehind(ctx, "main")
+	if err != nil || !behind || target == "" {
+		t.Fatalf("BaseBehind = %v %q %v", behind, target, err)
+	}
+	result, err := wt.SyncBase(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Merged || result.NewBase == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "base.txt")); err != nil {
+		t.Fatalf("main não foi trazida: %v", err)
+	}
+	behind, _, err = wt.BaseBehind(ctx, "main")
+	if err != nil || behind {
+		t.Fatalf("worktree continua atrás: %v %v", behind, err)
+	}
+	if result, err := wt.SyncBase(ctx, "main"); err != nil || result.Merged {
+		t.Fatalf("sync repetido = %+v, %v", result, err)
+	}
+}
+
+func TestSyncBaseReportsConflicts(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-sync-conflict")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "README.md"), []byte("branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit(ctx, "aiw: branch"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main change")
+	result, err := wt.SyncBase(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Conflicts) != 1 || result.Conflicts[0] != "README.md" {
+		t.Fatalf("conflicts = %+v", result.Conflicts)
+	}
+	if err := wt.AbortMerge(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMergeConflictResolveAndCommit(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)

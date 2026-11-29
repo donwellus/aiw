@@ -258,6 +258,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   Tasks bloqueadas aparecem em `blocked` no `aiw_situation` e são liberadas
   automaticamente quando a dependência conclui (GitHub: run succeeded/PR
   mergeado; folder: `done_dir`/succeeded). O hold continua sendo pausa manual.
+- Antes de retomar runs pré-implementação, o AIW verifica se o worktree contém
+  a base atual. Se estiver atrasado, faz fetch/merge da base, registra
+  `base_sync` e continua sem intervenção humana. Conflitos em requisitos,
+  spec ou plano (ou resolução ambígua) param para decisão humana. Runs com
+  código não commitado não são sincronizadas automaticamente.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
   evidência da spec e guardrails. Casos ambíguos/security pausam com
@@ -825,7 +830,8 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - Runs antigas com PR aberto precisam de `aiw merge` ou reconciliação; o guard só age nas coletas novas.
 - Auto-merge valida CI pelo aiw porque o repo de exemplo não tem branch protection; não usa `--admin`.
 - Prioridade e notificações proativas ainda não estão expostas ao coordenador;
-  dependências são same-source.
+  dependências são same-source. Sincronização automática de base é limitada a
+  estágios pré-implementação com worktree limpo.
 - Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`).
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
 - Worktrees/branches não são removidos automaticamente após a entrega; use `aiw clean` (branches remotas/PRs não são apagadas).

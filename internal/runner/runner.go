@@ -177,6 +177,7 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 		Key:         req.Task.ClaimKey,
 		Source:      req.Task.Source,
 		ID:          req.Task.ExternalID,
+		Title:       req.Task.Title,
 		Status:      "running",
 		RunID:       runID,
 		ContentHash: req.Task.ContentHash,
@@ -209,6 +210,7 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 				Key:         task.ClaimKey,
 				Source:      task.Source,
 				ID:          task.ExternalID,
+				Title:       task.Title,
 				Status:      "pr_open",
 				RunID:       run.ID,
 				ContentHash: task.ContentHash,
@@ -253,6 +255,7 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 		Key:         req.Task.ClaimKey,
 		Source:      req.Task.Source,
 		ID:          req.Task.ExternalID,
+		Title:       req.Task.Title,
 		RunID:       out.RunID,
 		ContentHash: req.Task.ContentHash,
 	}
@@ -311,7 +314,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 	}
 	start := time.Now()
 	defer func() { out.Duration = time.Since(start) }()
-	if run.Status == "needs_input" {
+	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return out, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", run.ID)
 	}
 	if run.Status == "succeeded" {
@@ -348,6 +351,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		Key:         run.Task.ClaimKey,
 		Source:      run.Task.Source,
 		ID:          run.Task.ExternalID,
+		Title:       run.Task.Title,
 		Status:      "running",
 		RunID:       run.ID,
 		ContentHash: run.Task.ContentHash,
@@ -375,6 +379,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 				Key:         task.ClaimKey,
 				Source:      task.Source,
 				ID:          task.ExternalID,
+				Title:       task.Title,
 				Status:      "pr_open",
 				RunID:       run.ID,
 				ContentHash: task.ContentHash,
@@ -417,6 +422,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		Key:         run.Task.ClaimKey,
 		Source:      run.Task.Source,
 		ID:          run.Task.ExternalID,
+		Title:       run.Task.Title,
 		RunID:       out.RunID,
 		ContentHash: run.Task.ContentHash,
 	}

@@ -38,6 +38,7 @@ func (r *Runner) MarkQueued(candidates []Candidate) error {
 			Key:         candidate.Task.ClaimKey,
 			Source:      sourceName,
 			ID:          candidate.Task.ExternalID,
+			Title:       candidate.Task.Title,
 			Status:      "queued",
 			ContentHash: candidate.Task.ContentHash,
 		}); err != nil {
@@ -56,6 +57,7 @@ func (r *Runner) markPROpen(task *source.Task, pr source.PullRequest) error {
 		Key:         task.ClaimKey,
 		Source:      task.Source,
 		ID:          task.ExternalID,
+		Title:       task.Title,
 		Status:      "pr_open",
 		RunID:       runID,
 		ContentHash: task.ContentHash,
@@ -178,6 +180,7 @@ func (r *Runner) markBlocked(task *source.Task, result dependency.Result) error 
 		Key:           task.ClaimKey,
 		Source:        task.Source,
 		ID:            task.ExternalID,
+		Title:         task.Title,
 		Status:        "blocked",
 		ContentHash:   task.ContentHash,
 		BlockedBy:     append([]string(nil), result.BlockedBy...),
@@ -185,6 +188,7 @@ func (r *Runner) markBlocked(task *source.Task, result dependency.Result) error 
 	}
 	if current, found := r.lookupRecord(task); found {
 		record.Key = firstNonEmpty(record.Key, current.Key)
+		record.Title = firstNonEmpty(record.Title, current.Title)
 		record.RunID = current.RunID
 	}
 	return r.store.Put(record)

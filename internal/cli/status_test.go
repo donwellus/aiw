@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/donwellus/aiw/internal/state"
 )
 
 func TestStatusTitle(t *testing.T) {
@@ -60,6 +62,18 @@ func TestStatusTableOneLinePerTask(t *testing.T) {
 	}
 	if !strings.Contains(narrow.String(), "TÍTULO") || strings.Contains(narrow.String(), "TÍTULO / DESCRIÇÃO") || strings.Contains(narrow.String(), " — ") {
 		t.Fatalf("tabela estreita deveria mostrar só título:\n%s", narrow.String())
+	}
+}
+
+func TestStatusRowsUseRecordTitleWithoutRun(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "73",
+		Source: "github",
+		Title:  "Fase 3",
+		Status: "blocked",
+	}}, nil)
+	if len(rows) != 1 || rows[0].Title != "Fase 3" {
+		t.Fatalf("rows = %+v", rows)
 	}
 }
 

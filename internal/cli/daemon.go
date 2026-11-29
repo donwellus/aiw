@@ -308,6 +308,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				}
 				idleLogged = false
 				pool.SetPaused(false)
+				if recovered, recoverErr := control.EnqueueBaseRecoveries(ctx, cfg, store, ops); recoverErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: recuperação de base: %v\n", recoverErr)
+				} else if recovered > 0 {
+					fmt.Fprintf(logOut, "[daemon] %d recuperação(ões) de base enfileirada(s)\n", recovered)
+				}
 				candidates, skips, collectErr := run.Collect(ctx, src, filter, repoFlag, force, maxTasks)
 				if collectErr != nil {
 					if ctx.Err() != nil {

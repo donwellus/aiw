@@ -188,6 +188,91 @@ func (w *Worktree) RevParse(ctx context.Context, ref string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+type BaseSyncResult struct {
+	BaseRef   string
+	OldBase   string
+	NewBase   string
+	Merged    bool
+	Conflicts []string
+}
+
+func (w *Worktree) BaseBehind(ctx context.Context, baseRef string) (bool, string, error) {
+	target, err := w.resolveBase(ctx, baseRef)
+	if err != nil {
+		return false, "", err
+	}
+	head, err := w.Head(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	behind, err := w.isAncestor(ctx, target, head)
+	if err != nil {
+		return false, "", err
+	}
+	return !behind, target, nil
+}
+
+func (w *Worktree) SyncBase(ctx context.Context, baseRef string) (BaseSyncResult, error) {
+	if strings.TrimSpace(baseRef) == "" {
+		baseRef = DefaultBranch(ctx, w.Repo)
+	}
+	result := BaseSyncResult{BaseRef: baseRef, OldBase: w.BaseCommit}
+	target, err := w.resolveBase(ctx, baseRef)
+	if err != nil {
+		return result, err
+	}
+	result.NewBase = target
+	head, err := w.Head(ctx)
+	if err != nil {
+		return result, err
+	}
+	behind, err := w.isAncestor(ctx, target, head)
+	if err != nil {
+		return result, err
+	}
+	if behind {
+		return result, nil
+	}
+	conflicts, err := w.Merge(ctx, target)
+	if err != nil && len(conflicts) == 0 {
+		return result, err
+	}
+	result.Merged = true
+	result.Conflicts = conflicts
+	if len(conflicts) == 0 {
+		w.BaseCommit = target
+	}
+	return result, nil
+}
+
+func (w *Worktree) resolveBase(ctx context.Context, baseRef string) (string, error) {
+	if strings.TrimSpace(baseRef) == "" {
+		baseRef = DefaultBranch(ctx, w.Repo)
+	}
+	if _, err := git(ctx, w.Path, "fetch", "origin", baseRef); err == nil {
+		if target, revErr := w.RevParse(ctx, "origin/"+baseRef); revErr == nil {
+			return target, nil
+		}
+	}
+	target, err := w.RevParse(ctx, baseRef)
+	if err != nil {
+		return "", fmt.Errorf("base %s indisponível: %w", baseRef, err)
+	}
+	return target, nil
+}
+
+func (w *Worktree) isAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	_, err := git(ctx, w.Path, "merge-base", "--is-ancestor", ancestor, descendant)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
 func (w *Worktree) Merge(ctx context.Context, ref string) ([]string, error) {
 	_, err := git(ctx, w.Path, "-c", "user.name=aiw", "-c", "user.email=aiw@localhost", "merge", "--no-ff", "--no-edit", ref)
 	conflicts, conflictErr := w.ConflictFiles(ctx)

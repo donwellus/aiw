@@ -46,6 +46,8 @@ type Options struct {
 	DisableWriteBack bool
 	Drain            <-chan struct{}
 	OnDelivery       func(*RunState) error
+	SyncBase         bool
+	AllowNeedsInput  bool
 }
 
 type Result struct {
@@ -147,9 +149,10 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if err != nil {
 		return nil, fmt.Errorf("carregando run %s: %w", runID, err)
 	}
-	if run.Status == "needs_input" {
+	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
+	opts.SyncBase = true
 	_ = os.Remove(filepath.Join(dir, PauseMarker))
 	_ = os.Remove(filepath.Join(dir, CancelMarker))
 	if _, err := os.Stat(run.Worktree); err != nil {
@@ -215,7 +218,10 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		}
 	}()
 
-	runErr = p.execute(ctx, run, trace, opts, budget)
+	runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	if runErr == nil {
+		runErr = p.execute(ctx, run, trace, opts, budget)
+	}
 	if runErr == nil {
 		runErr = p.validateCompletion(run, opts)
 	}
@@ -270,6 +276,124 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 	appendEvent(dir, "run.succeeded", map[string]any{"branch": run.Branch, "pr_url": run.PRURL})
 	p.writeBack(ctx, run, nil, opts)
 	return p.result(run, "concluída"), nil
+}
+
+func (p *Pipeline) syncBaseIfNeeded(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {
+	if !opts.SyncBase {
+		return nil
+	}
+	if !IsPreImplementationStage(run.Stage) {
+		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "estágio pós-implementação"})
+		return nil
+	}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	changed, err := wt.Changed(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: verificando worktree: %v", ErrNeedsInput, err)
+	}
+	if changed {
+		base := p.baseSyncState(run)
+		base.Status = "skipped"
+		base.LastError = "worktree com alterações não commitadas"
+		base.UpdatedAt = time.Now().UTC()
+		p.save(run, p.runDir(run))
+		return fmt.Errorf("%w: %s", ErrNeedsInput, base.LastError)
+	}
+
+	baseRef := worktree.DefaultBranch(ctx, run.Repo)
+	base := p.baseSyncState(run)
+	base.BaseRef = baseRef
+	base.FromCommit = run.BaseCommit
+	base.Status = "syncing"
+	base.UpdatedAt = time.Now().UTC()
+	p.save(run, p.runDir(run))
+	appendEvent(p.runDir(run), "base.sync.start", map[string]any{"base": baseRef, "from": run.BaseCommit})
+	trace.Event("base.sync.start", map[string]any{"base": baseRef, "from": run.BaseCommit})
+
+	result, err := wt.SyncBase(ctx, baseRef)
+	if result.NewBase != "" {
+		base.ToCommit = result.NewBase
+	}
+	if err != nil {
+		base.Status = "failed"
+		base.Attempts++
+		base.LastError = err.Error()
+		base.UpdatedAt = time.Now().UTC()
+		p.save(run, p.runDir(run))
+		appendEvent(p.runDir(run), "base.sync.failed", map[string]any{"base": baseRef, "error": err.Error()})
+		return fmt.Errorf("%w: sincronizando base %s: %v", ErrNeedsInput, baseRef, err)
+	}
+	if len(result.Conflicts) > 0 {
+		base.Attempts++
+		base.ConflictFiles = append([]string(nil), result.Conflicts...)
+		base.UpdatedAt = time.Now().UTC()
+		for _, file := range result.Conflicts {
+			if protectedConflictPath(file) {
+				_, failErr := p.failBaseSync(ctx, run, wt, base, fmt.Errorf("conflito em arquivo de requisitos/spec/plano: %s", file))
+				return failErr
+			}
+		}
+		conflict := &ConflictState{
+			Attempts:   base.Attempts,
+			BaseRef:    baseRef,
+			BaseCommit: result.NewBase,
+			Files:      append([]string(nil), result.Conflicts...),
+		}
+		handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, result.Conflicts, conflict, budget, func(err error) (bool, error) {
+			return p.failBaseSync(ctx, run, wt, base, err)
+		})
+		if conflictErr != nil {
+			return conflictErr
+		}
+		if !handled {
+			_, failErr := p.failBaseSync(ctx, run, wt, base, errors.New("conflito de base não foi resolvido"))
+			return failErr
+		}
+	}
+	if result.Merged {
+		base.Status = "synced"
+		base.LastError = ""
+		base.ConflictFiles = nil
+		base.UpdatedAt = time.Now().UTC()
+		appendEvent(p.runDir(run), "base.synced", map[string]any{"base": baseRef, "from": result.OldBase, "to": result.NewBase})
+		trace.Event("base.synced", map[string]any{"base": baseRef, "from": result.OldBase, "to": result.NewBase})
+	} else {
+		base.Status = "current"
+		base.LastError = ""
+		base.ConflictFiles = nil
+		base.UpdatedAt = time.Now().UTC()
+	}
+	if result.NewBase != "" {
+		run.BaseCommit = result.NewBase
+		wt.BaseCommit = result.NewBase
+	}
+	if result.Merged {
+		_ = os.Remove(p.workArtifact(run, "questions.md"))
+		_ = os.Remove(filepath.Join(p.runDir(run), "questions.md"))
+	}
+	p.save(run, p.runDir(run))
+	p.mirror(run)
+	return nil
+}
+
+func (p *Pipeline) baseSyncState(run *RunState) *BaseSyncState {
+	if run.BaseSync == nil {
+		run.BaseSync = &BaseSyncState{}
+	}
+	return run.BaseSync
+}
+
+func (p *Pipeline) failBaseSync(ctx context.Context, run *RunState, wt *worktree.Worktree, base *BaseSyncState, err error) (bool, error) {
+	p.abortMerge(ctx, wt)
+	base.Status = "conflict"
+	base.LastError = err.Error()
+	base.UpdatedAt = time.Now().UTC()
+	p.writeWork(run, "base-conflict.md", "# Conflito ao sincronizar base\n\nBase: "+base.BaseRef+"\n\n"+err.Error()+"\n\n## Arquivos\n\n```\n"+strings.Join(base.ConflictFiles, "\n")+"\n```\n")
+	p.writeQuestions(run, []string{"Conflito ao trazer a main para o worktree: " + err.Error()}, nil)
+	p.save(run, p.runDir(run))
+	appendEvent(p.runDir(run), "base.conflict", map[string]any{"base": base.BaseRef, "error": err.Error(), "files": base.ConflictFiles})
+	p.mirror(run)
+	return true, fmt.Errorf("%w: conflito ao sincronizar base: %v", ErrNeedsInput, err)
 }
 
 func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {

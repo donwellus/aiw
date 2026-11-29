@@ -218,6 +218,95 @@ func TestPausedGateAndResume(t *testing.T) {
 	}
 }
 
+func TestSyncBaseIfNeededMergesMain(t *testing.T) {
+	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	ctx := context.Background()
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-base-sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &RunState{
+		ID:         "run-base-sync",
+		Repo:       repo,
+		Worktree:   wt.Path,
+		Branch:     wt.Branch,
+		BaseCommit: wt.BaseCommit,
+		Status:     "needs_input",
+		Stage:      "intake",
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.RunsDir(), run.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(repo, "base.txt"), "main\n")
+	runTestGit(t, repo, "add", "-A")
+	runTestGit(t, repo, "commit", "-m", "main advance")
+
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "test.base-sync"})
+	if err := p.syncBaseIfNeeded(ctx, run, trace, Options{SyncBase: true}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if run.BaseSync == nil || run.BaseSync.Status != "synced" || run.BaseSync.FromCommit == run.BaseCommit {
+		t.Fatalf("base_sync = %+v", run.BaseSync)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "base.txt")); err != nil {
+		t.Fatalf("main não foi trazida para o worktree: %v", err)
+	}
+	if behind, _, err := wt.BaseBehind(ctx, "main"); err != nil || behind {
+		t.Fatalf("worktree continua atrás: %v %v", behind, err)
+	}
+}
+
+func TestSyncBaseConflictStopsForHuman(t *testing.T) {
+	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	ctx := context.Background()
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-base-conflict")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "README.md"), []byte("branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit(ctx, "aiw: branch"); err != nil {
+		t.Fatal(err)
+	}
+	run := &RunState{
+		ID:         "run-base-conflict",
+		Repo:       repo,
+		Worktree:   wt.Path,
+		Branch:     wt.Branch,
+		BaseCommit: wt.BaseCommit,
+		Status:     "needs_input",
+		Stage:      "intake",
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.RunsDir(), run.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(repo, "README.md"), "main\n")
+	runTestGit(t, repo, "add", "-A")
+	runTestGit(t, repo, "commit", "-m", "main change")
+
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "test.base-conflict"})
+	err = p.syncBaseIfNeeded(ctx, run, trace, Options{SyncBase: true}, 1)
+	if !errors.Is(err, ErrNeedsInput) {
+		t.Fatalf("esperava ErrNeedsInput, obtive %v", err)
+	}
+	if run.BaseSync == nil || run.BaseSync.Status != "conflict" || len(run.BaseSync.ConflictFiles) != 1 {
+		t.Fatalf("base_sync = %+v", run.BaseSync)
+	}
+	if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "base-conflict.md")); err != nil {
+		t.Fatalf("base-conflict.md ausente: %v", err)
+	}
+	if files, err := wt.ConflictFiles(ctx); err != nil || len(files) != 0 {
+		t.Fatalf("merge deveria ter sido abortado: %+v, %v", files, err)
+	}
+}
+
 func TestIntakeNeedsInput(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Description += "\nneeds-input"
@@ -250,6 +339,38 @@ func TestIntakeNeedsInput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "tasks", "001.md")); err != nil {
 		t.Fatalf("tarefa não deveria ter sido movida: %v", err)
+	}
+}
+
+func TestResumeNeedsInputWithBaseSync(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	task.Description += "\nneeds-input"
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{})
+	if !errors.Is(err, ErrNeedsInput) || res == nil {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	if _, err := p.Resume(context.Background(), res.RunID, Options{}); err == nil {
+		t.Fatal("resume de needs_input sem allow deveria falhar")
+	}
+	repo := filepath.Join(root, "demo")
+	writeTestFile(t, filepath.Join(repo, "base.txt"), "main\n")
+	runTestGit(t, repo, "add", "-A")
+	runTestGit(t, repo, "commit", "-m", "main advance")
+
+	p2 := New(cfg)
+	p2.Telemetry = telemetry.NewRecorder()
+	_, _ = p2.Resume(context.Background(), res.RunID, Options{AllowNeedsInput: true})
+	run, err := LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.BaseSync == nil || run.BaseSync.Status != "synced" {
+		t.Fatalf("base_sync = %+v", run.BaseSync)
+	}
+	if _, err := os.Stat(filepath.Join(run.Worktree, "base.txt")); err != nil {
+		t.Fatalf("base não foi sincronizada: %v", err)
 	}
 }
 

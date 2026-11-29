@@ -43,6 +43,7 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			Source:    record.Source,
 			Status:    record.Status,
 			RunID:     record.RunID,
+			Title:     record.Title,
 			UpdatedAt: record.UpdatedAt,
 		}
 		if run := runs[record.RunID]; run != nil {

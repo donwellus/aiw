@@ -53,6 +53,17 @@ type ConflictState struct {
 	ConflictPath string    `json:"conflict_path,omitempty"`
 }
 
+type BaseSyncState struct {
+	Status        string    `json:"status,omitempty"`
+	BaseRef       string    `json:"base_ref,omitempty"`
+	FromCommit    string    `json:"from_commit,omitempty"`
+	ToCommit      string    `json:"to_commit,omitempty"`
+	Attempts      int       `json:"attempts,omitempty"`
+	ConflictFiles []string  `json:"conflict_files,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+}
+
 type DeliveryState struct {
 	Provider   string    `json:"provider,omitempty"`
 	Kind       string    `json:"kind,omitempty"`
@@ -83,6 +94,7 @@ type RunState struct {
 	PRURL          string               `json:"pr_url,omitempty"`
 	PRMerged       bool                 `json:"pr_merged,omitempty"`
 	MergedAt       time.Time            `json:"merged_at,omitempty"`
+	BaseSync       *BaseSyncState       `json:"base_sync,omitempty"`
 	Delivery       *DeliveryState       `json:"delivery,omitempty"`
 	ExternalReview *ExternalReviewState `json:"external_review,omitempty"`
 	CIFix          *CIFixState          `json:"ci_fix,omitempty"`
@@ -93,6 +105,15 @@ type RunState struct {
 }
 
 var stageOrder = []string{"intake", "requirements", "architect", "implement", "test", "review", "deliver"}
+
+func IsPreImplementationStage(stage string) bool {
+	switch stage {
+	case "intake", "requirements", "architect":
+		return true
+	default:
+		return false
+	}
+}
 
 func newRunState(id string, task *source.Task, ref source.Ref, sourceName, repo string) *RunState {
 	now := time.Now().UTC()

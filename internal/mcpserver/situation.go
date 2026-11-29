@@ -53,24 +53,25 @@ type situationCapacity struct {
 }
 
 type situationTask struct {
-	ID             string    `json:"id"`
-	Title          string    `json:"title,omitempty"`
-	Source         string    `json:"source,omitempty"`
-	Status         string    `json:"status"`
-	Stage          string    `json:"stage,omitempty"`
-	Delivery       string    `json:"delivery,omitempty"`
-	RunID          string    `json:"run_id,omitempty"`
-	Gate           string    `json:"gate,omitempty"`
-	Reason         string    `json:"reason,omitempty"`
-	DependsOn      []string  `json:"depends_on,omitempty"`
-	BlockedBy      []string  `json:"blocked_by,omitempty"`
-	BlockedReason  string    `json:"blocked_reason,omitempty"`
-	Blockers       []string  `json:"blockers,omitempty"`
-	PRURL          string    `json:"pr_url,omitempty"`
-	CostUSD        float64   `json:"cost_usd"`
-	LastEventAt    time.Time `json:"last_event_at,omitempty"`
-	ElapsedSeconds int64     `json:"elapsed_seconds,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at,omitempty"`
+	ID             string                  `json:"id"`
+	Title          string                  `json:"title,omitempty"`
+	Source         string                  `json:"source,omitempty"`
+	Status         string                  `json:"status"`
+	Stage          string                  `json:"stage,omitempty"`
+	Delivery       string                  `json:"delivery,omitempty"`
+	BaseSync       *pipeline.BaseSyncState `json:"base_sync,omitempty"`
+	RunID          string                  `json:"run_id,omitempty"`
+	Gate           string                  `json:"gate,omitempty"`
+	Reason         string                  `json:"reason,omitempty"`
+	DependsOn      []string                `json:"depends_on,omitempty"`
+	BlockedBy      []string                `json:"blocked_by,omitempty"`
+	BlockedReason  string                  `json:"blocked_reason,omitempty"`
+	Blockers       []string                `json:"blockers,omitempty"`
+	PRURL          string                  `json:"pr_url,omitempty"`
+	CostUSD        float64                 `json:"cost_usd"`
+	LastEventAt    time.Time               `json:"last_event_at,omitempty"`
+	ElapsedSeconds int64                   `json:"elapsed_seconds,omitempty"`
+	UpdatedAt      time.Time               `json:"updated_at,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -190,6 +191,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Status:        task.Status,
 		Stage:         task.Stage,
 		Delivery:      task.Delivery,
+		BaseSync:      task.BaseSync,
 		RunID:         task.RunID,
 		DependsOn:     append([]string(nil), task.DependsOn...),
 		BlockedBy:     append([]string(nil), task.BlockedBy...),
@@ -203,6 +205,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			result.Gate = escalatedGate(run)
 			if result.Reason == "" && run.Status == "paused" {
 				result.Reason = pausedReason(s.cfg, run)
+			}
+			if run.BaseSync != nil && run.BaseSync.LastError != "" {
+				result.Reason = firstNonEmpty(result.Reason, run.BaseSync.LastError)
 			}
 		}
 		if events := s.readRunEvents(task.RunID); len(events) > 0 {

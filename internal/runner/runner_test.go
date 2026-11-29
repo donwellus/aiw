@@ -358,7 +358,7 @@ func TestCollectBlocksAndUnblocksDependencies(t *testing.T) {
 		t.Fatalf("skips = %+v", skips)
 	}
 	record, found := store.Get("folder", "1")
-	if !found || record.Status != "blocked" || record.BlockedReason == "" {
+	if !found || record.Status != "blocked" || record.BlockedReason == "" || record.Title != first.Title {
 		t.Fatalf("record = %+v found=%v", record, found)
 	}
 
