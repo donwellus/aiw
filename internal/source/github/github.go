@@ -110,6 +110,9 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 		return nil, errors.New("título da issue é obrigatório")
 	}
 	body := source.RenderTaskBody(draft)
+	if err := d.ensureLabels(ctx, draft.Labels); err != nil {
+		return nil, err
+	}
 	args := []string{"issue", "create", "--repo", d.repo, "--title", title, "--body", body}
 	for _, path := range draft.Attachments {
 		args = append(args, "--attach", path)
@@ -412,6 +415,37 @@ func (d *Driver) swapLabels(ctx context.Context, number, remove, add string) err
 		return err
 	}
 	return d.addLabels(ctx, number, add)
+}
+
+func (d *Driver) ensureLabels(ctx context.Context, labels []string) error {
+	for _, label := range labels {
+		label = strings.TrimSpace(label)
+		if label == "" {
+			continue
+		}
+		output, err := d.run(ctx, "label", "list", "--repo", d.repo, "--search", label, "--json", "name", "--limit", "100")
+		if err == nil {
+			var existing []struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(output, &existing) == nil {
+				found := false
+				for _, item := range existing {
+					if strings.EqualFold(item.Name, label) {
+						found = true
+						break
+					}
+				}
+				if found {
+					continue
+				}
+			}
+		}
+		if _, err := d.run(ctx, "label", "create", label, "--repo", d.repo, "--color", "ededed"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *Driver) addLabels(ctx context.Context, number string, labels ...string) error {

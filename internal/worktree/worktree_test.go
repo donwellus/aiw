@@ -265,3 +265,19 @@ func TestMergeConflictResolveAndCommit(t *testing.T) {
 		t.Fatalf("Head: %v", err)
 	}
 }
+
+func TestCommitRejectsDependencySymlink(t *testing.T) {
+	repo := newRepo(t)
+	dataDir := t.TempDir()
+	ctx := context.Background()
+	wt, err := Create(ctx, repo, dataDir, "run-dep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "node_modules"), filepath.Join(wt.Path, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit(ctx, "aiw: não deveria commitar dependência"); err == nil {
+		t.Fatal("commit com symlink node_modules deveria falhar")
+	}
+}

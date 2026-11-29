@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -292,6 +293,24 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 		map[string]any{
+			"name":        "hold",
+			"title":       "Colocar issue em hold",
+			"description": "Adiciona aiw:hold à issue/tarefa na fonte ativa; o daemon deixa de coletá-la.",
+			"inputSchema": objectSchema(map[string]any{
+				"issue_id": map[string]any{"type": "string"},
+			}, "issue_id"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
+		},
+		map[string]any{
+			"name":        "unhold",
+			"title":       "Remover hold da issue",
+			"description": "Remove aiw:hold da issue/tarefa na fonte ativa, permitindo que o daemon a colete.",
+			"inputSchema": objectSchema(map[string]any{
+				"issue_id": map[string]any{"type": "string"},
+			}, "issue_id"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
+		},
+		map[string]any{
 			"name":        "ci_decision",
 			"title":       "Decidir correção de CI",
 			"description": "Registra a decisão humana para uma run pausada em delivery e enfileira o resume. Use FIX_CODE, FIX_TEST ou RETRY_CI.",
@@ -427,6 +446,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolCreateIssue(ctx, params.Arguments)
 	case "close_issue":
 		return s.toolCloseIssue(ctx, params.Arguments)
+	case "hold":
+		return s.toolHold(ctx, params.Arguments, true)
+	case "unhold":
+		return s.toolHold(ctx, params.Arguments, false)
 	case "release":
 		return s.toolRelease(ctx, params.Arguments)
 	case "clean_apply":
@@ -440,11 +463,59 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "ci_decision":
+	case "pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "ci_decision":
 		return true
 	default:
 		return false
 	}
+}
+
+func (s *Server) toolHold(ctx context.Context, raw json.RawMessage, hold bool) (any, *rpcError) {
+	var args struct {
+		IssueID string `json:"issue_id"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.IssueID) == "" {
+		return nil, invalidParams(errors.New("issue_id vazio"))
+	}
+	sourceName := s.activeSourceName()
+	src, err := sources.NewRegistry(s.cfg).Open(sourceName)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	labeler, ok := src.(source.Labeler)
+	if !ok {
+		return toolError(fmt.Sprintf("fonte %s não suporta labels", sourceName)), nil
+	}
+	ref := source.Ref{Source: sourceName, ID: strings.TrimSpace(args.IssueID)}
+	if hold {
+		err = labeler.AddLabels(ctx, ref, []string{source.HoldLabel})
+	} else {
+		err = labeler.RemoveLabels(ctx, ref, []string{source.HoldLabel})
+	}
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(map[string]any{
+		"issue_id": ref.ID,
+		"source":   sourceName,
+		"label":    source.HoldLabel,
+		"held":     hold,
+	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) activeSourceName() string {
+	name := s.cfg.DefaultSource
+	if info, active := control.DaemonActive(s.cfg, 15*time.Second); active && strings.TrimSpace(info.Source) != "" {
+		name = info.Source
+	}
+	return name
 }
 
 func (s *Server) toolSources() (any, *rpcError) {

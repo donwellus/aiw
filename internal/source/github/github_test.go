@@ -282,7 +282,7 @@ func TestCreateTask(t *testing.T) {
 		t.Fatalf("conteúdo = %+v", task)
 	}
 	log := readFile(t, logPath)
-	for _, want := range []string{"issue create --repo owner/repo", "--title Nova issue", "--attach " + image, "--label aiw", "--label backend", "--assignee ana"} {
+	for _, want := range []string{"label create aiw", "label create backend", "issue create --repo owner/repo", "--title Nova issue", "--attach " + image, "--label aiw", "--label backend", "--assignee ana"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("log sem %q: %s", want, log)
 		}

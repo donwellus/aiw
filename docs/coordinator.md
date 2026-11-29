@@ -116,6 +116,7 @@ Controle:
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para fases sequenciais — confirmação no OpenCode |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery |
 
 `resume` não bloqueia: o daemon executa e o coordenador acompanha:

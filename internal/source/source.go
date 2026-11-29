@@ -132,6 +132,7 @@ const ExternalReplyMarker = "<!-- aiw:external-reply -->"
 // WritebackMarker identifica comentários automáticos de conclusão/falha para
 // que o write-back não altere o hash de conteúdo e reimporte a tarefa.
 const WritebackMarker = "<!-- aiw:writeback -->"
+const HoldLabel = "aiw:hold"
 
 func IsAIGeneratedComment(body string) bool {
 	trimmed := strings.TrimSpace(body)

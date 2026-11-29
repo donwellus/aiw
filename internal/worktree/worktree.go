@@ -131,6 +131,9 @@ func (w *Worktree) Commit(ctx context.Context, message string) (bool, error) {
 	if _, err := git(ctx, w.Path, "add", "-A"); err != nil {
 		return false, err
 	}
+	if err := rejectDependencyPaths(ctx, w.Path); err != nil {
+		return false, err
+	}
 	changed, err := w.Changed(ctx)
 	if err != nil {
 		return false, err
@@ -142,6 +145,29 @@ func (w *Worktree) Commit(ctx context.Context, message string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func rejectDependencyPaths(ctx context.Context, path string) error {
+	out, err := git(ctx, path, "diff", "--cached", "--name-only")
+	if err != nil {
+		return err
+	}
+	for _, file := range splitFiles(out) {
+		if dependencyPath(file) {
+			return fmt.Errorf("commit contém caminho de dependência proibido: %s; remova node_modules/.pnpm-store do diff", file)
+		}
+	}
+	return nil
+}
+
+func dependencyPath(file string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(file), "/") {
+		switch part {
+		case "node_modules", ".pnpm-store":
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Worktree) Push(ctx context.Context) error {
