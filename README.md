@@ -318,7 +318,7 @@ implement → test → review
 - O corretor é um estágio separado (`correct`), com prompt próprio e configuração de engine independente.
 - O corretor responde a cada blocker com `FIXED`, `DISPUTED` ou `NEEDS_CLARIFICATION`; o reviewer reavalia e só deve aceitar um dispute com evidência.
 - O limite é `max_review_rounds`; ao exceder, a run fica `paused`, não `failed`.
-- Com `delivery.merge: auto_after_approval` e `--pr`, o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável.
+- Com `delivery.merge: auto` e `--pr`, o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável.
 - O PR gera `delivery.external_id`/`delivery.status=pr_open`; o PR guard impede que uma nova run seja criada para uma issue que já tem PR aberto.
 - `aiw merge <run-id>` adota PRs existentes (inclusive de runs antigas) e reconcilia o estado local para `succeeded`.
 - `folder` não tem PR: nenhum estado `pr_open` e nenhuma chamada de PR é feita.
@@ -523,7 +523,7 @@ sources:
     failed_dir: ./tasks/failed
 
 delivery:
-  merge: auto_after_approval   # manual | auto_after_approval
+  merge: auto                  # manual | auto
   method: squash               # squash | merge | rebase
   require_ci: true
   required_checks: [verify, security]

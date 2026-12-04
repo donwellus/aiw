@@ -213,3 +213,63 @@ workspace:
 		t.Fatal("esperava erro para gate inválido")
 	}
 }
+
+func TestDeliveryMergeValidation(t *testing.T) {
+	for _, value := range []string{"manual", "auto"} {
+		root := t.TempDir()
+		path := filepath.Join(root, DefaultConfigPath)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  merge: ` + value + "\n"
+		if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(root, "")
+		if err != nil {
+			t.Fatalf("merge %q deveria ser válido: %v", value, err)
+		}
+		if cfg.Delivery.Merge != value {
+			t.Fatalf("merge = %q, esperado %q", cfg.Delivery.Merge, value)
+		}
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  merge: auto_after_approval
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("auto_after_approval deveria ser rejeitado")
+	}
+}
+
+func TestDeliveryMergeDefault(t *testing.T) {
+	cfg, err := Load(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Delivery.Merge != "manual" {
+		t.Fatalf("merge default = %q", cfg.Delivery.Merge)
+	}
+}

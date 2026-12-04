@@ -490,6 +490,11 @@ func (c *Config) Validate() error {
 	if _, ok := c.Sources[c.DefaultSource]; !ok {
 		return fmt.Errorf("fonte padrão %q não está configurada", c.DefaultSource)
 	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.Merge)) {
+	case "manual", "auto":
+	default:
+		return fmt.Errorf("delivery.merge inválido %q (use manual ou auto)", c.Delivery.Merge)
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.ExternalReview)) {
 	case "ignore", "consume", "require":
 	default:

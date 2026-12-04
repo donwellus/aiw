@@ -1149,7 +1149,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 
 func (p *Pipeline) autoMerge() bool {
 	switch strings.ToLower(strings.TrimSpace(p.Cfg.Delivery.Merge)) {
-	case "auto", "auto_after_approval":
+	case "auto":
 		return true
 	default:
 		return false

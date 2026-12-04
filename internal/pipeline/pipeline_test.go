@@ -818,3 +818,19 @@ func TestRequirementsFetchesLocalVisualReference(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAutoMergeConfig(t *testing.T) {
+	cases := map[string]bool{
+		"auto":                true,
+		" AUTO ":              true,
+		"manual":              false,
+		"auto_after_approval": false,
+		"":                    false,
+	}
+	for value, want := range cases {
+		p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{Merge: value}}}
+		if got := p.autoMerge(); got != want {
+			t.Fatalf("autoMerge(%q) = %v, esperado %v", value, got, want)
+		}
+	}
+}

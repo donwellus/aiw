@@ -30,7 +30,7 @@ O `reviewLoop` já fazia review → correção → testes, mas:
    - dispute não resolvido não é aceito automaticamente.
 4. **Entrega**:
    - PR só depois de aprovação interna;
-   - `delivery.merge: auto_after_approval` aguarda checks e mergeabilidade;
+   - `delivery.merge: auto` aguarda checks e mergeabilidade;
    - `required_checks` é explícito; sem branch protection, o aiw valida CI;
    - merge serializado por repo (`merge_concurrency`);
    - falha/pendência/conflito → `ErrPaused` no estágio `deliver`;
