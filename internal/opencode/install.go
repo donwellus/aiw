@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const CoordinatorVersion = "5"
+const CoordinatorVersion = "6"
 
 //go:embed templates/agents/aiw-coordinator.md
 var coordinatorTemplate []byte

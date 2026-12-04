@@ -103,6 +103,7 @@ Controle:
 | `aiw_unpause` | remove somente a pausa global; não retoma runs — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
 | `aiw_merge` | adota PR opcionalmente e enfileira merge após validar CI — confirmação no OpenCode |
+| `aiw_daemon_start` | inicia daemon em background para o root/config atual — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode |
 | `aiw_approve` | aprova gate intake/spec/plan |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
@@ -206,7 +207,7 @@ Coordenador:
 ## Segurança
 
 - O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
+- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.

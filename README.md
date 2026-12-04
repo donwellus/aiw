@@ -143,6 +143,7 @@ aiw resume <run-id>
 | `aiw run --task <path\|source:id>` | executa o pipeline para uma tarefa |
 | `aiw work --workers N [--auto]` | processa tarefas elegíveis em paralelo |
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
+| `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
 | `aiw intake <run-id>` | mostra intake e perguntas de uma execução |
 | `aiw pause [run-id]` | sem id: pausa global (`.aiw/PAUSE`); com id: pausa uma execução |
@@ -226,7 +227,8 @@ aiw clean --skip-superseded              # mantém runs antigas needs_input/paus
 O aiw expõe um control plane MCP para um agente coordenador persistente:
 
 ```bash
-aiw daemon --workers 2 --interval 60s   # workers + executor de operações
+aiw daemon --workers 2 --interval 60s           # foreground
+aiw daemon start --workers 2 --interval 60s --pr # background
 aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 ```
 
@@ -238,10 +240,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
-  clean, create_issue, close_issue, hold/unhold e set_dependencies.
-  `refine`, `close_issue`, `release`, `hold`, `unhold`, `set_dependencies`,
-  `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode;
-  `clean_apply` também exige `confirm=true`.
+  clean, create_issue, close_issue, hold/unhold, set_dependencies, daemon_start
+  e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
+  `set_dependencies`, `ignore_visual_reference`, `daemon_start` e
+  `daemon_restart` pedem confirmação no OpenCode; `clean_apply` também exige
+  `confirm=true`.
 - `aiw_create_issue` cria na fonte ativa do daemon. O coordinator recebe o
   pedido em texto livre, estrutura os campos, chama `aiw_prepare_issue` e só
   cria com o `preview_id`; o draft exato fica no cache do MCP, sem reenviar os
@@ -366,6 +369,8 @@ Limitações atuais do pool: `tasks/` é local ao clone; conectores remotos e ev
 
 ```bash
 aiw daemon --workers 2 --interval 60s
+aiw daemon start --workers 2 --interval 60s   # inicia em background
+aiw daemon start --pr --status-addr 127.0.0.1:8788
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
@@ -839,4 +844,4 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`).
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
 - Worktrees/branches não são removidos automaticamente após a entrega; use `aiw clean` (branches remotas/PRs não são apagadas).
-- O coordenador requer OpenCode; o `resume` assíncrono exige daemon ativo. Sem daemon, ele ainda consulta estado e executa ações síncronas.
+- O coordenador requer OpenCode; o `resume` assíncrono exige daemon ativo. Sem daemon, ele ainda consulta estado e executa ações síncronas; pode iniciar via `aiw_daemon_start` depois de confirmação.

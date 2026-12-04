@@ -216,7 +216,7 @@ func TestWriteTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_status", "ci_decision", "questions", "situation"} {
+	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "ci_status", "ci_decision", "questions", "situation"} {
 		if !names[want] {
 			t.Fatalf("tool %q ausente", want)
 		}
@@ -421,6 +421,24 @@ func TestSituationIncludesBlockedTasks(t *testing.T) {
 	entry, _ := blocked[0].(map[string]any)
 	if entry["id"] != "blocked-1" || entry["blocked_reason"] != "#72 ainda não concluída" {
 		t.Fatalf("blocked[0] = %#v", entry)
+	}
+}
+
+func TestDaemonStartRequiresConfirmation(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_start","arguments":{}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("erro de protocolo inesperado: %+v", response.Error)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("start sem confirm deveria falhar")
 	}
 }
 

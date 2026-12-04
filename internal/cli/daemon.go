@@ -435,6 +435,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&webhookAddr, "webhook-addr", "", "endereço HTTP para webhooks (github) - ex.: 127.0.0.1:8788")
 	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 5*time.Minute, "tempo máximo para drenar runs em andamento após SIGINT")
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global no modo idle")
+	cmd.AddCommand(newDaemonStartCommand(opts))
 	cmd.AddCommand(newDaemonRestartCommand(opts))
 	return cmd
 }

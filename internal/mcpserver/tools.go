@@ -16,6 +16,7 @@ import (
 	"github.com/donwellus/aiw/internal/clean"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
+	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
@@ -102,6 +103,29 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"description": "Mostra se o daemon está ativo e seu heartbeat.",
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": readOnly,
+		},
+		map[string]any{
+			"name":        "daemon_start",
+			"title":       "Iniciar daemon",
+			"description": "Inicia um daemon em background para o root/config desta sessão, após confirmação. Falha se já houver daemon ativo e espera o heartbeat antes de retornar.",
+			"inputSchema": objectSchema(map[string]any{
+				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do start"},
+				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
+				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "default": 60},
+				"source":           map[string]any{"type": "string", "description": "Fonte; default do config"},
+				"repo":             map[string]any{"type": "string", "description": "Repositório alvo opcional"},
+				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios"},
+				"budget_usd":       map[string]any{"type": "number", "minimum": 0},
+				"max_tasks":        map[string]any{"type": "integer", "minimum": 0},
+				"create_pr":        map[string]any{"type": "boolean", "description": "Cria PRs com gh"},
+				"auto":             map[string]any{"type": "boolean", "description": "Aprova gates automaticamente"},
+				"no_write_back":    map[string]any{"type": "boolean"},
+				"force":            map[string]any{"type": "boolean"},
+				"status_addr":      map[string]any{"type": "string", "description": "Endereço HTTP de /healthz e /status"},
+				"webhook_addr":     map[string]any{"type": "string", "description": "Endereço HTTP de webhooks GitHub"},
+				"timeout_seconds":  map[string]any{"type": "integer", "minimum": 10, "maximum": 600, "description": "Tempo máximo aguardando heartbeat"},
+			}, "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 		map[string]any{
 			"name":        "daemon_restart",
@@ -431,6 +455,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolEvents(ctx, params.Arguments)
 	case "daemon_status":
 		return s.toolDaemonStatus()
+	case "daemon_start":
+		return s.toolDaemonStart(params.Arguments)
 	case "daemon_restart":
 		return s.toolDaemonRestart(params.Arguments)
 	case "questions":
@@ -488,7 +514,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
+	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
 		return true
 	default:
 		return false
@@ -734,6 +760,64 @@ func (s *Server) toolCloseIssue(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, invalidParams(err)
 	}
 	result, err := control.CloseIssue(ctx, s.cfg, s.store, args.IssueID, args.Reason, args.CancelRun)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(result)
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		Confirm         bool    `json:"confirm"`
+		Workers         int     `json:"workers"`
+		IntervalSeconds int     `json:"interval_seconds"`
+		Source          string  `json:"source"`
+		Repo            string  `json:"repo"`
+		Engine          string  `json:"engine"`
+		BudgetUSD       float64 `json:"budget_usd"`
+		MaxTasks        int     `json:"max_tasks"`
+		CreatePR        bool    `json:"create_pr"`
+		Auto            bool    `json:"auto"`
+		NoWriteBack     bool    `json:"no_write_back"`
+		Force           bool    `json:"force"`
+		StatusAddr      string  `json:"status_addr"`
+		WebhookAddr     string  `json:"webhook_addr"`
+		TimeoutSeconds  int     `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("start exige confirm=true"), nil
+	}
+	interval := time.Duration(args.IntervalSeconds) * time.Second
+	if args.IntervalSeconds <= 0 {
+		interval = time.Minute
+	}
+	timeout := time.Duration(args.TimeoutSeconds) * time.Second
+	if args.TimeoutSeconds <= 0 {
+		timeout = daemonstart.DefaultTimeout
+	}
+	result, err := daemonstart.Start(context.Background(), s.cfg, daemonstart.Options{
+		Workers:     args.Workers,
+		Interval:    interval,
+		Source:      args.Source,
+		Repo:        args.Repo,
+		Engine:      args.Engine,
+		BudgetUSD:   args.BudgetUSD,
+		MaxTasks:    args.MaxTasks,
+		CreatePR:    args.CreatePR,
+		AutoApprove: args.Auto,
+		NoWriteBack: args.NoWriteBack,
+		Force:       args.Force,
+		StatusAddr:  args.StatusAddr,
+		WebhookAddr: args.WebhookAddr,
+		Timeout:     timeout,
+	})
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
