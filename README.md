@@ -30,6 +30,8 @@ make build
 ./bin/aiw version
 ```
 
+Configure a identidade do Git (`user.name` e `user.email`) no repositório ou globalmente; o AIW usa essa identidade nos commits e merges que cria.
+
 ## Como funciona
 
 ```mermaid

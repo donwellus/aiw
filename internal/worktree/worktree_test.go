@@ -39,6 +39,15 @@ func newRepo(t *testing.T) string {
 	return dir
 }
 
+func assertIdentity(t *testing.T, dir string) {
+	t.Helper()
+	for _, format := range []string{"%an <%ae>", "%cn <%ce>"} {
+		if got := strings.TrimSpace(runGit(t, dir, "log", "-1", "--format="+format)); got != "Test <test@example.com>" {
+			t.Fatalf("identidade %s = %q", format, got)
+		}
+	}
+}
+
 func TestCreateDiffCommitRemove(t *testing.T) {
 	repo := newRepo(t)
 	dataDir := t.TempDir()
@@ -83,6 +92,7 @@ func TestCreateDiffCommitRemove(t *testing.T) {
 	if !committed {
 		t.Fatal("esperava commit criado")
 	}
+	assertIdentity(t, wt.Path)
 	ahead, err := wt.CommitsAhead(ctx)
 	if err != nil {
 		t.Fatalf("CommitsAhead: %v", err)
@@ -324,12 +334,42 @@ func TestMergeConflictResolveAndCommit(t *testing.T) {
 	if err := wt.CommitMerge(ctx); err != nil {
 		t.Fatalf("CommitMerge: %v", err)
 	}
+	assertIdentity(t, wt.Path)
 	if files, err := wt.ConflictFiles(ctx); err != nil || len(files) != 0 {
 		t.Fatalf("conflitos finais = %+v, %v", files, err)
 	}
 	if _, err := wt.Head(ctx); err != nil {
 		t.Fatalf("Head: %v", err)
 	}
+}
+
+func TestMergeCommitUsesConfiguredIdentity(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "branch.txt"), []byte("branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit(ctx, "aiw: branch change"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "main.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main change")
+
+	conflicts, err := wt.Merge(ctx, "main")
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(conflicts) != 0 {
+		t.Fatalf("conflicts = %+v", conflicts)
+	}
+	assertIdentity(t, wt.Path)
 }
 
 func TestCommitRejectsDependencySymlink(t *testing.T) {

@@ -141,7 +141,7 @@ func (w *Worktree) Commit(ctx context.Context, message string) (bool, error) {
 	if !changed {
 		return false, nil
 	}
-	if _, err := git(ctx, w.Path, "-c", "user.name=aiw", "-c", "user.email=aiw@localhost", "commit", "--no-gpg-sign", "-m", message); err != nil {
+	if _, err := git(ctx, w.Path, "commit", "--no-gpg-sign", "-m", message); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -274,7 +274,7 @@ func (w *Worktree) isAncestor(ctx context.Context, ancestor, descendant string) 
 }
 
 func (w *Worktree) Merge(ctx context.Context, ref string) ([]string, error) {
-	_, err := git(ctx, w.Path, "-c", "user.name=aiw", "-c", "user.email=aiw@localhost", "merge", "--no-ff", "--no-edit", ref)
+	_, err := git(ctx, w.Path, "merge", "--no-ff", "--no-edit", ref)
 	conflicts, conflictErr := w.ConflictFiles(ctx)
 	if conflictErr != nil {
 		return nil, conflictErr
@@ -313,7 +313,7 @@ func (w *Worktree) Add(ctx context.Context, paths ...string) error {
 }
 
 func (w *Worktree) CommitMerge(ctx context.Context) error {
-	_, err := git(ctx, w.Path, "-c", "user.name=aiw", "-c", "user.email=aiw@localhost", "commit", "--no-gpg-sign", "--no-edit")
+	_, err := git(ctx, w.Path, "commit", "--no-gpg-sign", "--no-edit")
 	return err
 }
 
