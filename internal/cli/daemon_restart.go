@@ -7,11 +7,19 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/daemonrestart"
+	"github.com/donwellus/aiw/internal/daemonstart"
 )
 
 func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 	var requestID string
 	var timeout time.Duration
+	var workers int
+	var interval time.Duration
+	var sourceName string
+	var engineName string
+	var budget float64
+	var maxTasks int
+	var force bool
 	cmd := &cobra.Command{
 		Use:   "restart",
 		Short: "Reinicia o daemon aguardando o drain e validando o novo heartbeat",
@@ -25,13 +33,34 @@ func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 			if id == "" {
 				id = daemonrestart.NewID()
 			}
-			if err := daemonrestart.Run(cfg, id, timeout); err != nil {
+			overrides := daemonstart.Options{
+				Workers:   workers,
+				Interval:  interval,
+				Source:    sourceName,
+				Engine:    engineName,
+				BudgetUSD: budget,
+				MaxTasks:  maxTasks,
+				Force:     force,
+			}
+			if err := daemonrestart.Run(cfg, id, timeout, overrides); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "restart %s concluído\n", id)
+			if state, ok := daemonrestart.Latest(cfg); ok {
+				fmt.Fprintf(cmd.OutOrStdout(), "old_args: %v\n", state.OldArgs)
+				fmt.Fprintf(cmd.OutOrStdout(), "new_args: %v\n", state.NewArgs)
+				fmt.Fprintf(cmd.OutOrStdout(), "workers: %d\n", state.Workers)
+			}
 			return nil
 		},
 	}
+	cmd.Flags().IntVar(&workers, "workers", 0, "número de tarefas em paralelo (default do config)")
+	cmd.Flags().DurationVar(&interval, "interval", 0, "intervalo entre varreduras (default do config)")
+	cmd.Flags().StringVar(&sourceName, "source", "", "fonte de tarefas (default do config)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "engine para todos os estágios (opcional)")
+	cmd.Flags().Float64Var(&budget, "budget", 0, "orçamento por tarefa em USD (default do config)")
+	cmd.Flags().IntVar(&maxTasks, "max-tasks", 0, "máximo de tarefas enfileiradas por ciclo")
+	cmd.Flags().BoolVar(&force, "force", false, "ignora deduplicação de tarefas concluídas/pausadas")
 	cmd.Flags().StringVar(&requestID, "request", "", "ID de uma solicitação assíncrona")
 	cmd.Flags().DurationVar(&timeout, "timeout", daemonrestart.DefaultTimeout, "tempo máximo para drenar/iniciar")
 	_ = cmd.Flags().MarkHidden("request")

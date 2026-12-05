@@ -70,6 +70,7 @@ type Defaults struct {
 	MaxReviewRounds int      `yaml:"max_review_rounds"`
 	MaxGateRounds   int      `yaml:"max_gate_rounds"`
 	Workers         int      `yaml:"workers"`
+	Interval        Duration `yaml:"interval"`
 	ClaimTTL        Duration `yaml:"claim_ttl"`
 }
 
@@ -384,6 +385,9 @@ func (c *Config) applyDefaults() {
 	if c.Defaults.Workers == 0 {
 		c.Defaults.Workers = 2
 	}
+	if c.Defaults.Interval == 0 {
+		c.Defaults.Interval = Duration(time.Minute)
+	}
 	if c.Defaults.ClaimTTL == 0 {
 		c.Defaults.ClaimTTL = Duration(2 * time.Hour)
 	}
@@ -623,6 +627,7 @@ defaults:
   max_review_rounds: 2
   max_gate_rounds: 2
   workers: 2
+  interval: 1m
   claim_ttl: 2h
 
 stages:

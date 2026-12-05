@@ -373,9 +373,14 @@ Limitações atuais do pool: `tasks/` é local ao clone; conectores remotos e ev
 aiw daemon --workers 2 --interval 60s
 aiw daemon start --workers 2 --interval 60s   # inicia em background
 aiw daemon start --status-addr 127.0.0.1:8788
+aiw daemon restart                            # aplica a config atual
+aiw daemon restart --workers 3 --interval 30s # overrides explícitos
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
+
+- `aiw daemon restart` reconstrói as flags gerenciadas (`--workers`, `--interval`, `--source`, `--engine`, `--budget`, `--max-tasks`, `--force`) com precedência `override > config > default`, preservando as demais flags do processo antigo (`--repo`, `--auto`, `--no-write-back`, `--status-addr`, `--webhook-addr`, `--drain-timeout`, `--pause-poll`). `--engine` só é emitido quando informado como override; sem ele, o pipeline resolve `defaults.engine`/`stages.<stage>.engine`.
+- A saída do restart e `.aiw/control/restarts/<id>.log` mostram `old_args`, `new_args` e `workers`; o mesmo estado fica em `latest.json` e em `aiw_daemon_status`/`aiw_daemon_restart`.
 
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
 - Sem resumo global fixo: imprime uma linha por tarefa concluída e uma linha por ciclo quando há trabalho.

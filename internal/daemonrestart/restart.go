@@ -14,6 +14,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/daemonstart"
 )
 
 const DefaultTimeout = 15 * time.Minute
@@ -23,6 +24,9 @@ type State struct {
 	Status     string    `json:"status"`
 	OldPID     int       `json:"old_pid,omitempty"`
 	NewPID     int       `json:"new_pid,omitempty"`
+	OldArgs    []string  `json:"old_args,omitempty"`
+	NewArgs    []string  `json:"new_args,omitempty"`
+	Workers    int       `json:"workers,omitempty"`
 	Message    string    `json:"message,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitempty"`
@@ -35,7 +39,14 @@ type Spec struct {
 	LogPath string   `json:"log_path"`
 }
 
-func Run(cfg *config.Config, id string, timeout time.Duration) error {
+type RestartPlan struct {
+	Spec    Spec
+	OldArgs []string
+	NewArgs []string
+	Workers int
+}
+
+func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemonstart.Options) error {
 	if strings.TrimSpace(id) == "" {
 		id = NewID()
 	}
@@ -60,13 +71,19 @@ func Run(cfg *config.Config, id string, timeout time.Duration) error {
 	if !active {
 		return failState(cfg, state, errors.New("daemon não está ativo"))
 	}
-	spec, err := specFromInfo(info)
+	plan, err := BuildRestartPlan(cfg, info, overrides)
 	if err != nil {
 		return failState(cfg, state, err)
 	}
 	state.OldPID = info.PID
+	state.OldArgs = plan.OldArgs
+	state.NewArgs = plan.NewArgs
+	state.Workers = plan.Workers
 	if err := writeState(cfg, state); err != nil {
 		return err
+	}
+	if err := appendAuditLog(cfg, id, plan); err != nil {
+		return failState(cfg, state, err)
 	}
 	if err := syscall.Kill(info.PID, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return failState(cfg, state, fmt.Errorf("enviando SIGINT ao daemon: %w", err))
@@ -78,13 +95,13 @@ func Run(cfg *config.Config, id string, timeout time.Duration) error {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	logFile, err := os.OpenFile(logPath(cfg, spec), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	logFile, err := os.OpenFile(logPath(cfg, plan.Spec), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return failState(cfg, state, err)
 	}
 	defer logFile.Close()
-	cmd := exec.Command(spec.Binary, spec.Args...)
-	cmd.Dir = spec.WorkDir
+	cmd := exec.Command(plan.Spec.Binary, plan.Spec.Args...)
+	cmd.Dir = plan.Spec.WorkDir
 	cmd.Env = os.Environ()
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -139,7 +156,7 @@ func NewID() string {
 	return fmt.Sprintf("rs-%s-%d", time.Now().UTC().Format("20060102-150405"), time.Now().UnixNano()%1_000_000)
 }
 
-func specFromInfo(info control.DaemonInfo) (Spec, error) {
+func resolveBase(info control.DaemonInfo) (Spec, error) {
 	spec := Spec{Binary: info.Binary, Args: append([]string(nil), info.Args...), WorkDir: info.WorkDir, LogPath: info.LogPath}
 	if spec.Binary == "" {
 		data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(info.PID), "cmdline"))
@@ -170,6 +187,130 @@ func specFromInfo(info control.DaemonInfo) (Spec, error) {
 		return Spec{}, errors.New("launch spec do daemon incompleta")
 	}
 	return spec, nil
+}
+
+// BuildRestartPlan reconstrói os argumentos gerenciados a partir da config e
+// dos overrides, preservando apenas as flags não gerenciadas do processo antigo.
+func BuildRestartPlan(cfg *config.Config, info control.DaemonInfo, overrides daemonstart.Options) (RestartPlan, error) {
+	base, err := resolveBase(info)
+	if err != nil {
+		return RestartPlan{}, err
+	}
+	oldArgs := append([]string(nil), base.Args...)
+	inherited, raw := parseOldArgs(oldArgs)
+
+	merged := overrides
+	merged.Repo = inherited.Repo
+	merged.AutoApprove = inherited.AutoApprove
+	merged.NoWriteBack = inherited.NoWriteBack
+	merged.StatusAddr = inherited.StatusAddr
+	merged.WebhookAddr = inherited.WebhookAddr
+
+	resolved, err := daemonstart.ResolveOptions(cfg, merged)
+	if err != nil {
+		return RestartPlan{}, err
+	}
+	managed, err := daemonstart.BuildArgs(cfg, resolved)
+	if err != nil {
+		return RestartPlan{}, err
+	}
+	newArgs := append(append([]string(nil), managed...), raw...)
+	base.Args = newArgs
+	return RestartPlan{Spec: base, OldArgs: oldArgs, NewArgs: newArgs, Workers: resolved.Workers}, nil
+}
+
+func splitFlag(token string) (name, value string, hasValue bool) {
+	if strings.HasPrefix(token, "--") {
+		if idx := strings.Index(token, "="); idx >= 0 {
+			return token[:idx], token[idx+1:], true
+		}
+	}
+	return token, "", false
+}
+
+func boolFlagValue(hasValue bool, value string) bool {
+	if !hasValue {
+		return true
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return true
+	}
+	return parsed
+}
+
+func parseOldArgs(args []string) (daemonstart.Options, []string) {
+	var inherited daemonstart.Options
+	var raw []string
+	for i := 0; i < len(args); i++ {
+		token := args[i]
+		if token == "daemon" || !strings.HasPrefix(token, "-") {
+			continue
+		}
+		name, value, hasValue := splitFlag(token)
+		switch name {
+		case "--root", "--config",
+			"--workers", "--interval", "--source", "--engine", "--budget", "--max-tasks":
+			if !hasValue && i+1 < len(args) {
+				i++
+			}
+		case "--force":
+			continue
+		case "--repo":
+			if !hasValue && i+1 < len(args) {
+				value = args[i+1]
+				i++
+			}
+			inherited.Repo = value
+		case "--auto":
+			inherited.AutoApprove = boolFlagValue(hasValue, value)
+		case "--no-write-back":
+			inherited.NoWriteBack = boolFlagValue(hasValue, value)
+		case "--status-addr":
+			if !hasValue && i+1 < len(args) {
+				value = args[i+1]
+				i++
+			}
+			inherited.StatusAddr = value
+		case "--webhook-addr":
+			if !hasValue && i+1 < len(args) {
+				value = args[i+1]
+				i++
+			}
+			inherited.WebhookAddr = value
+		case "--drain-timeout", "--pause-poll":
+			raw = append(raw, token)
+			if !hasValue && i+1 < len(args) {
+				raw = append(raw, args[i+1])
+				i++
+			}
+		default:
+			raw = append(raw, token)
+			if !hasValue && i+1 < len(args) {
+				next := args[i+1]
+				if !strings.HasPrefix(next, "-") && next != "daemon" {
+					raw = append(raw, next)
+					i++
+				}
+			}
+		}
+	}
+	return inherited, raw
+}
+
+func appendAuditLog(cfg *config.Config, id string, plan RestartPlan) error {
+	path := LogPath(cfg, id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = fmt.Fprintf(file, "%s old_args=%q new_args=%q workers=%d\n",
+		time.Now().UTC().Format(time.RFC3339), plan.OldArgs, plan.NewArgs, plan.Workers)
+	return err
 }
 
 func processAlive(pid int) bool {

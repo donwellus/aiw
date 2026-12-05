@@ -24,6 +24,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Defaults.Workers != 2 {
 		t.Fatalf("workers = %d", cfg.Defaults.Workers)
 	}
+	if cfg.Defaults.Interval.Std() != time.Minute {
+		t.Fatalf("interval = %v", cfg.Defaults.Interval.Std())
+	}
 	if cfg.Defaults.ClaimTTL.Std() != 2*time.Hour {
 		t.Fatalf("claim_ttl = %v", cfg.Defaults.ClaimTTL.Std())
 	}
@@ -96,6 +99,35 @@ workspace:
 	}
 	if cfg.Workspace.GateModeFor("plan") != GateAuto {
 		t.Fatal("gate plan ausente deveria ser auto")
+	}
+}
+
+func TestLoadExplicitInterval(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+  interval: 30s
+sources:
+  folder:
+    driver: folder
+default_source: folder
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Defaults.Interval.Std() != 30*time.Second {
+		t.Fatalf("interval = %v", cfg.Defaults.Interval.Std())
 	}
 }
 

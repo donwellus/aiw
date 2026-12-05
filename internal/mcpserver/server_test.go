@@ -442,6 +442,69 @@ func TestDaemonStartRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestDaemonRestartSchemaAndOverrides(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")[0]
+	var listed struct {
+		Tools []struct {
+			Name        string         `json:"name"`
+			InputSchema map[string]any `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(response.Result, &listed); err != nil {
+		t.Fatal(err)
+	}
+	var restart map[string]any
+	for _, tool := range listed.Tools {
+		if tool.Name == "daemon_restart" {
+			restart = tool.InputSchema
+		}
+	}
+	if restart == nil {
+		t.Fatal("daemon_restart ausente")
+	}
+	properties, _ := restart["properties"].(map[string]any)
+	for _, want := range []string{"workers", "interval_seconds", "engine", "budget_usd", "max_tasks", "source", "force", "confirm"} {
+		if _, ok := properties[want]; !ok {
+			t.Fatalf("propriedade %q ausente no schema: %v", want, properties)
+		}
+	}
+	required, _ := restart["required"].([]any)
+	foundConfirm := false
+	for _, item := range required {
+		if item == "confirm" {
+			foundConfirm = true
+		}
+	}
+	if !foundConfirm {
+		t.Fatalf("confirm deveria ser required: %v", required)
+	}
+
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_restart","arguments":{"confirm":true,"workers":3,"interval_seconds":30,"engine":"claude","budget_usd":2.5,"max_tasks":4,"source":"folder","force":true}}}` + "\n"
+	response = serve(t, server, call)[0]
+	if response.Error != nil {
+		t.Fatalf("overrides deveriam ser aceitos, erro de protocolo: %+v", response.Error)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("restart com daemon inativo deveria retornar erro de ferramenta")
+	}
+
+	response = serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_restart","arguments":{"workers":3}}}`+"\n")[0]
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("restart sem confirm deveria falhar")
+	}
+}
+
 func TestDiffTool(t *testing.T) {
 	server, cfg, _ := newTestServer(t)
 	dir := filepath.Join(cfg.RunsDir(), "run-diff")

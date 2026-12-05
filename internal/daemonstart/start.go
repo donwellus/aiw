@@ -126,37 +126,81 @@ type spec struct {
 	LogPath string
 }
 
-func buildSpec(cfg *config.Config, options Options) (spec, error) {
+// ResolveOptions aplica a precedência override > config > default e valida os
+// valores efetivos do daemon. Engine é a exceção: só existe quando há override
+// explícito, preservando a resolução por estágio no pipeline.
+func ResolveOptions(cfg *config.Config, overrides Options) (Options, error) {
 	if cfg == nil {
-		return spec{}, errors.New("configuração vazia")
+		return Options{}, errors.New("configuração vazia")
 	}
-	if main, err := worktree.CanonicalProjectRoot(context.Background(), cfg.Root); err == nil && main != "" && main != cfg.Root {
-		return spec{}, fmt.Errorf("root %s é uma worktree AIW; inicie o daemon a partir do repositório principal %s", cfg.Root, main)
+	resolved := overrides
+
+	if overrides.Workers < 0 {
+		return Options{}, errors.New("workers precisa ser >= 1")
 	}
-	workers := options.Workers
-	if workers == 0 {
-		workers = cfg.Defaults.Workers
+	resolved.Workers = overrides.Workers
+	if resolved.Workers == 0 {
+		resolved.Workers = cfg.Defaults.Workers
 	}
-	if workers < 1 {
-		return spec{}, errors.New("workers precisa ser >= 1")
+	if resolved.Workers < 1 {
+		return Options{}, errors.New("workers precisa ser >= 1")
 	}
-	interval := options.Interval
-	if interval <= 0 {
-		interval = time.Minute
+
+	if overrides.Interval < 0 {
+		return Options{}, errors.New("interval inválido")
 	}
-	sourceName := strings.TrimSpace(options.Source)
-	if sourceName == "" {
-		sourceName = cfg.DefaultSource
+	resolved.Interval = overrides.Interval
+	if resolved.Interval == 0 {
+		resolved.Interval = cfg.Defaults.Interval.Std()
 	}
-	if sourceName == "" {
-		return spec{}, errors.New("source não configurada")
+	if resolved.Interval <= 0 {
+		resolved.Interval = time.Minute
 	}
-	sourceCfg, err := cfg.SourceConfig(sourceName)
+
+	resolved.Source = strings.TrimSpace(overrides.Source)
+	if resolved.Source == "" {
+		resolved.Source = cfg.DefaultSource
+	}
+	if resolved.Source == "" {
+		return Options{}, errors.New("source não configurada")
+	}
+	sourceCfg, err := cfg.SourceConfig(resolved.Source)
 	if err != nil {
-		return spec{}, err
+		return Options{}, err
 	}
-	if strings.TrimSpace(options.WebhookAddr) != "" && sourceCfg.Driver != "github" {
-		return spec{}, errors.New("webhook disponível apenas para source github")
+
+	resolved.Engine = strings.TrimSpace(overrides.Engine)
+	if resolved.Engine != "" {
+		if _, err := cfg.EngineConfig(resolved.Engine); err != nil {
+			return Options{}, err
+		}
+	}
+
+	if overrides.BudgetUSD < 0 {
+		return Options{}, errors.New("budget inválido")
+	}
+	resolved.BudgetUSD = overrides.BudgetUSD
+	if resolved.BudgetUSD == 0 {
+		resolved.BudgetUSD = cfg.Defaults.BudgetUSD
+	}
+
+	if overrides.MaxTasks < 0 {
+		return Options{}, errors.New("max-tasks inválido")
+	}
+	resolved.MaxTasks = overrides.MaxTasks
+	resolved.Force = overrides.Force
+
+	if strings.TrimSpace(resolved.WebhookAddr) != "" && sourceCfg.Driver != "github" {
+		return Options{}, errors.New("webhook disponível apenas para source github")
+	}
+	return resolved, nil
+}
+
+// BuildArgs monta os argumentos do processo daemon a partir de opções já
+// resolvidas por ResolveOptions.
+func BuildArgs(cfg *config.Config, opts Options) ([]string, error) {
+	if cfg == nil {
+		return nil, errors.New("configuração vazia")
 	}
 	args := []string{"--root", cfg.Root}
 	if cfg.Path != "" {
@@ -170,36 +214,54 @@ func buildSpec(cfg *config.Config, options Options) (spec, error) {
 	}
 	args = append(args,
 		"daemon",
-		"--workers", strconv.Itoa(workers),
-		"--interval", interval.String(),
-		"--source", sourceName,
+		"--workers", strconv.Itoa(opts.Workers),
+		"--interval", opts.Interval.String(),
+		"--source", opts.Source,
 	)
-	if repo := strings.TrimSpace(options.Repo); repo != "" {
+	if repo := strings.TrimSpace(opts.Repo); repo != "" {
 		args = append(args, "--repo", repo)
 	}
-	if engine := strings.TrimSpace(options.Engine); engine != "" {
+	if engine := strings.TrimSpace(opts.Engine); engine != "" {
 		args = append(args, "--engine", engine)
 	}
-	if options.BudgetUSD > 0 {
-		args = append(args, "--budget", strconv.FormatFloat(options.BudgetUSD, 'f', -1, 64))
+	if opts.BudgetUSD > 0 {
+		args = append(args, "--budget", strconv.FormatFloat(opts.BudgetUSD, 'f', -1, 64))
 	}
-	if options.MaxTasks > 0 {
-		args = append(args, "--max-tasks", strconv.Itoa(options.MaxTasks))
+	if opts.MaxTasks > 0 {
+		args = append(args, "--max-tasks", strconv.Itoa(opts.MaxTasks))
 	}
-	if options.AutoApprove {
+	if opts.AutoApprove {
 		args = append(args, "--auto")
 	}
-	if options.NoWriteBack {
+	if opts.NoWriteBack {
 		args = append(args, "--no-write-back")
 	}
-	if options.Force {
+	if opts.Force {
 		args = append(args, "--force")
 	}
-	if statusAddr := strings.TrimSpace(options.StatusAddr); statusAddr != "" {
+	if statusAddr := strings.TrimSpace(opts.StatusAddr); statusAddr != "" {
 		args = append(args, "--status-addr", statusAddr)
 	}
-	if webhookAddr := strings.TrimSpace(options.WebhookAddr); webhookAddr != "" {
+	if webhookAddr := strings.TrimSpace(opts.WebhookAddr); webhookAddr != "" {
 		args = append(args, "--webhook-addr", webhookAddr)
+	}
+	return args, nil
+}
+
+func buildSpec(cfg *config.Config, options Options) (spec, error) {
+	if cfg == nil {
+		return spec{}, errors.New("configuração vazia")
+	}
+	if main, err := worktree.CanonicalProjectRoot(context.Background(), cfg.Root); err == nil && main != "" && main != cfg.Root {
+		return spec{}, fmt.Errorf("root %s é uma worktree AIW; inicie o daemon a partir do repositório principal %s", cfg.Root, main)
+	}
+	resolved, err := ResolveOptions(cfg, options)
+	if err != nil {
+		return spec{}, err
+	}
+	args, err := BuildArgs(cfg, resolved)
+	if err != nil {
+		return spec{}, err
 	}
 	return spec{
 		Args:    args,

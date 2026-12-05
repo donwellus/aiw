@@ -20,6 +20,10 @@ func testConfig() *config.Config {
 		Path:          "/tmp/bt-dualboot/.aiw/config.yaml",
 		DefaultSource: "github",
 		Defaults:      config.Defaults{Workers: 2},
+		Engines: map[string]config.EngineConfig{
+			"claude":   {Driver: "claude"},
+			"opencode": {Driver: "opencode"},
+		},
 		Sources: map[string]config.SourceConfig{
 			"github": {Driver: "github", Repo: "owner/repo"},
 			"folder": {Driver: "folder", Path: "./tasks"},
@@ -123,5 +127,166 @@ func TestBuildSpecRejectsWebhookForFolder(t *testing.T) {
 	cfg := testConfig()
 	if _, err := buildSpec(cfg, Options{Source: "folder", WebhookAddr: "127.0.0.1:8789"}); err == nil {
 		t.Fatal("webhook em folder deveria falhar")
+	}
+}
+
+func TestResolveOptionsPrecedence(t *testing.T) {
+	base := func() *config.Config {
+		cfg := testConfig()
+		cfg.Defaults.Workers = 3
+		cfg.Defaults.Interval = config.Duration(30 * time.Second)
+		cfg.Defaults.BudgetUSD = 5
+		return cfg
+	}
+
+	t.Run("workers from config and override", func(t *testing.T) {
+		cfg := base()
+		resolved, err := ResolveOptions(cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Workers != 3 {
+			t.Fatalf("workers = %d", resolved.Workers)
+		}
+		resolved, err = ResolveOptions(cfg, Options{Workers: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Workers != 5 {
+			t.Fatalf("workers = %d", resolved.Workers)
+		}
+		if _, err := ResolveOptions(cfg, Options{Workers: -1}); err == nil {
+			t.Fatal("workers negativo deveria falhar")
+		}
+	})
+
+	t.Run("interval from config and override", func(t *testing.T) {
+		cfg := base()
+		resolved, err := ResolveOptions(cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Interval != 30*time.Second {
+			t.Fatalf("interval = %v", resolved.Interval)
+		}
+		resolved, err = ResolveOptions(cfg, Options{Interval: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Interval != 10*time.Second {
+			t.Fatalf("interval = %v", resolved.Interval)
+		}
+		cfg.Defaults.Interval = 0
+		resolved, err = ResolveOptions(cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Interval != time.Minute {
+			t.Fatalf("interval default = %v", resolved.Interval)
+		}
+	})
+
+	t.Run("source", func(t *testing.T) {
+		cfg := base()
+		resolved, err := ResolveOptions(cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Source != "github" {
+			t.Fatalf("source = %q", resolved.Source)
+		}
+		resolved, err = ResolveOptions(cfg, Options{Source: "folder"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Source != "folder" {
+			t.Fatalf("source = %q", resolved.Source)
+		}
+		if _, err := ResolveOptions(cfg, Options{Source: "inexistente"}); err == nil {
+			t.Fatal("source inexistente deveria falhar")
+		}
+	})
+
+	t.Run("budget", func(t *testing.T) {
+		cfg := base()
+		resolved, err := ResolveOptions(cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.BudgetUSD != 5 {
+			t.Fatalf("budget = %v", resolved.BudgetUSD)
+		}
+		resolved, err = ResolveOptions(cfg, Options{BudgetUSD: 2.5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.BudgetUSD != 2.5 {
+			t.Fatalf("budget = %v", resolved.BudgetUSD)
+		}
+		if _, err := ResolveOptions(cfg, Options{BudgetUSD: -1}); err == nil {
+			t.Fatal("budget negativo deveria falhar")
+		}
+	})
+
+	t.Run("max tasks and force", func(t *testing.T) {
+		cfg := base()
+		resolved, err := ResolveOptions(cfg, Options{MaxTasks: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.MaxTasks != 0 || resolved.Force {
+			t.Fatalf("resolved = %+v", resolved)
+		}
+		resolved, err = ResolveOptions(cfg, Options{MaxTasks: 7, Force: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.MaxTasks != 7 || !resolved.Force {
+			t.Fatalf("resolved = %+v", resolved)
+		}
+		if _, err := ResolveOptions(cfg, Options{MaxTasks: -1}); err == nil {
+			t.Fatal("max-tasks negativo deveria falhar")
+		}
+	})
+
+	t.Run("engine only with override", func(t *testing.T) {
+		cfg := base()
+		cfg.Defaults.Engine = "opencode"
+		resolved, err := ResolveOptions(cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Engine != "" {
+			t.Fatalf("engine = %q, esperado vazio", resolved.Engine)
+		}
+		resolved, err = ResolveOptions(cfg, Options{Engine: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Engine != "claude" {
+			t.Fatalf("engine = %q", resolved.Engine)
+		}
+		if _, err := ResolveOptions(cfg, Options{Engine: "inexistente"}); err == nil {
+			t.Fatal("engine inexistente deveria falhar")
+		}
+	})
+}
+
+func TestBuildArgsEngineOnlyWithOverride(t *testing.T) {
+	cfg := testConfig()
+	args, err := BuildArgs(cfg, Options{Workers: 2, Interval: time.Minute, Source: "github"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, " "), "--engine") {
+		t.Fatalf("args sem override não deveria conter --engine: %v", args)
+	}
+	args, err = BuildArgs(cfg, Options{Workers: 2, Interval: time.Minute, Source: "github", Engine: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Count(joined, "--engine") != 1 || !strings.Contains(joined, "--engine claude") {
+		t.Fatalf("args = %v", args)
 	}
 }
