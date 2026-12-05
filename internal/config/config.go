@@ -193,6 +193,14 @@ func (t TelemetryConfig) RedactEnabled() bool {
 	return *t.RedactSecrets
 }
 
+type CollectionConfig struct {
+	Owner         string   `yaml:"owner"`
+	Groups        string   `yaml:"groups"`
+	Others        string   `yaml:"others"`
+	ApprovalLabel string   `yaml:"approval_label"`
+	CacheTTL      Duration `yaml:"cache_ttl"`
+}
+
 type SourceConfig struct {
 	Driver        string   `yaml:"driver"`
 	Path          string   `yaml:"path"`
@@ -203,6 +211,8 @@ type SourceConfig struct {
 	ExcludeLabels []string `yaml:"exclude_labels"`
 	Limit         int      `yaml:"limit"`
 	WriteBack     *bool    `yaml:"write_back"`
+
+	Collection *CollectionConfig `yaml:"collection"`
 
 	Repo             string `yaml:"repo"`
 	RepoPath         string `yaml:"repo_path"`
@@ -253,6 +263,31 @@ func (s SourceConfig) CommentEnabled() bool {
 		return true
 	}
 	return *s.Comment
+}
+
+func (c *CollectionConfig) applyDefaults() {
+	if c == nil {
+		return
+	}
+	c.Owner = strings.TrimSpace(c.Owner)
+	if c.Owner == "" {
+		c.Owner = "auto"
+	}
+	c.Groups = strings.TrimSpace(c.Groups)
+	if c.Groups == "" {
+		c.Groups = "auto"
+	}
+	c.Others = strings.TrimSpace(c.Others)
+	if c.Others == "" {
+		c.Others = "auto"
+	}
+	c.ApprovalLabel = strings.TrimSpace(c.ApprovalLabel)
+	if c.ApprovalLabel == "" {
+		c.ApprovalLabel = "aiw:approved"
+	}
+	if c.CacheTTL == 0 {
+		c.CacheTTL = Duration(5 * time.Minute)
+	}
 }
 
 type WorkspaceConfig struct {
@@ -419,6 +454,9 @@ func (c *Config) applyDefaults() {
 				sc.FailedDir = "./tasks/failed"
 			}
 		}
+		if sc.Collection != nil {
+			sc.Collection.applyDefaults()
+		}
 		c.Sources[name] = sc
 	}
 	if c.DefaultSource == "" {
@@ -489,6 +527,25 @@ func (c *Config) Validate() error {
 	}
 	if _, ok := c.Sources[c.DefaultSource]; !ok {
 		return fmt.Errorf("fonte padrão %q não está configurada", c.DefaultSource)
+	}
+	for name, sc := range c.Sources {
+		if sc.Collection == nil {
+			continue
+		}
+		if sc.Driver != "github" {
+			return fmt.Errorf("sources.%s.collection só é suportado com driver github (driver atual %q)", name, sc.Driver)
+		}
+		for field, value := range map[string]string{
+			"owner":  sc.Collection.Owner,
+			"groups": sc.Collection.Groups,
+			"others": sc.Collection.Others,
+		} {
+			switch strings.ToLower(strings.TrimSpace(value)) {
+			case "auto", "manual", "deny":
+			default:
+				return fmt.Errorf("sources.%s.collection.%s inválido %q (use auto, manual ou deny)", name, field, value)
+			}
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.Merge)) {
 	case "manual", "auto":
@@ -662,6 +719,14 @@ sources:
   #   exclude_labels: [aiw:running, aiw:done, aiw:failed]
   #   comment: true
   #   webhook_secret_env: GITHUB_WEBHOOK_SECRET
+  #   # Política de coleta por autor (opcional; sem o bloco coleta tudo o que
+  #   # casa com labels/estado). Níveis: auto | manual | deny.
+  #   # collection:
+  #   #   owner: auto          # autor == login autenticado
+  #   #   groups: auto         # colaborador com push/maintain/admin
+  #   #   others: manual       # demais autores (recomendado manual)
+  #   #   approval_label: aiw:approved
+  #   #   cache_ttl: 5m        # cache de login/permissão (default 5m)
   # linear:
   #   driver: linear
   #   team: ENG

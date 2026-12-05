@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
@@ -220,5 +223,40 @@ func TestTerminalWidthFromColumns(t *testing.T) {
 	var out bytes.Buffer
 	if got := terminalWidth(&out); got != 137 {
 		t.Fatalf("terminalWidth = %d", got)
+	}
+}
+
+func TestShowActiveIncludesNeedsApproval(t *testing.T) {
+	cfg := &config.Config{Root: t.TempDir()}
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "github", ID: "88", Title: "Externa", Status: "needs_approval", Author: "externo", ApprovalReason: "exige aprovação"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := showActive(cmd, cfg, store, 300); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "needs_approval") || !strings.Contains(text, "externo") {
+		t.Fatalf("status não exibiu needs_approval/autor:\n%s", text)
+	}
+}
+
+func TestStatusRowsIncludeAuthorAndReason(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:             "88",
+		Source:         "github",
+		Title:          "Externa",
+		Status:         "needs_approval",
+		Author:         "externo",
+		ApprovalReason: "exige aprovação",
+	}}, nil)
+	if len(rows) != 1 || rows[0].Author != "externo" || rows[0].ApprovalReason != "exige aprovação" {
+		t.Fatalf("rows = %+v", rows)
 	}
 }

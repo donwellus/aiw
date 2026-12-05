@@ -288,3 +288,115 @@ func TestDeliveryPRDefault(t *testing.T) {
 		t.Fatal("delivery.pr true não foi respeitado")
 	}
 }
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestCollectionConfigParsing(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+    collection:
+      owner: manual
+      groups: deny
+      others: auto
+      approval_label: custom:ok
+      cache_ttl: 2m
+default_source: github
+`)
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection := cfg.Sources["github"].Collection
+	if collection == nil {
+		t.Fatal("collection ausente")
+	}
+	if collection.Owner != "manual" || collection.Groups != "deny" || collection.Others != "auto" {
+		t.Fatalf("collection = %+v", collection)
+	}
+	if collection.ApprovalLabel != "custom:ok" || collection.CacheTTL.Std() != 2*time.Minute {
+		t.Fatalf("collection = %+v", collection)
+	}
+}
+
+func TestCollectionDefaults(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+    collection: {}
+default_source: github
+`)
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection := cfg.Sources["github"].Collection
+	if collection == nil {
+		t.Fatal("collection ausente")
+	}
+	if collection.Owner != "auto" || collection.Groups != "auto" || collection.Others != "auto" {
+		t.Fatalf("níveis default = %+v", collection)
+	}
+	if collection.ApprovalLabel != "aiw:approved" {
+		t.Fatalf("approval_label default = %q", collection.ApprovalLabel)
+	}
+	if collection.CacheTTL.Std() != 5*time.Minute {
+		t.Fatalf("cache_ttl default = %v", collection.CacheTTL.Std())
+	}
+}
+
+func TestCollectionInvalidLevel(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+    collection:
+      others: moderated
+default_source: github
+`)
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("nível inválido deveria falhar")
+	}
+}
+
+func TestCollectionRejectsNonGitHubDriver(t *testing.T) {
+	root := writeConfig(t, `sources:
+  folder:
+    driver: folder
+    collection:
+      others: manual
+default_source: folder
+`)
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("collection em driver não-github deveria falhar")
+	}
+}
+
+func TestCollectionAbsentPreservesLegacy(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+default_source: github
+`)
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sources["github"].Collection != nil {
+		t.Fatalf("collection deveria ser nil: %+v", cfg.Sources["github"].Collection)
+	}
+}

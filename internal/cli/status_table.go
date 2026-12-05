@@ -17,17 +17,19 @@ import (
 )
 
 type statusRow struct {
-	ID        string
-	Status    string
-	Stage     string
-	Delivery  string
-	DependsOn string
-	RunID     string
-	CostUSD   float64
-	Source    string
-	PR        string
-	UpdatedAt time.Time
-	Title     string
+	ID             string
+	Status         string
+	Stage          string
+	Delivery       string
+	DependsOn      string
+	RunID          string
+	CostUSD        float64
+	Source         string
+	PR             string
+	Author         string
+	ApprovalReason string
+	UpdatedAt      time.Time
+	Title          string
 }
 
 type statusColumn struct {
@@ -45,13 +47,15 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			dependencies = record.BlockedBy
 		}
 		row := statusRow{
-			ID:        record.ID,
-			Source:    record.Source,
-			Status:    record.Status,
-			DependsOn: formatStatusDependencies(dependencies),
-			RunID:     record.RunID,
-			Title:     record.Title,
-			UpdatedAt: record.UpdatedAt,
+			ID:             record.ID,
+			Source:         record.Source,
+			Status:         record.Status,
+			DependsOn:      formatStatusDependencies(dependencies),
+			RunID:          record.RunID,
+			Author:         record.Author,
+			ApprovalReason: record.ApprovalReason,
+			Title:          record.Title,
+			UpdatedAt:      record.UpdatedAt,
 		}
 		if run := runs[record.RunID]; run != nil {
 			row.Status = run.Status
@@ -62,6 +66,9 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			row.CostUSD = run.Usage.CostUSD
 			row.Source = run.Source
 			row.Title = run.Task.Title
+			if row.Author == "" {
+				row.Author = run.Task.Author
+			}
 			row.PR = prLabel(run.PRURL)
 			row.UpdatedAt = run.UpdatedAt
 			if strings.TrimSpace(row.DependsOn) == "" {
@@ -128,9 +135,15 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 			columns[i].width = max(columns[i].width, runeLen(columns[i].value(row)))
 		}
 	}
-	optional := make([]statusColumn, 0, 6)
+	optional := make([]statusColumn, 0, 8)
 	if statusHasDependencies(rows) {
 		optional = append(optional, statusColumn{header: "DEPS", optional: "deps", width: 4, value: func(row statusRow) string { return row.DependsOn }})
+	}
+	if statusHasAuthor(rows) {
+		optional = append(optional, statusColumn{header: "AUTOR", optional: "author", width: 6, value: func(row statusRow) string { return statusCell(row.Author) }})
+	}
+	if statusHasApprovalReason(rows) {
+		optional = append(optional, statusColumn{header: "MOTIVO", optional: "reason", width: 8, value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
 	optional = append(optional,
 		statusColumn{header: "RUN", optional: "run", width: 34, value: func(row statusRow) string { return row.RunID }},
@@ -191,6 +204,32 @@ func statusHasDependencies(rows []statusRow) bool {
 		}
 	}
 	return false
+}
+
+func statusHasAuthor(rows []statusRow) bool {
+	for _, row := range rows {
+		if strings.TrimSpace(row.Author) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func statusHasApprovalReason(rows []statusRow) bool {
+	for _, row := range rows {
+		if strings.TrimSpace(row.ApprovalReason) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func statusCell(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "-"
+	}
+	return value
 }
 
 func statusColumnsWidth(columns []statusColumn) int {
