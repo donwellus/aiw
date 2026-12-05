@@ -32,7 +32,10 @@ sources:
   folder:
     driver: folder
     path: ./tasks
-default_source: folder
+  github:
+    driver: github
+    repo: owner/repo
+default_source: github
 `
 	if err := os.WriteFile(filepath.Join(repo, ".aiw", "config.yaml"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -41,7 +44,14 @@ default_source: folder
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := (&rootOptions{root: wt.Path}).load()
+	worktreeConfig := filepath.Join(wt.Path, ".aiw", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(worktreeConfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(worktreeConfig, []byte("engines:\n  fake:\n    driver: fake\ndefaults:\n  engine: fake\nsources:\n  folder:\n    driver: folder\n    path: ./tasks\ndefault_source: folder\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := (&rootOptions{root: wt.Path, configPath: worktreeConfig}).load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +60,9 @@ default_source: folder
 	}
 	if cfg.Path != filepath.Join(repo, ".aiw", "config.yaml") {
 		t.Fatalf("config = %q", cfg.Path)
+	}
+	if cfg.DefaultSource != "github" {
+		t.Fatalf("source = %q, esperado github do config principal", cfg.DefaultSource)
 	}
 }
 

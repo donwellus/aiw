@@ -74,10 +74,23 @@ func (o *rootOptions) load() (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	configPath := o.configPath
 	if main, rootErr := worktree.CanonicalProjectRoot(context.Background(), abs); rootErr == nil && main != "" {
+		if configPath != "" {
+			configAbs := configPath
+			if !filepath.IsAbs(configAbs) {
+				configAbs, err = filepath.Abs(configAbs)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if rel, relErr := filepath.Rel(abs, configAbs); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				configPath = filepath.Join(main, rel)
+			}
+		}
 		abs = main
 	}
-	return config.Load(abs, o.configPath)
+	return config.Load(abs, configPath)
 }
 
 func openSource(cfg *config.Config, name string) (source.Source, source.Filter, error) {
