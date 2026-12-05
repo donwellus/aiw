@@ -58,7 +58,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			}),
 			"annotations": readOnly,
 		},
-		map[string]any{
+		{
 			"name":        "ci_status",
 			"title":       "Status da correção de CI",
 			"description": "Mostra o estado do loop de correção de CI de uma run, incluindo blockers e feedback humano.",
@@ -105,7 +105,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": readOnly,
 		},
-		map[string]any{
+		{
 			"name":        "daemon_start",
 			"title":       "Iniciar daemon",
 			"description": "Inicia um daemon em background usando o root/config do repositório principal, após confirmação. Sessões em worktree AIW usam o repo principal. Falha se já houver daemon ativo e espera o heartbeat antes de retornar.",
@@ -128,7 +128,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
-		map[string]any{
+		{
 			"name":        "daemon_restart",
 			"title":       "Reiniciar daemon",
 			"description": "Solicita restart drenado do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo sair.",
