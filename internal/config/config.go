@@ -510,6 +510,9 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("delivery.resolve_conflicts inválido %q (use auto ou off)", c.Delivery.ResolveConflicts)
 	}
+	if err := validateCheckPatterns(c.Delivery.CIFixChecks); err != nil {
+		return err
+	}
 	return nil
 }
 

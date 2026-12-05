@@ -18,7 +18,8 @@ então o humano precisava intervir fora do fluxo.
    - `RETRY_CI`: reexecutar falha aparentemente flaky;
    - `NEEDS_CLARIFICATION`: pausar para decisão humana.
 3. A correção passa por guardrails:
-   - somente checks configurados em `delivery.ci_fix_checks` (default `verify`);
+   - somente checks que casam `delivery.ci_fix_checks` (literal, glob `*`/`?`/`[`
+     ou `re:`regex, case-insensitive; default `verify`);
    - `security` e checks não configurados pausam;
    - `FIX_TEST` só altera testes/fixtures;
    - workflows e artefatos de requisitos/spec/plano são proibidos;
