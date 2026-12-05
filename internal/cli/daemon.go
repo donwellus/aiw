@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/configedit"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -220,6 +221,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 
 			binaryPath, _ := os.Executable()
 			workDir, _ := os.Getwd()
+			configHash, _ := configedit.FileHash(cfg.Path)
 			daemonInfo := control.DaemonInfo{
 				PID:        os.Getpid(),
 				StartedAt:  time.Now().UTC(),
@@ -228,6 +230,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				Source:     src.Name(),
 				Root:       cfg.Root,
 				ConfigPath: cfg.Path,
+				ConfigHash: configHash,
 				StatusAddr: statusAddr,
 				Version:    versionString(),
 				CreatePR:   cfg.Delivery.PREnabled(),

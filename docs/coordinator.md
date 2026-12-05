@@ -95,6 +95,8 @@ Leitura:
 | `aiw_clean_preview` | prévia do clean |
 | `aiw_questions` | perguntas/intake de uma run needs_input |
 | `aiw_diff` | diff.patch da run para revisão manual |
+| `aiw_config_get` | config redigido com path, hash, daemon ativo e restart_required |
+| `aiw_config_preview` | prévia de alteração com diff, hashes, runs ativas e restart_required |
 
 O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
 `daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
@@ -126,6 +128,42 @@ Controle:
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source — confirmação no OpenCode |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun — confirmação no OpenCode |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery |
+| `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
+
+### Alteração de config
+
+O coordinator pode alterar apenas campos operacionais do `.aiw/config.yaml`.
+O fluxo é sempre:
+
+```text
+aiw_config_get
+  → mostra config redigido (segredos como <redacted>)
+
+aiw_config_preview {set: {"delivery.pr": true}}
+  → mostra diff, base_hash/new_hash, preview_id, restart_required e runs ativas
+  → não altera o arquivo
+
+confirmação explícita do humano no OpenCode
+
+aiw_config_apply {preview_id, confirm: true, reason: "..."}
+  → lock + backup em .aiw/control/config/backups/
+  → auditoria em .aiw/control/config/changes/
+  → não reinicia o daemon
+
+aiw_daemon_restart {confirm: true}
+  → recarrega o config do disco após o drain
+```
+
+- Allowlist: `delivery.*` operacional, `defaults.workers/budget_usd/timeout/
+  max_*/claim_ttl`, `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
+- Negados: `engines.*` (incluindo MCP/headers/segredos), `telemetry.*`,
+  `sources.*`, `intake.*`, `default_source`, `defaults.engine`,
+  `workspace.default_repo/test_commands/max_test_concurrency/repo_map` e
+  qualquer path fora do config da raiz.
+- O preview expira em 30 minutos e é de uso único. Conflito de hash, preview
+  expirado e lock concorrente são erros explícitos.
+- Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
+  Config de worktree AIW é proibido; a operação sempre usa a raiz principal.
 
 `resume` não bloqueia: o daemon executa e o coordenador acompanha:
 

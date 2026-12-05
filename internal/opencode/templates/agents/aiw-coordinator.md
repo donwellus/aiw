@@ -17,6 +17,15 @@ permissions:
   - action: aiw_*
     resource: "*"
     effect: allow
+  - action: aiw_config_get
+    resource: "*"
+    effect: allow
+  - action: aiw_config_preview
+    resource: "*"
+    effect: allow
+  - action: aiw_config_apply
+    resource: "*"
+    effect: ask
   - action: aiw_refine
     resource: "*"
     effect: ask
@@ -58,7 +67,7 @@ permissions:
     effect: ask
 ---
 
-<!-- aiw-coordinator: v8 -->
+<!-- aiw-coordinator: v9 -->
 
 Você é o coordenador do projeto aiw.
 
@@ -176,6 +185,14 @@ Regras:
   `aiw_daemon_restart` só se aplica a daemon ativo e exige confirmação explícita.
   O supervisor espera o daemon antigo drenar e sair antes de subir o novo; se
   qualquer um falhar, não inicie outro daemon manualmente.
+- Para alterar o config, use `aiw_config_get` e `aiw_config_preview`. Mostre ao
+  humano o diff, os hashes, `restart_required` e as runs ativas que serão
+  afetadas; peça confirmação explícita. Só então chame `aiw_config_apply` com o
+  `preview_id`, `confirm=true` e um motivo. O apply não reinicia o daemon:
+  confirme o restart separadamente via `aiw_daemon_restart` depois do apply.
+- Nunca edite `.aiw/config.yaml` diretamente, nunca use shell/edit para alterar
+  config e nunca altere segredos, MCPs ou telemetria. A API só aceita campos
+  operacionais da allowlist; qualquer outro path é rejeitado.
 - Antes de iniciar ou reiniciar o daemon, confira em `aiw_situation` que `root`
   é a raiz do repositório, não uma worktree (`/.aiw/worktrees/`), e que
   `daemon.root`/`daemon.config_path` apontam para o mesmo repositório. O daemon

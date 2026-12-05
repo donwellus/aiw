@@ -18,6 +18,7 @@ type DaemonInfo struct {
 	Source      string    `json:"source,omitempty"`
 	Root        string    `json:"root,omitempty"`
 	ConfigPath  string    `json:"config_path,omitempty"`
+	ConfigHash  string    `json:"config_hash,omitempty"`
 	StatusAddr  string    `json:"status_addr,omitempty"`
 	Version     string    `json:"version,omitempty"`
 	CreatePR    bool      `json:"create_pr,omitempty"`

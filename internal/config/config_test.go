@@ -288,3 +288,47 @@ func TestDeliveryPRDefault(t *testing.T) {
 		t.Fatal("delivery.pr true não foi respeitado")
 	}
 }
+
+func TestParseBytesExpandsEnvAndValidates(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIW_PARSE_ENGINE", "fake")
+	data := []byte(`engines:
+  fake: {driver: fake}
+defaults:
+  engine: ${AIW_PARSE_ENGINE}
+  timeout: 5m
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+	cfg, err := ParseBytes(root, data)
+	if err != nil {
+		t.Fatalf("ParseBytes: %v", err)
+	}
+	if cfg.Defaults.Engine != "fake" || cfg.Defaults.Timeout.Std() != 5*time.Minute {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if cfg.Root != root {
+		t.Fatalf("root = %q", cfg.Root)
+	}
+	if _, err := os.Stat(filepath.Join(root, DefaultConfigPath)); !os.IsNotExist(err) {
+		t.Fatal("ParseBytes não deveria criar arquivo")
+	}
+}
+
+func TestParseBytesRejectsInvalid(t *testing.T) {
+	data := []byte(`engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+stages:
+  review:
+    engine: inexistente
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+	if _, err := ParseBytes(t.TempDir(), data); err == nil {
+		t.Fatal("esperava erro de validação")
+	}
+}
