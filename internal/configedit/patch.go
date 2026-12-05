@@ -20,7 +20,7 @@ func ParsePatchJSON(data []byte) (Patch, error) {
 	if err := json.Unmarshal(data, &patch); err != nil {
 		return Patch{}, fmt.Errorf("patch inválido: %w", err)
 	}
-	if patch.Set == nil || len(patch.Set) == 0 {
+	if len(patch.Set) == 0 {
 		return Patch{}, fmt.Errorf("patch vazio: informe set")
 	}
 	return patch, nil

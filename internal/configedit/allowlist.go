@@ -112,7 +112,7 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 }
 
 func normalizePatch(cfg *config.Config, patch Patch) (Patch, error) {
-	if patch.Set == nil || len(patch.Set) == 0 {
+	if len(patch.Set) == 0 {
 		return Patch{}, fmt.Errorf("patch vazio")
 	}
 	out := Patch{Set: make(map[string]any, len(patch.Set))}
