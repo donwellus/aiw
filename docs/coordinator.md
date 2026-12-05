@@ -96,6 +96,10 @@ Leitura:
 | `aiw_questions` | perguntas/intake de uma run needs_input |
 | `aiw_diff` | diff.patch da run para revisão manual |
 
+O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
+`daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
+sessão aberta na worktree errada.
+
 Controle:
 
 | Ferramenta | Comportamento |
@@ -104,7 +108,7 @@ Controle:
 | `aiw_unpause` | remove somente a pausa global; não retoma runs — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
 | `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
-| `aiw_daemon_start` | inicia daemon em background para o root/config atual — confirmação no OpenCode |
+| `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode |
 | `aiw_approve` | aprova gate intake/spec/plan |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |

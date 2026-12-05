@@ -846,4 +846,4 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`).
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
 - Worktrees/branches não são removidos automaticamente após a entrega; use `aiw clean` (branches remotas/PRs não são apagadas).
-- O coordenador requer OpenCode; o `resume` assíncrono exige daemon ativo. Sem daemon, ele ainda consulta estado e executa ações síncronas; pode iniciar via `aiw_daemon_start` depois de confirmação.
+- O coordenador requer OpenCode; o `resume` assíncrono exige daemon ativo. Sem daemon, ele ainda consulta estado e executa ações síncronas; pode iniciar via `aiw_daemon_start` depois de confirmação. O daemon sempre usa a raiz/config do repositório principal; uma sessão aberta em worktree AIW é redirecionada para o repo principal.

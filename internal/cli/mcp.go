@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"fmt"
+	"os"
+
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/mcpserver"
@@ -17,6 +20,9 @@ func newMCPCommand(opts *rootOptions) *cobra.Command {
 			cfg, err := opts.load()
 			if err != nil {
 				return err
+			}
+			if _, err := os.Stat(cfg.Path); err != nil {
+				return fmt.Errorf("config do AIW não encontrado em %s; use --root ou --config para apontar o repositório", cfg.Path)
 			}
 			store, err := state.Open(cfg.StateDir())
 			if err != nil {

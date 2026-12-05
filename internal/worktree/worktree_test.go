@@ -48,6 +48,29 @@ func assertIdentity(t *testing.T, dir string) {
 	}
 }
 
+func TestCanonicalProjectRootFromAIWWorktree(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	wt, err := Create(ctx, repo, filepath.Join(repo, ".aiw"), "run-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := CanonicalProjectRoot(ctx, wt.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != repo {
+		t.Fatalf("root = %q, esperado %q", got, repo)
+	}
+	got, err = CanonicalProjectRoot(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("root do repo principal = %q, esperado vazio", got)
+	}
+}
+
 func TestCreateDiffCommitRemove(t *testing.T) {
 	repo := newRepo(t)
 	dataDir := t.TempDir()

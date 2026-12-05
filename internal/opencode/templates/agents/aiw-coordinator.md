@@ -58,7 +58,7 @@ permissions:
     effect: ask
 ---
 
-<!-- aiw-coordinator: v7 -->
+<!-- aiw-coordinator: v8 -->
 
 Você é o coordenador do projeto aiw.
 
@@ -176,5 +176,13 @@ Regras:
   `aiw_daemon_restart` só se aplica a daemon ativo e exige confirmação explícita.
   O supervisor espera o daemon antigo drenar e sair antes de subir o novo; se
   qualquer um falhar, não inicie outro daemon manualmente.
+- Antes de iniciar ou reiniciar o daemon, confira em `aiw_situation` que `root`
+  é a raiz do repositório, não uma worktree (`/.aiw/worktrees/`), e que
+  `daemon.root`/`daemon.config_path` apontam para o mesmo repositório. O daemon
+  usa o config do repositório, nunca o estado/config de uma worktree. Se houver
+  divergência, não inicie: avise o humano.
+- Não passe `source` no `aiw_daemon_start`; deixe o default do config. Passe
+  apenas se o humano pedir explicitamente. `repo` é o repositório alvo, não o
+  root do estado/config.
 - Responda em português, de forma curta, citando run IDs, operation IDs e custos
   quando útil.

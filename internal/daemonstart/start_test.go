@@ -1,11 +1,17 @@
 package daemonstart
 
 import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 func testConfig() *config.Config {
@@ -18,6 +24,40 @@ func testConfig() *config.Config {
 			"github": {Driver: "github", Repo: "owner/repo"},
 			"folder": {Driver: "folder", Path: "./tasks"},
 		},
+	}
+}
+
+func TestBuildSpecRejectsAIWWorktree(t *testing.T) {
+	repo := t.TempDir()
+	runGitTest(t, repo, "init", "-b", "main")
+	runGitTest(t, repo, "config", "user.email", "test@example.com")
+	runGitTest(t, repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repo, "add", "-A")
+	runGitTest(t, repo, "commit", "-m", "initial")
+	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-daemon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig()
+	cfg.Root = wt.Path
+	cfg.Path = filepath.Join(wt.Path, ".aiw", "config.yaml")
+	_, err = buildSpec(cfg, Options{})
+	if err == nil || !strings.Contains(err.Error(), "worktree AIW") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func runGitTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, stderr.String())
 	}
 }
 

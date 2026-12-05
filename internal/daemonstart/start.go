@@ -14,6 +14,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 const DefaultTimeout = 60 * time.Second
@@ -38,6 +39,8 @@ type Result struct {
 	PID        int    `json:"pid"`
 	Version    string `json:"version,omitempty"`
 	Source     string `json:"source,omitempty"`
+	Root       string `json:"root,omitempty"`
+	ConfigPath string `json:"config_path,omitempty"`
 	Workers    int    `json:"workers"`
 	Interval   string `json:"interval"`
 	StatusAddr string `json:"status_addr,omitempty"`
@@ -100,6 +103,8 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 				PID:        pid,
 				Version:    current.Version,
 				Source:     current.Source,
+				Root:       current.Root,
+				ConfigPath: current.ConfigPath,
 				Workers:    current.Workers,
 				Interval:   current.Interval,
 				StatusAddr: current.StatusAddr,
@@ -124,6 +129,9 @@ type spec struct {
 func buildSpec(cfg *config.Config, options Options) (spec, error) {
 	if cfg == nil {
 		return spec{}, errors.New("configuração vazia")
+	}
+	if main, err := worktree.CanonicalProjectRoot(context.Background(), cfg.Root); err == nil && main != "" && main != cfg.Root {
+		return spec{}, fmt.Errorf("root %s é uma worktree AIW; inicie o daemon a partir do repositório principal %s", cfg.Root, main)
 	}
 	workers := options.Workers
 	if workers == 0 {

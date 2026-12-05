@@ -107,13 +107,13 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "daemon_start",
 			"title":       "Iniciar daemon",
-			"description": "Inicia um daemon em background para o root/config desta sessão, após confirmação. Falha se já houver daemon ativo e espera o heartbeat antes de retornar.",
+			"description": "Inicia um daemon em background usando o root/config do repositório principal, após confirmação. Sessões em worktree AIW usam o repo principal. Falha se já houver daemon ativo e espera o heartbeat antes de retornar.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do start"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
 				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "default": 60},
 				"source":           map[string]any{"type": "string", "description": "Fonte; default do config"},
-				"repo":             map[string]any{"type": "string", "description": "Repositório alvo opcional"},
+				"repo":             map[string]any{"type": "string", "description": "Repositório alvo da execução; não altera o root/config do estado"},
 				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios"},
 				"budget_usd":       map[string]any{"type": "number", "minimum": 0},
 				"max_tasks":        map[string]any{"type": "integer", "minimum": 0},

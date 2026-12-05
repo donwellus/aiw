@@ -22,6 +22,37 @@ type Worktree struct {
 	BaseCommit string
 }
 
+func CanonicalProjectRoot(ctx context.Context, dir string) (string, error) {
+	topOut, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	top := strings.TrimSpace(topOut)
+	if top == "" {
+		return "", nil
+	}
+	out, err := git(ctx, top, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	main := ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "worktree ") {
+			main = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			break
+		}
+	}
+	if main == "" || main == top {
+		return "", nil
+	}
+	rel, err := filepath.Rel(filepath.Join(main, ".aiw", "worktrees"), top)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", nil
+	}
+	return main, nil
+}
+
 func Create(ctx context.Context, repo, dataDir, runID string) (*Worktree, error) {
 	top, err := git(ctx, repo, "rev-parse", "--show-toplevel")
 	if err != nil {

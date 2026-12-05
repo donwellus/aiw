@@ -226,6 +226,8 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				Workers:    workers,
 				Interval:   interval.String(),
 				Source:     src.Name(),
+				Root:       cfg.Root,
+				ConfigPath: cfg.Path,
 				StatusAddr: statusAddr,
 				Version:    versionString(),
 				CreatePR:   cfg.Delivery.PREnabled(),

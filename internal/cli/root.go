@@ -16,6 +16,7 @@ import (
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 var Version = "dev"
@@ -72,6 +73,9 @@ func (o *rootOptions) load() (*config.Config, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
+	}
+	if main, rootErr := worktree.CanonicalProjectRoot(context.Background(), abs); rootErr == nil && main != "" {
+		abs = main
 	}
 	return config.Load(abs, o.configPath)
 }

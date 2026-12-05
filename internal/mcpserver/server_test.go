@@ -520,7 +520,8 @@ func TestSituationIncludesQueuePauseAndCapacity(t *testing.T) {
 	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-queued", Status: "queued"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 2, Interval: "1m", StartedAt: now}); err != nil {
+	cfg.Path = filepath.Join(cfg.Root, ".aiw", "config.yaml")
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 2, Interval: "1m", Source: "folder", Root: cfg.Root, ConfigPath: cfg.Path, StartedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	ops, err := control.OpenOperationStore(cfg)
@@ -539,6 +540,9 @@ func TestSituationIncludesQueuePauseAndCapacity(t *testing.T) {
 	daemon := situation["daemon"].(map[string]any)
 	if daemon["active"] != true || int(daemon["worker_slots"].(float64)) != 2 {
 		t.Fatalf("daemon = %+v", daemon)
+	}
+	if daemon["root"] != cfg.Root || daemon["config_path"] != cfg.Path {
+		t.Fatalf("daemon root/config = %+v", daemon)
 	}
 	capacity := situation["capacity"].(map[string]any)
 	if int(capacity["active_control_operations"].(float64)) != 1 || int(capacity["queued_tasks"].(float64)) != 1 {

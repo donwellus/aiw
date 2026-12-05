@@ -37,6 +37,8 @@ type situationDaemon struct {
 	WorkerSlots         int       `json:"worker_slots"`
 	Interval            string    `json:"interval,omitempty"`
 	Source              string    `json:"source,omitempty"`
+	Root                string    `json:"root,omitempty"`
+	ConfigPath          string    `json:"config_path,omitempty"`
 	Version             string    `json:"version,omitempty"`
 	StartedAt           time.Time `json:"started_at,omitempty"`
 	HeartbeatAgeSeconds float64   `json:"heartbeat_age_seconds,omitempty"`
@@ -92,6 +94,8 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		daemon.PID = daemonInfo.PID
 		daemon.Interval = daemonInfo.Interval
 		daemon.Source = daemonInfo.Source
+		daemon.Root = daemonInfo.Root
+		daemon.ConfigPath = daemonInfo.ConfigPath
 		daemon.Version = daemonInfo.Version
 		daemon.StartedAt = daemonInfo.StartedAt
 		if !daemonInfo.HeartbeatAt.IsZero() {
