@@ -240,7 +240,3 @@ func hashString(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
-
-func hasLocalDelivery(run *RunState) bool {
-	return run != nil && run.Delivery != nil && run.Delivery.Kind == "local" && strings.TrimSpace(run.Delivery.Status) != ""
-}
