@@ -6,7 +6,7 @@ Obrigado pelo interesse. O projeto é novo e feedback com casos reais é especia
 
 - Go 1.21+
 - `git`
-- Opcional: Docker + Docker Compose (Langfuse), `claude`/`opencode` (execuções reais), `gh` (`--pr`)
+- Opcional: Docker + Docker Compose (Langfuse), `claude`/`opencode` (execuções reais), `gh` (`delivery.pr: true`)
 
 ```bash
 git clone https://github.com/donwellus/aiw.git

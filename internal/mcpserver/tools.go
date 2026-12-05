@@ -117,13 +117,13 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios"},
 				"budget_usd":       map[string]any{"type": "number", "minimum": 0},
 				"max_tasks":        map[string]any{"type": "integer", "minimum": 0},
-				"create_pr":        map[string]any{"type": "boolean", "description": "Cria PRs com gh"},
-				"auto":             map[string]any{"type": "boolean", "description": "Aprova gates automaticamente"},
-				"no_write_back":    map[string]any{"type": "boolean"},
-				"force":            map[string]any{"type": "boolean"},
-				"status_addr":      map[string]any{"type": "string", "description": "Endereço HTTP de /healthz e /status"},
-				"webhook_addr":     map[string]any{"type": "string", "description": "Endereço HTTP de webhooks GitHub"},
-				"timeout_seconds":  map[string]any{"type": "integer", "minimum": 10, "maximum": 600, "description": "Tempo máximo aguardando heartbeat"},
+
+				"auto":            map[string]any{"type": "boolean", "description": "Aprova gates automaticamente"},
+				"no_write_back":   map[string]any{"type": "boolean"},
+				"force":           map[string]any{"type": "boolean"},
+				"status_addr":     map[string]any{"type": "string", "description": "Endereço HTTP de /healthz e /status"},
+				"webhook_addr":    map[string]any{"type": "string", "description": "Endereço HTTP de webhooks GitHub"},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 600, "description": "Tempo máximo aguardando heartbeat"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
@@ -161,6 +161,16 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"description": "Lê questions.md e intake.md de uma run que precisa de input.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id": map[string]any{"type": "string"},
+			}, "run_id"),
+			"annotations": readOnly,
+		},
+		{
+			"name":        "diff",
+			"title":       "Diff da run",
+			"description": "Retorna o diff.patch de uma run para revisão humana, com limite de caracteres.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":    map[string]any{"type": "string"},
+				"max_chars": map[string]any{"type": "integer", "minimum": 1000, "maximum": 500000, "default": 60000},
 			}, "run_id"),
 			"annotations": readOnly,
 		},
@@ -220,8 +230,8 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		},
 		map[string]any{
 			"name":        "merge",
-			"title":       "Adotar e mergear PR",
-			"description": "Adota um PR existente (opcionalmente por URL) e enfileira o merge após validar CI. Requer daemon ativo.",
+			"title":       "Mergear PR ou entrega local",
+			"description": "Adota um PR existente ou, sem PR, integra a branch na main local e faz push quando a source é GitHub. Requer daemon ativo.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id": map[string]any{"type": "string", "description": "ID da run"},
 				"pr_url": map[string]any{"type": "string", "description": "URL do PR existente; se omitida, usa run.PRURL"},
@@ -461,6 +471,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolDaemonRestart(params.Arguments)
 	case "questions":
 		return s.toolQuestions(params.Arguments)
+	case "diff":
+		return s.toolDiff(params.Arguments)
 	case "operations":
 		return s.toolOperations(params.Arguments)
 	case "operation_show":
@@ -780,7 +792,6 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 		Engine          string  `json:"engine"`
 		BudgetUSD       float64 `json:"budget_usd"`
 		MaxTasks        int     `json:"max_tasks"`
-		CreatePR        bool    `json:"create_pr"`
 		Auto            bool    `json:"auto"`
 		NoWriteBack     bool    `json:"no_write_back"`
 		Force           bool    `json:"force"`
@@ -810,7 +821,6 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 		Engine:      args.Engine,
 		BudgetUSD:   args.BudgetUSD,
 		MaxTasks:    args.MaxTasks,
-		CreatePR:    args.CreatePR,
 		AutoApprove: args.Auto,
 		NoWriteBack: args.NoWriteBack,
 		Force:       args.Force,
@@ -992,6 +1002,44 @@ func (s *Server) toolQuestions(raw json.RawMessage) (any, *rpcError) {
 	result, err := toolResult(value)
 	if err != nil {
 		return toolError(err.Error()), nil
+	}
+	return result, nil
+}
+
+func (s *Server) toolDiff(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID    string `json:"run_id"`
+		MaxChars int    `json:"max_chars"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !validRunID(args.RunID) {
+		return nil, invalidParams(errors.New("run_id inválido"))
+	}
+	limit := args.MaxChars
+	if limit <= 0 {
+		limit = 60000
+	}
+	path := filepath.Join(s.cfg.RunsDir(), args.RunID, "diff.patch")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return toolError("diff.patch não encontrado: " + err.Error()), nil
+	}
+	text := string(data)
+	truncated := false
+	if len(text) > limit {
+		text = text[:limit]
+		truncated = true
+	}
+	result, err := toolResult(map[string]any{
+		"run_id":    args.RunID,
+		"path":      path,
+		"diff":      text,
+		"truncated": truncated,
+	})
+	if err != nil {
+		return nil, invalidParams(err)
 	}
 	return result, nil
 }

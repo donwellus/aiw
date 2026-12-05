@@ -112,6 +112,11 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	if runID == "" {
 		runID = p.newRunID(task)
 	}
+	if p.Cfg.Delivery.PREnabled() && p.sourceDriverName(task.Source) == "github" {
+		opts.CreatePR = true
+	} else if p.sourceDriverName(task.Source) != "github" {
+		opts.CreatePR = false
+	}
 	run := newRunState(runID, task, ref, task.Source, repoAbs)
 	run.EngineOverride = opts.EngineOverride
 	run.CreatePR = opts.CreatePR
@@ -161,12 +166,17 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if opts.EngineOverride == "" {
 		opts.EngineOverride = run.EngineOverride
 	}
-	if run.CreatePR {
-		opts.CreatePR = true
+	driver := p.sourceDriverName(run.Source)
+	if driver == "github" {
+		if strings.TrimSpace(run.PRURL) != "" {
+			opts.CreatePR = true
+		} else {
+			opts.CreatePR = p.Cfg.Delivery.PREnabled()
+		}
+	} else {
+		opts.CreatePR = false
 	}
-	if opts.CreatePR {
-		run.CreatePR = true
-	}
+	run.CreatePR = opts.CreatePR
 	run.Status = "running"
 	run.Error = ""
 	if err := saveRun(run, dir); err != nil {
@@ -237,7 +247,9 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			run.Status = "paused"
 			run.Error = ""
 			if errors.Is(runErr, ErrDeliveryPending) {
-				p.setDeliveryStatus(run, "paused")
+				if run.Delivery == nil || run.Delivery.Status == "" || run.Delivery.Status == "waiting_ci" || run.Delivery.Status == "paused" {
+					p.setDeliveryStatus(run, "paused")
+				}
 			}
 			if err := saveRun(run, dir); err != nil {
 				p.Log.Warn("falha ao salvar run.json", "error", err)
@@ -1122,7 +1134,8 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		}
 	}
 
-	if opts.CreatePR {
+	driver := p.sourceDriver(run)
+	if driver == "github" && (opts.CreatePR || run.CreatePR) {
 		if run.PRURL == "" {
 			if err := p.createPR(ctx, run, wt, opts); err != nil {
 				span.End(nil, err)
@@ -1135,8 +1148,14 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 				return err
 			}
 		} else {
+			p.markPRReview(run)
 			span.End(nil, nil)
 			return fmt.Errorf("%w: PR %s aberto; use aiw merge para mergear", ErrDeliveryPending, run.PRURL)
+		}
+	} else if driver == "github" || driver == "folder" {
+		if err := p.deliverLocal(ctx, run, trace, driver, budget); err != nil {
+			span.End(nil, err)
+			return err
 		}
 	}
 

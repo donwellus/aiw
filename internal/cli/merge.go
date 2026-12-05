@@ -28,12 +28,9 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if run.PRURL == "" {
-				return fmt.Errorf("run %s não tem PR", run.ID)
-			}
 			p := pipeline.New(cfg)
 			defer closeTelemetry(p)
-			if err := p.MergePR(context.Background(), run.ID); err != nil {
+			if _, err := p.MergeRun(context.Background(), run.ID); err != nil {
 				return err
 			}
 			run, err = pipeline.LoadRun(cfg, run.ID)
@@ -53,7 +50,11 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 				}
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "PR mergeado: %s\n", run.PRURL)
+			if run.PRURL != "" {
+				fmt.Fprintf(out, "PR mergeado: %s\n", run.PRURL)
+			} else {
+				fmt.Fprintf(out, "entrega local integrada na branch principal\n")
+			}
 			if found {
 				fmt.Fprintf(out, "estado reconciliado: %s:%s status=succeeded run=%s\n", record.Source, record.ID, run.ID)
 			}

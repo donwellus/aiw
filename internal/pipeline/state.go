@@ -65,13 +65,15 @@ type BaseSyncState struct {
 }
 
 type DeliveryState struct {
-	Provider   string    `json:"provider,omitempty"`
-	Kind       string    `json:"kind,omitempty"`
-	ExternalID string    `json:"external_id,omitempty"`
-	URL        string    `json:"url,omitempty"`
-	Branch     string    `json:"branch,omitempty"`
-	Status     string    `json:"status,omitempty"`
-	MergedAt   time.Time `json:"merged_at,omitempty"`
+	Provider       string    `json:"provider,omitempty"`
+	Kind           string    `json:"kind,omitempty"`
+	ExternalID     string    `json:"external_id,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	Branch         string    `json:"branch,omitempty"`
+	Status         string    `json:"status,omitempty"`
+	ReviewMain     string    `json:"review_main,omitempty"`
+	ReviewDiffHash string    `json:"review_diff_hash,omitempty"`
+	MergedAt       time.Time `json:"merged_at,omitempty"`
 }
 
 type RunState struct {

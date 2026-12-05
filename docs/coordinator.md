@@ -94,6 +94,7 @@ Leitura:
 | `aiw_operation_show` | detalhe/resultado de operação |
 | `aiw_clean_preview` | prévia do clean |
 | `aiw_questions` | perguntas/intake de uma run needs_input |
+| `aiw_diff` | diff.patch da run para revisão manual |
 
 Controle:
 
@@ -102,7 +103,7 @@ Controle:
 | `aiw_pause` | pausa global ou por run |
 | `aiw_unpause` | remove somente a pausa global; não retoma runs — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
-| `aiw_merge` | adota PR opcionalmente e enfileira merge após validar CI — confirmação no OpenCode |
+| `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
 | `aiw_daemon_start` | inicia daemon em background para o root/config atual — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode |
 | `aiw_approve` | aprova gate intake/spec/plan |
@@ -247,8 +248,12 @@ Coordenador:
   `aiw_ci_decision` só após confirmação humana; o coordinator não edita nem
   executa git.
 - `clean_apply` também exige `confirm=true` no MCP.
+- `manual_review` exige `aiw_diff` antes de `aiw_merge`. `push_failed` não é
+  conclusão: a task continua fora de done e o merge pode ser tentado novamente.
+- `delivery.pr` define PR no GitHub; folder ignora. Sem PR, o GitHub conclui
+  somente após integração local + push verificado.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
-  `aiw_merge` após confirmação humana e checks verdes; o merge real é do daemon.
+  `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.
 - Operações ficam auditáveis em `.aiw/control/operations/`.
 - `aiw_situation` separa `worker_slots` de operações de controle; não interprete

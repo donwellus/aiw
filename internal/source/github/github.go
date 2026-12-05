@@ -337,12 +337,20 @@ func (d *Driver) MarkDone(ctx context.Context, ref source.Ref, result source.Run
 			return err
 		}
 	}
-	if d.cfg.CloseOnDoneEnabled() {
-		if _, err := d.run(ctx, "issue", "close", ref.ID, "--repo", d.repo); err != nil {
-			return err
-		}
+	return d.closeIssueIfOpen(ctx, ref)
+}
+
+func (d *Driver) closeIssueIfOpen(ctx context.Context, ref source.Ref) error {
+	task, err := d.Fetch(ctx, ref)
+	if err != nil {
+		return err
 	}
-	return nil
+	if strings.EqualFold(task.ProviderMeta["state"], "CLOSED") {
+		return nil
+	}
+	number := strings.TrimPrefix(strings.TrimSpace(ref.ID), "#")
+	_, err = d.run(ctx, "issue", "close", number, "--repo", d.repo)
+	return err
 }
 
 func (d *Driver) MarkFailed(ctx context.Context, ref source.Ref, runErr error) error {

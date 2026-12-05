@@ -322,6 +322,98 @@ func (w *Worktree) AbortMerge(ctx context.Context) error {
 	return err
 }
 
+func (w *Worktree) Contains(ctx context.Context, ancestor string) (bool, error) {
+	head, err := w.Head(ctx)
+	if err != nil {
+		return false, err
+	}
+	return w.isAncestor(ctx, ancestor, head)
+}
+
+func LockRepo(ctx context.Context, repo string) (func(), error) {
+	unlock := lockRepo(repo)
+	fsUnlock, err := lockWorktreeFS(ctx, repo)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() {
+		fsUnlock()
+		unlock()
+	}, nil
+}
+
+func FastForward(ctx context.Context, repo, branch, target string) error {
+	if strings.TrimSpace(branch) == "" || strings.TrimSpace(target) == "" {
+		return errors.New("branch ou target vazio")
+	}
+	path, currentBranch, err := findBranchWorktree(ctx, repo, branch)
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		_, err := git(ctx, repo, "branch", "-f", branch, target)
+		return err
+	}
+	if currentBranch != branch {
+		return fmt.Errorf("worktree %s não está na branch %s", path, branch)
+	}
+	status, err := git(ctx, path, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(status) != "" {
+		return fmt.Errorf("worktree da branch %s tem alterações não commitadas", branch)
+	}
+	_, err = git(ctx, path, "merge", "--ff-only", target)
+	return err
+}
+
+func findBranchWorktree(ctx context.Context, repo, branch string) (string, string, error) {
+	out, err := git(ctx, repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", "", err
+	}
+	path := ""
+	current := ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		case strings.HasPrefix(line, "branch "):
+			current = strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(line, "branch ")), "refs/heads/")
+			if current == branch {
+				return path, current, nil
+			}
+		}
+	}
+	return "", "", nil
+}
+
+func PushBranch(ctx context.Context, repo, remote, branch string) error {
+	if strings.TrimSpace(remote) == "" {
+		remote = "origin"
+	}
+	_, err := git(ctx, repo, "push", remote, branch)
+	return err
+}
+
+func RemoteBranchSHA(ctx context.Context, repo, remote, branch string) (string, error) {
+	if strings.TrimSpace(remote) == "" {
+		remote = "origin"
+	}
+	out, err := git(ctx, repo, "ls-remote", remote, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(out)
+	if len(fields) == 0 {
+		return "", nil
+	}
+	return fields[0], nil
+}
+
 func (w *Worktree) Head(ctx context.Context) (string, error) {
 	out, err := git(ctx, w.Path, "rev-parse", "HEAD")
 	if err != nil {

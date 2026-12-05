@@ -63,7 +63,8 @@ case "$stage" in
     echo "DECISION: APPROVED"
     ;;
   implement)
-    printf 'change %s\n' "$(basename "$PWD")" >> AIW_CHANGE.md
+    name="AIW_CHANGE-$(basename "$PWD").md"
+    printf 'change %s\n' "$(basename "$PWD")" >> "$name"
     echo "implemented"
     ;;
   review)
@@ -124,6 +125,10 @@ workspace:
   gates:
     spec: false
     plan: false
+delivery:
+  pr: false
+  merge: auto
+  require_ci: false
 EOF
 }
 
@@ -216,12 +221,12 @@ for run in runs:
     worktree = pathlib.Path(run["worktree"])
     branch = run["branch"]
     content = subprocess.check_output(
-        ["git", "-C", str(worktree), "show", "HEAD:AIW_CHANGE.md"], text=True
+        ["git", "-C", str(worktree), "show", "HEAD:AIW_CHANGE-" + worktree.name + ".md"], text=True
     ).strip()
     run_suffix = branch.rsplit("/", 1)[-1]
     assert run_suffix in content, (branch, content)
     log = subprocess.check_output(
-        ["git", "-C", str(worktree), "log", "--oneline", "-1"], text=True
+        ["git", "-C", str(worktree), "log", "--oneline", "-5"], text=True
     )
     assert "aiw:" in log, log
     status = subprocess.check_output(
@@ -796,7 +801,7 @@ assert result["dry_run"] is True, result
 summary = result["summary"]
 assert summary["runs"] == 2, summary
 assert summary["worktrees_removed"] == 2, summary
-assert summary["branches_deleted"] == 0, summary
+assert summary["branches_deleted"] == 2, summary
 assert summary["errors"] == 0, summary
 PYCLEAN
 WORKTREES=$(find "$DIR/.aiw/worktrees" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
@@ -812,14 +817,14 @@ result = json.load(open(sys.argv[1]))
 summary = result["summary"]
 assert result["dry_run"] is False, result
 assert summary["worktrees_removed"] == 2, summary
-assert summary["branches_deleted"] == 0, summary
+assert summary["branches_deleted"] == 2, summary
 assert summary["errors"] == 0, summary
 PYCLEAN
 WORKTREES=$(find "$DIR/.aiw/worktrees" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 BRANCHES=$(git -C "$DIR" branch --list 'aiw/*' | wc -l | tr -d ' ')
 RUNS=$(find "$DIR/.aiw/runs" -name run.json | wc -l | tr -d ' ')
 assert_eq "$WORKTREES" 0 "worktrees após clean"
-assert_eq "$BRANCHES" 2 "branches não merged preservadas"
+assert_eq "$BRANCHES" 0 "branches merged removidas"
 assert_eq "$RUNS" 2 "runs preservadas após clean"
 
 "$AIW" --root "$DIR" clean --force --json >"$DIR/clean-force.json"
@@ -828,7 +833,7 @@ import json
 import sys
 result = json.load(open(sys.argv[1]))
 summary = result["summary"]
-assert summary["branches_deleted"] == 2, summary
+assert summary["branches_deleted"] == 0, summary
 assert summary["errors"] == 0, summary
 PYCLEAN
 BRANCHES=$(git -C "$DIR" branch --list 'aiw/*' | wc -l | tr -d ' ')

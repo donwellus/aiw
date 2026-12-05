@@ -64,15 +64,12 @@ esac
 		RepoPath:      "./repo",
 		Labels:        []string{"aiw"},
 		ExcludeLabels: []string{"aiw:done"},
-		CloseOnDone:   boolPtr(true),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return logPath, driver
 }
-
-func boolPtr(value bool) *bool { return &value }
 
 const listFixture = `[
   {"number":1,"title":"Primeira","body":"Corpo com tarefas:\n- [ ] critério A\n- [x] critério B","state":"OPEN","url":"https://github.com/owner/repo/issues/1","labels":[{"name":"aiw"}],"assignees":[{"login":"ana"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"},
@@ -426,5 +423,16 @@ func TestTaskHashIgnoresAIGeneratedComments(t *testing.T) {
 	}
 	if !source.IsAIGeneratedComment("aiw: run `run-old` falhou.") {
 		t.Fatal("comentário legado de falha deveria ser reconhecido")
+	}
+}
+
+func TestMarkDoneClosedIssueIsIdempotent(t *testing.T) {
+	closedFixture := strings.Replace(viewFixture, `"state":"OPEN"`, `"state":"CLOSED"`, 1)
+	logPath, driver := setupFakeGH(t, listFixture, closedFixture)
+	if err := driver.MarkDone(context.Background(), source.Ref{Source: "github", ID: "1"}, source.RunResult{RunID: "run-1", Branch: "aiw/run-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if log := readFile(t, logPath); strings.Contains(log, "issue close") {
+		t.Fatalf("issue já fechada não deveria executar close: %s", log)
 	}
 }

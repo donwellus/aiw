@@ -14,7 +14,7 @@ Restrições: rodar localmente, ser auditável, permitir troca de engine, evitar
 1. **CLI Go** (`aiw`) com máquina de estados determinística: `requirements → architect → implement → test → review → deliver`.
 2. **Delegar o loop de agente** (tool use, edição, execução) aos CLIs `claude` e `opencode`, atrás de uma interface `Engine`. Um driver `exec` genérico cobre futuras engines.
 3. **Handoff por artefatos**: `spec.md`, `plan.md`, `implement.md`, `diff.patch`, `test.log`, `review.md`, `deliver.md`, espelhados em `.aiw/runs/<id>/`.
-4. **Isolamento por git worktree** e branch `aiw/<run-id>`. Commit feito pelo pipeline; push/PR apenas com `--pr`.
+4. **Isolamento por git worktree** e branch `aiw/<run-id>`. Commit feito pelo pipeline; push/PR conforme `delivery.pr`.
 5. **Gates humanos** em spec e plano, persistidos em `run.json`; `aiw approve` + `aiw resume`.
 6. **Budget por execução** e custo/tokens agregados a partir do JSON dos engines.
 7. **Fonte plugável** (`Source`) com snapshots em `.aiw/queue` e deduplicação/lock em `.aiw/state`. v0 implementa `folder`.

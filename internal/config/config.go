@@ -120,6 +120,7 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type DeliveryConfig struct {
+	PR                *bool    `yaml:"pr"`
 	Merge             string   `yaml:"merge"`
 	Method            string   `yaml:"method"`
 	RequireCI         *bool    `yaml:"require_ci"`
@@ -135,6 +136,13 @@ type DeliveryConfig struct {
 	ExternalReply     string   `yaml:"external_reply"`
 	ResolveConflicts  string   `yaml:"resolve_conflicts"`
 	ConflictMaxRounds int      `yaml:"conflict_max_rounds"`
+}
+
+func (d DeliveryConfig) PREnabled() bool {
+	if d.PR == nil {
+		return false
+	}
+	return *d.PR
 }
 
 func (d DeliveryConfig) RequireCIEnabled() bool {
@@ -203,7 +211,6 @@ type SourceConfig struct {
 	DoneLabel        string `yaml:"done_label"`
 	FailedLabel      string `yaml:"failed_label"`
 	Comment          *bool  `yaml:"comment"`
-	CloseOnDone      *bool  `yaml:"close_on_done"`
 	WebhookSecretEnv string `yaml:"webhook_secret_env"`
 
 	Team    string `yaml:"team"`
@@ -246,13 +253,6 @@ func (s SourceConfig) CommentEnabled() bool {
 		return true
 	}
 	return *s.Comment
-}
-
-func (s SourceConfig) CloseOnDoneEnabled() bool {
-	if s.CloseOnDone == nil {
-		return false
-	}
-	return *s.CloseOnDone
 }
 
 type WorkspaceConfig struct {
@@ -661,7 +661,6 @@ sources:
   #   labels: [aiw]
   #   exclude_labels: [aiw:running, aiw:done, aiw:failed]
   #   comment: true
-  #   close_on_done: false
   #   webhook_secret_env: GITHUB_WEBHOOK_SECRET
   # linear:
   #   driver: linear
@@ -705,6 +704,13 @@ workspace:
     intake: policy
     spec: auto
     plan: auto
+
+delivery:
+  pr: false
+  merge: manual
+  method: squash
+  require_ci: true
+  required_checks: []
 
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]

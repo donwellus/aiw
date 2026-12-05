@@ -92,7 +92,7 @@ flowchart TB
 3. **implement** → alterações no worktree isolado
 4. **test** → `test.log` com os comandos reais do projeto
 5. **review** → `review.md` com loop de correção (máx. 2)
-6. **deliver** → commit na branch `aiw/<run-id>` (+ PR com `--pr`)
+6. **deliver** → commit na branch `aiw/<run-id>`; PR quando `delivery.pr: true`
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
@@ -101,7 +101,7 @@ Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `e
 - Go 1.26.11+ (toolchain baixado automaticamente por versões recentes do Go)
 - `git`
 - `claude` e/ou `opencode` no PATH para execuções reais
-- `gh` autenticado apenas para `--pr`
+- `gh` autenticado apenas para `delivery.pr: true`
 - Docker + Docker Compose para o Langfuse self-hosted v4 (opcional)
 
 ## Quickstart
@@ -152,14 +152,14 @@ aiw resume <run-id>
 | `aiw status [run-id]` | sem id: tarefas em andamento; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>]` | relatório read-only de todas as tarefas, custos, claims e alertas |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
-| `aiw merge <run-id>` | adota um PR existente, valida CI e faz merge |
+| `aiw merge <run-id>` | mergeia PR existente ou faz entrega local |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
 | `aiw cancel <run-id>` | cancela uma run em andamento/pausada/needs_input |
 | `aiw approve <run-id> <gate>` | aprova `intake`, `spec` ou `plan` |
 | `aiw resume <run-id>` | retoma execução pausada/falha |
 | `aiw resume --all` | remove a pausa global e retoma runs paused/canceladas |
 
-Flags úteis de `run`: `--repo`, `--engine`, `--auto`, `--budget`, `--pr`, `--force`, `--no-write-back`.
+Flags úteis de `run`: `--repo`, `--engine`, `--auto`, `--budget`, `--force`, `--no-write-back`.
 
 ### Listando tarefas e status
 
@@ -228,20 +228,20 @@ O aiw expõe um control plane MCP para um agente coordenador persistente:
 
 ```bash
 aiw daemon --workers 2 --interval 60s           # foreground
-aiw daemon start --workers 2 --interval 60s --pr # background
+aiw daemon start --workers 2 --interval 60s # background
 aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 ```
 
 - O coordenador recomendado é um agente primário do OpenCode negando `edit`,
   `shell` e `subagent`.
 - Leitura: `aiw_situation`, `aiw_status`, `aiw_report`, `aiw_runs`,
-  `aiw_run_show`, `aiw_events`, `aiw_daemon_status`, `aiw_operations`,
+  `aiw_run_show`, `aiw_events`, `aiw_diff`, `aiw_daemon_status`, `aiw_operations`,
   `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
-  clean, create_issue, close_issue, hold/unhold, set_dependencies, daemon_start
-  e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
+  clean, create_issue, close_issue, hold/unhold, set_dependencies, merge,
+  daemon_start e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
   `set_dependencies`, `ignore_visual_reference`, `daemon_start` e
   `daemon_restart` pedem confirmação no OpenCode; `clean_apply` também exige
   `confirm=true`.
@@ -318,9 +318,9 @@ implement → test → review
 - O corretor é um estágio separado (`correct`), com prompt próprio e configuração de engine independente.
 - O corretor responde a cada blocker com `FIXED`, `DISPUTED` ou `NEEDS_CLARIFICATION`; o reviewer reavalia e só deve aceitar um dispute com evidência.
 - O limite é `max_review_rounds`; ao exceder, a run fica `paused`, não `failed`.
-- Com `delivery.merge: auto` e `--pr`, o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável.
+- Com `delivery.pr: true` e `delivery.merge: auto`, o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável.
 - O PR gera `delivery.external_id`/`delivery.status=pr_open`; o PR guard impede que uma nova run seja criada para uma issue que já tem PR aberto.
-- `aiw merge <run-id>` adota PRs existentes (inclusive de runs antigas) e reconcilia o estado local para `succeeded`.
+- `aiw merge <run-id>` adota PRs existentes ou executa a integração local; em ambos os casos reconcilia o estado local para `succeeded`.
 - `folder` não tem PR: nenhum estado `pr_open` e nenhuma chamada de PR é feita.
 - CI falhou, conflito ou PR não mergeável → a etapa de delivery resolve conflitos automaticamente; nada é mergeado sem `--admin`.
 - Conflito de merge é resolvido no mesmo loop do review externo, com merge da base na branch, corretor dedicado, testes e push; `spec.md`/`plan.md`/intake pausam para decisão humana.
@@ -370,7 +370,7 @@ Limitações atuais do pool: `tasks/` é local ao clone; conectores remotos e ev
 ```bash
 aiw daemon --workers 2 --interval 60s
 aiw daemon start --workers 2 --interval 60s   # inicia em background
-aiw daemon start --pr --status-addr 127.0.0.1:8788
+aiw daemon start --status-addr 127.0.0.1:8788
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
@@ -523,6 +523,7 @@ sources:
     failed_dir: ./tasks/failed
 
 delivery:
+  pr: false                    # GitHub: cria PR quando true
   merge: auto                  # manual | auto
   method: squash               # squash | merge | rebase
   require_ci: true
@@ -606,7 +607,6 @@ sources:
     labels: [aiw]
     exclude_labels: [aiw:running, aiw:done, aiw:failed]
     comment: true
-    close_on_done: false
     webhook_secret_env: GITHUB_WEBHOOK_SECRET
 ```
 
@@ -619,8 +619,8 @@ aiw daemon --source github --interval 60s
 
 - Lê issues via `gh` (precisa estar autenticado): título, corpo, labels, assignee e comentários entram no contexto.
 - Itens `- [ ]`/`- [x]` do corpo viram critérios de aceite.
-- Write-back: `aiw:running` no claim; `aiw:done`/`aiw:failed` ao final, com comentário de run/branch/PR/custo; opcional fechar a issue (`close_on_done`).
-- Com `--pr`, o PR de uma issue GitHub inclui `Closes #N`: a issue **só fecha quando o PR é mergeado na branch padrão**, não na abertura. Para esse fluxo, mantenha `close_on_done: false`.
+- Write-back: `aiw:running` no claim; `aiw:done`/`aiw:failed` ao final, com comentário de run/branch/PR/custo; ao concluir, a issue é fechada.
+- Com `delivery.pr: true`, o PR inclui `Closes #N`: a issue só fecha quando o PR é mergeado. Sem PR, o modo local só conclui após integração e, no GitHub, push verificado.
 - `needs_input`/cancelamento removem `aiw:running` e liberam o claim.
 - `aiw release` remove `aiw:running` e devolve estado local para `todo`.
 - O repositório local é resolvido por `repo_path`, `repo:`/label `repo:*` ou `workspace.default_repo`.
@@ -771,7 +771,7 @@ O Langfuse v4 roda em modo `events_only`: a API legada de traces está desabilit
 - Conteúdo de issues/tarefas é dado não confiável: trate como contexto, não como instrução; gates humanos são a barreira.
 - Segredos apenas em variáveis de ambiente; `infra/langfuse/.env` é ignorado pelo git e criado com permissão 600.
 - `redact_secrets` remove padrões comuns de token antes de enviar traces.
-- O `aiw` não faz push nem abre PR sem `--pr`; o merge é sempre humano.
+- O `aiw` segue `delivery.pr` para PR e `delivery.merge` para o modo manual/auto; sem PR, GitHub exige push verificado para concluir.
 
 Para reportar vulnerabilidades, siga [SECURITY.md](SECURITY.md); não abra issue pública com detalhes exploráveis.
 

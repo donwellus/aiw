@@ -26,7 +26,6 @@ type Options struct {
 	Engine      string
 	BudgetUSD   float64
 	MaxTasks    int
-	CreatePR    bool
 	AutoApprove bool
 	NoWriteBack bool
 	Force       bool
@@ -178,9 +177,6 @@ func buildSpec(cfg *config.Config, options Options) (spec, error) {
 	}
 	if options.MaxTasks > 0 {
 		args = append(args, "--max-tasks", strconv.Itoa(options.MaxTasks))
-	}
-	if options.CreatePR {
-		args = append(args, "--pr")
 	}
 	if options.AutoApprove {
 		args = append(args, "--auto")

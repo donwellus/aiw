@@ -5,8 +5,8 @@
 
 ## Contexto
 
-O AIW fechava issues automaticamente no merge/`close_on_done`, mas o coordinator
-não tinha uma operação explícita. Fechar sem cancelar uma run poderia deixar um
+O AIW fechava issues automaticamente na conclusão, mas o coordinator não tinha
+uma operação explícita. Fechar sem cancelar uma run poderia deixar um
 worker ativo, claim preso e PR órfão.
 
 ## Decisão

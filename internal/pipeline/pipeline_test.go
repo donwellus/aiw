@@ -43,7 +43,10 @@ workspace:
   default_repo: ./demo
   test_commands: ["true"]
   gates:
-` + gates
+` + gates + `delivery:
+  merge: auto
+  require_ci: false
+`
 	writeTestFile(t, filepath.Join(root, ".aiw", "config.yaml"), cfgYAML)
 	writeTestFile(t, filepath.Join(root, "tasks", "001.md"), `---
 id: 001
@@ -307,6 +310,108 @@ func TestSyncBaseConflictStopsForHuman(t *testing.T) {
 	}
 }
 
+func TestManualLocalDeliveryReviewAndMerge(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	cfg.Delivery.Merge = "manual"
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	repo := filepath.Join(root, "demo")
+	taskPath := filepath.Join(root, "tasks", "001.md")
+	res, err := p.Run(context.Background(), task, ref, repo, Options{})
+	if !errors.Is(err, ErrDeliveryPending) || res == nil || res.Status != "paused" {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	run, err := LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Delivery == nil || run.Delivery.Status != "manual_review" {
+		t.Fatalf("delivery = %+v", run.Delivery)
+	}
+	if _, err := os.Stat(taskPath); err != nil {
+		t.Fatalf("task não deveria ter ido para done: %v", err)
+	}
+	mainBefore := run.BaseCommit
+	if _, err := os.Stat(filepath.Join(cfg.RunsDir(), res.RunID, "diff.patch")); err != nil {
+		t.Fatalf("diff.patch ausente: %v", err)
+	}
+	if _, err := p.MergeLocal(context.Background(), res.RunID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "succeeded" || run.Delivery.Status != "merged" {
+		t.Fatalf("run = %s delivery=%+v", run.Status, run.Delivery)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tasks", "done", "001.md")); err != nil {
+		t.Fatalf("task não foi para done após merge: %v", err)
+	}
+	head := runTestGit(t, repo, "rev-parse", "main")
+	if strings.TrimSpace(head) == mainBefore {
+		t.Fatal("main não avançou")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "AIW_FAKE_CHANGE.md")); err != nil {
+		t.Fatalf("código não foi integrado na main: %v", err)
+	}
+	if _, err := p.MergeLocal(context.Background(), res.RunID); err != nil {
+		t.Fatalf("merge local repetido: %v", err)
+	}
+}
+
+func TestGitHubLocalDeliveryPushFailureIsNotDone(t *testing.T) {
+	root, cfg, _, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	task.Source = "github"
+	ref := source.Ref{Source: "github", ID: task.ExternalID}
+	cfg.Sources["github"] = config.SourceConfig{Driver: "github", Repo: "owner/repo", RepoPath: repo}
+	cfg.DefaultSource = "github"
+	cfg.Delivery.Merge = "auto"
+	cfg.Delivery.PR = nil
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	res, err := p.Run(context.Background(), task, ref, repo, Options{})
+	if !errors.Is(err, ErrDeliveryPending) || res == nil || res.Status != "paused" {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	run, err := LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Delivery == nil || run.Delivery.Status != "push_failed" {
+		t.Fatalf("delivery = %+v", run.Delivery)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tasks", "done", "001.md")); !os.IsNotExist(err) {
+		t.Fatalf("task não deveria ir para done sem push: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "AIW_FAKE_CHANGE.md")); err != nil {
+		t.Fatalf("main local deveria permanecer avançada: %v", err)
+	}
+}
+
+func TestPRConfigIsIgnoredForFolder(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	enabled := true
+	cfg.Delivery.PR = &enabled
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CreatePR || run.PRURL != "" {
+		t.Fatalf("folder não deveria criar PR: create_pr=%v pr=%q", run.CreatePR, run.PRURL)
+	}
+	if run.Delivery == nil || run.Delivery.Status != "merged" {
+		t.Fatalf("delivery = %+v", run.Delivery)
+	}
+}
+
 func TestIntakeNeedsInput(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Description += "\nneeds-input"
@@ -413,7 +518,7 @@ func TestRunDrainPausesAtStageBoundary(t *testing.T) {
 	close(drain)
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
-	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{Drain: drain, CreatePR: true})
+	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{Drain: drain})
 	if !errors.Is(err, ErrPauseRequested) {
 		t.Fatalf("esperava ErrPauseRequested, obtive %v", err)
 	}
@@ -423,9 +528,6 @@ func TestRunDrainPausesAtStageBoundary(t *testing.T) {
 	}
 	if run.Status != "paused" {
 		t.Fatalf("status = %q", run.Status)
-	}
-	if !run.CreatePR {
-		t.Fatal("CreatePR não foi persistido no run")
 	}
 	for _, stage := range run.Stages {
 		if stage.Status != "pending" {

@@ -225,9 +225,6 @@ func operationOptions(args map[string]any) pipeline.Options {
 	if value, ok := args["auto"].(bool); ok {
 		options.AutoApprove = value
 	}
-	if value, ok := args["create_pr"].(bool); ok {
-		options.CreatePR = value
-	}
 	if value, ok := args["sync_base"].(bool); ok {
 		options.SyncBase = value
 	}
@@ -272,12 +269,16 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 			return map[string]any{"run_id": operation.RunID, "pr_url": prURL}, err
 		}
 	}
-	if err := p.MergePR(ctx, operation.RunID); err != nil {
+	if _, err := p.MergeRun(ctx, operation.RunID); err != nil {
 		return map[string]any{"run_id": operation.RunID, "pr_url": prURL}, err
 	}
 	run, err := pipeline.LoadRun(e.cfg, operation.RunID)
 	if err != nil {
 		return nil, err
+	}
+	merged := run.PRMerged
+	if run.Delivery != nil && run.Delivery.Status == "merged" {
+		merged = true
 	}
 	result := map[string]any{
 		"run_id":  run.ID,
@@ -285,7 +286,7 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 		"status":  run.Status,
 		"stage":   run.Stage,
 		"pr_url":  run.PRURL,
-		"merged":  run.PRMerged,
+		"merged":  merged,
 	}
 	if record, found := e.store.FindByRunID(run.ID); found {
 		record.Status = "succeeded"

@@ -273,3 +273,18 @@ func TestDeliveryMergeDefault(t *testing.T) {
 		t.Fatalf("merge default = %q", cfg.Delivery.Merge)
 	}
 }
+
+func TestDeliveryPRDefault(t *testing.T) {
+	cfg, err := Load(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Delivery.PREnabled() {
+		t.Fatal("delivery.pr deveria ser false por padrão")
+	}
+	enabled := true
+	cfg.Delivery.PR = &enabled
+	if !cfg.Delivery.PREnabled() {
+		t.Fatal("delivery.pr true não foi respeitado")
+	}
+}

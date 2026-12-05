@@ -337,6 +337,8 @@ func caseConfig(base *config.Config, root, repo string, budget float64) *config.
 	cfg.Workspace.DefaultRepo = repo
 	cfg.Workspace.TestCommands = nil
 	cfg.Workspace.Gates = nil
+	cfg.Delivery.Merge = "auto"
+	cfg.Delivery.PR = nil
 	writeBack := false
 	cfg.Sources = map[string]config.SourceConfig{
 		"eval": {Driver: "folder", Path: "./tasks", WriteBack: &writeBack},

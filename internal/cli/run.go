@@ -26,7 +26,6 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 	var budget float64
 	var auto bool
 	var force bool
-	var createPR bool
 	var noWriteBack bool
 
 	cmd := &cobra.Command{
@@ -74,7 +73,7 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 					AutoApprove:      auto,
 					EngineOverride:   engineName,
 					BudgetUSD:        budget,
-					CreatePR:         createPR,
+					CreatePR:         cfg.Delivery.PREnabled(),
 					DisableWriteBack: noWriteBack,
 				},
 			})
@@ -138,7 +137,6 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().Float64Var(&budget, "budget", 0, "orçamento máximo em USD (sobrepõe o config)")
 	cmd.Flags().BoolVar(&auto, "auto", false, "aprova gates automaticamente")
 	cmd.Flags().BoolVar(&force, "force", false, "ignora deduplicação de tarefas concluídas/pausadas")
-	cmd.Flags().BoolVar(&createPR, "pr", false, "faz push e cria PR com gh")
 	cmd.Flags().BoolVar(&noWriteBack, "no-write-back", false, "não atualiza o estado na fonte")
 	return cmd
 }

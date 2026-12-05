@@ -216,7 +216,7 @@ func TestWriteTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "ci_status", "ci_decision", "questions", "situation"} {
+	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "diff", "ci_status", "ci_decision", "questions", "situation"} {
 		if !names[want] {
 			t.Fatalf("tool %q ausente", want)
 		}
@@ -439,6 +439,22 @@ func TestDaemonStartRequiresConfirmation(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatal("start sem confirm deveria falhar")
+	}
+}
+
+func TestDiffTool(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	dir := filepath.Join(cfg.RunsDir(), "run-diff")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "diff.patch"), []byte("diff --git a/x b/x\n-old\n+new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"diff","arguments":{"run_id":"run-diff"}}}`+"\n")[0]
+	result := toolStructured(t, response)
+	if !strings.Contains(result["diff"].(string), "+new") {
+		t.Fatalf("diff = %+v", result)
 	}
 }
 

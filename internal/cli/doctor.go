@@ -65,7 +65,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 				ok("git disponível")
 			}
 			if _, err := exec.LookPath("gh"); err != nil {
-				warn("gh não encontrado (necessário apenas para --pr)")
+				warn("gh não encontrado (necessário apenas para delivery.pr: true)")
 			} else {
 				ok("gh disponível")
 			}

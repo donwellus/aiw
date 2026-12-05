@@ -16,10 +16,12 @@ O source `folder` cobre uso local, mas o fluxo real de desenvolvimento usa issue
    - `ContentHash` inclui corpo e comentários; novo comentário reabre a tarefa para execução.
 3. Write-back:
    - claim: adiciona `aiw:running`;
-   - sucesso: `aiw:done`, remove running, comentário com run/branch/PR/custo, fecha issue se `close_on_done`;
-   - com `--pr`, o corpo do PR inclui `Closes #N`; a issue fecha no merge para a
-     branch padrão, não na abertura. Para esse fluxo, `close_on_done` deve ficar
-     `false`;
+   - sucesso: `aiw:done`, remove running, comentário com run/branch/PR/custo e
+     fechamento idempotente da issue;
+   - com `delivery.pr: true`, o corpo do PR inclui `Closes #N`; a issue fecha no
+     merge para a branch padrão, não na abertura;
+   - no modo local sem PR, a issue só é concluída após integração e push
+     verificado;
    - falha: `aiw:failed`, remove running, comentário com erro;
    - `needs_input`/cancelado: remove running;
    - labels configuráveis; labels são criadas com `gh label create --force` se necessário.

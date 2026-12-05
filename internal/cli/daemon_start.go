@@ -18,7 +18,6 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 	var budget float64
 	var maxTasks int
 	var auto bool
-	var createPR bool
 	var noWriteBack bool
 	var force bool
 	var statusAddr string
@@ -42,7 +41,6 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 				Engine:      engineName,
 				BudgetUSD:   budget,
 				MaxTasks:    maxTasks,
-				CreatePR:    createPR,
 				AutoApprove: auto,
 				NoWriteBack: noWriteBack,
 				Force:       force,
@@ -70,7 +68,6 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().Float64Var(&budget, "budget", 0, "orçamento por tarefa em USD")
 	cmd.Flags().IntVar(&maxTasks, "max-tasks", 0, "máximo de tarefas enfileiradas por ciclo")
 	cmd.Flags().BoolVar(&auto, "auto", false, "aprova gates automaticamente")
-	cmd.Flags().BoolVar(&createPR, "pr", false, "faz push e cria PR com gh")
 	cmd.Flags().BoolVar(&noWriteBack, "no-write-back", false, "não atualiza o estado na fonte")
 	cmd.Flags().BoolVar(&force, "force", false, "ignora deduplicação de tarefas concluídas/pausadas")
 	cmd.Flags().StringVar(&statusAddr, "status-addr", "", "endereço HTTP para /healthz e /status (ex.: 127.0.0.1:8787)")

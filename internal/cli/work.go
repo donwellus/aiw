@@ -44,7 +44,6 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 	var budget float64
 	var auto bool
 	var force bool
-	var createPR bool
 	var noWriteBack bool
 	var maxTasks int
 	var asJSON bool
@@ -118,7 +117,7 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 						AutoApprove:      auto,
 						EngineOverride:   engineName,
 						BudgetUSD:        budget,
-						CreatePR:         createPR,
+						CreatePR:         cfg.Delivery.PREnabled(),
 						DisableWriteBack: noWriteBack,
 					},
 				})
@@ -185,7 +184,6 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().Float64Var(&budget, "budget", 0, "orçamento por tarefa em USD")
 	cmd.Flags().BoolVar(&auto, "auto", false, "aprova gates automaticamente (sobrepõe política/humano)")
 	cmd.Flags().BoolVar(&force, "force", false, "ignora deduplicação de tarefas concluídas/pausadas")
-	cmd.Flags().BoolVar(&createPR, "pr", false, "faz push e cria PR com gh")
 	cmd.Flags().BoolVar(&noWriteBack, "no-write-back", false, "não atualiza o estado na fonte")
 	cmd.Flags().IntVar(&maxTasks, "max-tasks", 0, "máximo de tarefas a processar nesta execução")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "saída JSONL por tarefa")

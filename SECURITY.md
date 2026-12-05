@@ -27,7 +27,7 @@ O `aiw` orquestra agentes que editam arquivos e executam comandos em um reposit�
 - Conteúdo de tarefas/issues é dado não confiável: trate como contexto e mantenha gates humanos.
 - Traces no Langfuse podem conter prompts e código. Use `capture: metadata` ou self-host conforme a sensibilidade; `redact_secrets` remove padrões comuns de token.
 - Segredos devem vir de variáveis de ambiente. `infra/langfuse/.env` é ignorado pelo git e criado com permissão 600.
-- Pull requests e pushes só acontecem com `--pr`; o merge é sempre humano.
+- Pull requests e pushes seguem `delivery.pr`; GitHub sem PR só conclui após push verificado.
 
 ## Escopo
 
