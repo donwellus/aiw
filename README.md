@@ -281,7 +281,10 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   indisponível. Cada entrada de `delivery.ci_fix_checks` é um
   literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
   com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
-  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Casos
+  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Em `FIX_TEST`,
+  arquivos de suporte a teste listados em `delivery.ci_fix_test_files` (path
+  literal ou glob, case-insensitive) também são aceitos; o default é estrito
+  (vazio = nenhum arquivo extra aceito). Casos
   ambíguos/security pausam com `ci-blockers.md`, exposto por `aiw_ci_status`;
   `aiw_ci_decision` registra a decisão humana e retoma o delivery.
   No folder, a task vai para `done_dir`; se já estiver em `done`, a operação é
@@ -542,6 +545,7 @@ delivery:
   max_fix_rounds: 3
   ci_fix: true
   ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
+  ci_fix_test_files: []  # paths/globs de suporte a teste; case-insensitive; vazio = estrito
   max_ci_fix_rounds: 3
   merge_concurrency: 1
   external_review: ignore      # ignore | consume | require (grupo)

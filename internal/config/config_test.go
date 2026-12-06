@@ -338,6 +338,91 @@ delivery:
 	}
 }
 
+func TestMatchCIFixTestFile(t *testing.T) {
+	cases := []struct {
+		pattern string
+		file    string
+		want    bool
+	}{
+		{"internal/engine/fake.go", "internal/engine/fake.go", true},
+		{"internal/engine/fake.go", "INTERNAL/ENGINE/FAKE.GO", true},
+		{"internal/engine/fake.go", "./internal/engine/fake.go", true},
+		{"internal/engine/fake.go", "internal/engine/../engine/fake.go", true},
+		{"scripts/*.sh", "scripts/smoke.sh", true},
+		{"scripts/*.sh", "scripts/sub/smoke.sh", false},
+		{"re:fake", "internal/engine/fake.go", false},
+		{"", "internal/engine/fake.go", false},
+		{"internal/engine/fake.go", "", false},
+		{"scripts/[", "scripts/smoke.sh", false},
+	}
+	for _, tc := range cases {
+		if got := MatchCIFixTestFile(tc.pattern, tc.file); got != tc.want {
+			t.Errorf("MatchCIFixTestFile(%q, %q) = %v, esperado %v", tc.pattern, tc.file, got, tc.want)
+		}
+	}
+}
+
+func TestValidateCIFixTestFilesPatterns(t *testing.T) {
+	valid := [][]string{
+		{"internal/engine/fake.go"},
+		{"scripts/*.sh"},
+		{""},
+	}
+	for _, patterns := range valid {
+		cfg := baseValidConfig()
+		cfg.Delivery.CIFixTestFiles = patterns
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("padrões %v deveriam ser válidos: %v", patterns, err)
+		}
+	}
+
+	cfg := baseValidConfig()
+	cfg.Delivery.CIFixTestFiles = []string{"scripts/["}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("padrão inválido deveria ser rejeitado")
+	}
+	if !strings.Contains(err.Error(), "delivery.ci_fix_test_files") || !strings.Contains(err.Error(), "scripts/[") {
+		t.Fatalf("mensagem inesperada: %v", err)
+	}
+}
+
+func TestValidateCIFixTestFilesNoMutation(t *testing.T) {
+	cfg := baseValidConfig()
+	cfg.Delivery.CIFixTestFiles = []string{"scripts/["}
+	before := append([]string(nil), cfg.Delivery.CIFixTestFiles...)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("esperava erro")
+	}
+	if !reflect.DeepEqual(cfg.Delivery.CIFixTestFiles, before) {
+		t.Fatalf("slice mutado: %v -> %v", before, cfg.Delivery.CIFixTestFiles)
+	}
+}
+
+func TestLoadRejectsInvalidCIFixTestFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  ci_fix_test_files: ["scripts/["]
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("esperava erro para ci_fix_test_files inválido")
+	}
+}
+
 func TestDeliveryMergeDefault(t *testing.T) {
 	cfg, err := Load(t.TempDir(), "")
 	if err != nil {

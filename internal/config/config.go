@@ -130,6 +130,7 @@ type DeliveryConfig struct {
 	MaxFixRounds      int      `yaml:"max_fix_rounds"`
 	CIFix             *bool    `yaml:"ci_fix"`
 	CIFixChecks       []string `yaml:"ci_fix_checks"`
+	CIFixTestFiles    []string `yaml:"ci_fix_test_files"`
 	MaxCIFixRounds    int      `yaml:"max_ci_fix_rounds"`
 	MergeConcurrency  int      `yaml:"merge_concurrency"`
 	ExternalReview    string   `yaml:"external_review"`
@@ -511,6 +512,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("delivery.resolve_conflicts inválido %q (use auto ou off)", c.Delivery.ResolveConflicts)
 	}
 	if err := validateCheckPatterns(c.Delivery.CIFixChecks); err != nil {
+		return err
+	}
+	if err := validateCIFixTestPatterns(c.Delivery.CIFixTestFiles); err != nil {
 		return err
 	}
 	return nil
