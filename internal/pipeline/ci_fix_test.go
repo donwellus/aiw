@@ -1,7 +1,11 @@
 package pipeline
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,14 +23,121 @@ func TestParseCIVerdict(t *testing.T) {
 }
 
 func TestValidateCIFixFiles(t *testing.T) {
-	if err := validateCIFixFiles("FIX_TEST", []string{"apps/e2e/e2e/golden.spec.ts", "apps/reader/e2e/offline.spec.ts"}); err != nil {
+	if _, err := validateCIFixFiles("FIX_TEST", []string{"apps/e2e/e2e/golden.spec.ts", "apps/reader/e2e/offline.spec.ts"}, nil); err != nil {
 		t.Fatalf("testes deveriam ser permitidos: %v", err)
 	}
-	if err := validateCIFixFiles("FIX_TEST", []string{"apps/reader/src/features/sheet/index.tsx"}); err == nil {
+	if _, err := validateCIFixFiles("FIX_TEST", []string{"apps/reader/src/features/sheet/index.tsx"}, nil); err == nil {
 		t.Fatal("FIX_TEST não deveria alterar source")
 	}
-	if err := validateCIFixFiles("FIX_CODE", []string{".github/workflows/ci.yml"}); err == nil {
+	if _, err := validateCIFixFiles("FIX_CODE", []string{".github/workflows/ci.yml"}, nil); err == nil {
 		t.Fatal("workflow deveria ser proibido")
+	}
+}
+
+func TestValidateCIFixFilesAllowlist(t *testing.T) {
+	allowlist := []string{"internal/engine/fake.go", "scripts/smoke.sh"}
+	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"internal/engine/fake.go", "scripts/smoke.sh"}, allowlist)
+	if err != nil {
+		t.Fatalf("arquivos da allowlist deveriam ser permitidos: %v", err)
+	}
+	if len(allowlisted) != 2 || allowlisted[0] != "internal/engine/fake.go" || allowlisted[1] != "scripts/smoke.sh" {
+		t.Fatalf("allowlisted = %v", allowlisted)
+	}
+}
+
+func TestValidateCIFixFilesAllowlistStrictDefault(t *testing.T) {
+	files := []string{"internal/engine/fake.go", "scripts/smoke.sh"}
+	for _, allowlist := range [][]string{nil, {}} {
+		_, err := validateCIFixFiles("FIX_TEST", files, allowlist)
+		if err == nil {
+			t.Fatalf("allowlist %v: esperava rejeição", allowlist)
+		}
+		if !strings.Contains(err.Error(), "FIX_TEST só pode alterar testes/fixtures") {
+			t.Fatalf("mensagem inesperada: %v", err)
+		}
+	}
+}
+
+func TestValidateCIFixFilesAllowlistDoesNotOpenProduction(t *testing.T) {
+	allowlist := []string{"internal/engine/fake.go", "scripts/smoke.sh"}
+	_, err := validateCIFixFiles("FIX_TEST", []string{"internal/pipeline/ci_fix.go"}, allowlist)
+	if err == nil {
+		t.Fatal("arquivo de produção fora da allowlist deveria ser rejeitado")
+	}
+	if !strings.Contains(err.Error(), "FIX_TEST só pode alterar testes/fixtures") {
+		t.Fatalf("mensagem inesperada: %v", err)
+	}
+}
+
+func TestValidateCIFixFilesAllowlistGlob(t *testing.T) {
+	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"scripts/smoke.sh"}, []string{"scripts/*.sh"})
+	if err != nil {
+		t.Fatalf("glob deveria permitir scripts/smoke.sh: %v", err)
+	}
+	if len(allowlisted) != 1 || allowlisted[0] != "scripts/smoke.sh" {
+		t.Fatalf("allowlisted = %v", allowlisted)
+	}
+}
+
+func TestValidateCIFixFilesAllowlistNormalizedPath(t *testing.T) {
+	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"internal/engine/../engine/fake.go"}, []string{"internal/engine/fake.go"})
+	if err != nil {
+		t.Fatalf("caminho normalizado deveria ser aceito: %v", err)
+	}
+	if len(allowlisted) != 1 || allowlisted[0] != "internal/engine/../engine/fake.go" {
+		t.Fatalf("allowlisted = %v", allowlisted)
+	}
+}
+
+func TestValidateCIFixFilesFIXCODENotAffected(t *testing.T) {
+	allowlist := []string{"internal/engine/fake.go"}
+	if _, err := validateCIFixFiles("FIX_CODE", []string{"internal/engine/fake.go"}, allowlist); err != nil {
+		t.Fatalf("FIX_CODE não deveria consultar a allowlist: %v", err)
+	}
+	if _, err := validateCIFixFiles("FIX_CODE", []string{".github/workflows/ci.yml"}, allowlist); err == nil {
+		t.Fatal("workflow deveria ser proibido em FIX_CODE")
+	}
+	if _, err := validateCIFixFiles("FIX_CODE", []string{".aiw-run/spec.md"}, allowlist); err == nil {
+		t.Fatal(".aiw-run deveria ser proibido em FIX_CODE")
+	}
+}
+
+func TestCIFixTestAllowlistEvent(t *testing.T) {
+	dir := t.TempDir()
+	appendCIFixTestAllowlistEvent(dir, []string{"internal/engine/fake.go"}, 2, "verify")
+
+	file, err := os.Open(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	if !scanner.Scan() {
+		t.Fatal("esperava um evento")
+	}
+	var event map[string]any
+	if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["name"] != "ci.fix.test_allowlist" {
+		t.Fatalf("name = %v", event["name"])
+	}
+	files, ok := event["files"].([]any)
+	if !ok || len(files) != 1 || files[0] != "internal/engine/fake.go" {
+		t.Fatalf("files = %v", event["files"])
+	}
+	if event["round"] != float64(2) || event["check"] != "verify" {
+		t.Fatalf("round/check = %v/%v", event["round"], event["check"])
+	}
+}
+
+func TestValidateCIFixFilesTestOnlyNoAllowlistResult(t *testing.T) {
+	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"apps/e2e/e2e/golden.spec.ts"}, []string{"apps/e2e/e2e/golden.spec.ts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allowlisted) != 0 {
+		t.Fatalf("arquivo aceito por isTestFile não deveria entrar na allowlist: %v", allowlisted)
 	}
 }
 

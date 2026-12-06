@@ -55,24 +55,25 @@ type StatusCount struct {
 }
 
 type Task struct {
-	ID            string                  `json:"id" yaml:"id"`
-	Title         string                  `json:"title" yaml:"title"`
-	Source        string                  `json:"source" yaml:"source"`
-	Status        string                  `json:"status" yaml:"status"`
-	Stage         string                  `json:"stage,omitempty" yaml:"stage,omitempty"`
-	Delivery      string                  `json:"delivery,omitempty" yaml:"delivery,omitempty"`
-	BaseSync      *pipeline.BaseSyncState `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
-	RunID         string                  `json:"run_id,omitempty" yaml:"run_id,omitempty"`
-	Location      string                  `json:"location,omitempty" yaml:"location,omitempty"`
-	DependsOn     []string                `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
-	BlockedBy     []string                `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
-	BlockedReason string                  `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
-	CostUSD       float64                 `json:"cost_usd" yaml:"cost_usd"`
-	InputTokens   int                     `json:"input_tokens" yaml:"input_tokens"`
-	OutputTokens  int                     `json:"output_tokens" yaml:"output_tokens"`
-	UpdatedAt     time.Time               `json:"updated_at" yaml:"updated_at"`
-	PRURL         string                  `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
-	Error         string                  `json:"error,omitempty" yaml:"error,omitempty"`
+	ID            string                         `json:"id" yaml:"id"`
+	Title         string                         `json:"title" yaml:"title"`
+	Source        string                         `json:"source" yaml:"source"`
+	Status        string                         `json:"status" yaml:"status"`
+	Stage         string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
+	Delivery      string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	BaseSync      *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	RunID         string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Location      string                         `json:"location,omitempty" yaml:"location,omitempty"`
+	DependsOn     []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	BlockedBy     []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
+	BlockedReason string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
+	CostUSD       float64                        `json:"cost_usd" yaml:"cost_usd"`
+	InputTokens   int                            `json:"input_tokens" yaml:"input_tokens"`
+	OutputTokens  int                            `json:"output_tokens" yaml:"output_tokens"`
+	UpdatedAt     time.Time                      `json:"updated_at" yaml:"updated_at"`
+	PRURL         string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
+	CILogs        map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
+	Error         string                         `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
 type Claim struct {
@@ -336,6 +337,9 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.InputTokens = run.Usage.InputTokens
 	row.OutputTokens = run.Usage.OutputTokens
 	row.PRURL = run.PRURL
+	if run.CIFix != nil {
+		row.CILogs = run.CIFix.CILogs
+	}
 	row.Error = run.Error
 	if run.UpdatedAt.After(row.UpdatedAt) {
 		row.UpdatedAt = run.UpdatedAt

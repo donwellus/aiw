@@ -12,6 +12,7 @@ import (
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/runner"
+	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -224,6 +225,8 @@ func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[
 		return e.runRefine(ctx, operation)
 	case ActionMerge:
 		return e.runMerge(ctx, operation)
+	case ActionSyncBranch:
+		return e.runSyncBranch(ctx, operation)
 	default:
 		return nil, errors.New("ação de operação desconhecida: " + operation.Action)
 	}
@@ -355,6 +358,123 @@ func outcomeResult(outcome runner.Outcome, runErr error) map[string]any {
 		result["error"] = runErr.Error()
 	}
 	return result
+}
+
+func (e *Executor) runSyncBranch(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if err := ValidateRunID(operation.RunID); err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	run, err := pipeline.LoadRun(e.cfg, operation.RunID)
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	strategyRaw, _ := operation.Args["strategy"].(string)
+	strategy, err := pipeline.NormalizeSyncBranchStrategy(strategyRaw)
+	if err != nil {
+		return map[string]any{"run_id": run.ID, "result": "failed"}, err
+	}
+	force, _ := operation.Args["force"].(bool)
+	if err := pipeline.ValidateSyncBranchOptions(strategy, force); err != nil {
+		return map[string]any{"run_id": run.ID, "result": "failed"}, err
+	}
+
+	claimKey := source.IdentityKey(run.Ref, &run.Task)
+	claim, acquired, err := e.store.ClaimByKey(claimKey, run.Task.Source, run.Task.ExternalID, run.ID, e.cfg.Defaults.ClaimTTL.Std())
+	if err != nil {
+		return map[string]any{"run_id": run.ID}, err
+	}
+	if !acquired {
+		busyErr := errors.New("busy: claim ativo; outra execução está com esta run")
+		return map[string]any{"run_id": run.ID, "result": "busy"}, busyErr
+	}
+	defer func() {
+		if err := claim.Release(); err != nil {
+			e.log.Warn("falha ao liberar claim", "run_id", run.ID, "error", err)
+		}
+	}()
+	stopHeartbeat := claim.KeepAlive(time.Minute)
+	defer stopHeartbeat()
+
+	trace := e.tel.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
+	res, runErr := pipeline.New(e.cfg).SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
+		Strategy:  strategy,
+		Force:     force,
+		BudgetUSD: operationBudget(operation.Args),
+	})
+	result := syncBranchResultMap(run.ID, res)
+	trace.End(map[string]any{"run_id": run.ID}, runErr)
+	if res == nil {
+		if runErr == nil {
+			runErr = errors.New("sync_branch não retornou resultado")
+		}
+		return result, runErr
+	}
+	switch res.Result {
+	case "conflict", "failed", "busy":
+		if runErr != nil {
+			return result, runErr
+		}
+		message := res.Error
+		if message == "" {
+			message = "sync_branch " + res.Result
+		}
+		return result, errors.New(message)
+	}
+	return result, nil
+}
+
+func syncBranchResultMap(runID string, res *pipeline.SyncBranchResult) map[string]any {
+	result := map[string]any{
+		"run_id":         runID,
+		"result":         "",
+		"strategy":       "",
+		"force":          false,
+		"old_head":       "",
+		"new_head":       "",
+		"base_ref":       "",
+		"base_commit":    "",
+		"commits":        []string{},
+		"conflict_files": []string{},
+		"pushed":         false,
+		"already_merged": false,
+	}
+	if res == nil {
+		return result
+	}
+	commits := res.Commits
+	if commits == nil {
+		commits = []string{}
+	}
+	conflicts := res.ConflictFiles
+	if conflicts == nil {
+		conflicts = []string{}
+	}
+	result["run_id"] = res.RunID
+	result["result"] = res.Result
+	result["strategy"] = res.Strategy
+	result["force"] = res.Force
+	result["old_head"] = res.OldHead
+	result["new_head"] = res.NewHead
+	result["base_ref"] = res.BaseRef
+	result["base_commit"] = res.BaseCommit
+	result["commits"] = commits
+	result["conflict_files"] = conflicts
+	result["pushed"] = res.Pushed
+	result["already_merged"] = res.AlreadyMerged
+	if res.Error != "" {
+		result["error"] = res.Error
+	}
+	return result
+}
+
+func operationBudget(args map[string]any) float64 {
+	switch value := args["budget_usd"].(type) {
+	case float64:
+		return value
+	case int:
+		return float64(value)
+	}
+	return 0
 }
 
 func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[string]any, error) {

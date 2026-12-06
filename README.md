@@ -292,9 +292,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   indisponível. Cada entrada de `delivery.ci_fix_checks` é um
   literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
   com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
-  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Casos
+  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Em `FIX_TEST`,
+  arquivos de suporte a teste listados em `delivery.ci_fix_test_files` (path
+  literal ou glob, case-insensitive) também são aceitos; o default é estrito
+  (vazio = nenhum arquivo extra aceito). Casos
   ambíguos/security pausam com `ci-blockers.md`, exposto por `aiw_ci_status`;
-  `aiw_ci_decision` registra a decisão humana e retoma o delivery.
+  o log de falha é sempre persistido (`ci-failure-<check>.log`, metadados em
+  `ci_logs`) e pode ser lido com `aiw_ci_log` (read-only, com busca sob demanda
+  opcional); `aiw_ci_decision` registra a decisão humana e retoma o delivery.
   No folder, a task vai para `done_dir`; se já estiver em `done`, a operação é
   idempotente, e os anexos permanecem em `tasks/attachments/<task-id>/`.
 - Imagens referenciadas na issue são baixadas para
@@ -353,11 +358,14 @@ implement → test → review
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. Respostas do aiw levam um marcador oculto e não são reinjetadas.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
 - Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL) e marca o feedback como processado.
+- No resume/MergePR, o CI é classificado por freshness (`fresh`, `in_progress`, `stale`, `transient`, `real_failure`) usando o SHA efetivamente testado por check e a base da branch. `delivery.resume_policy` (`off`, `wait`, `rerun`, `refresh`; default `refresh`) decide a ação: `rerun` reexecuta falhas transitórias e `refresh` empurra a branch ou usa `gh pr update-branch`; ambos no máximo uma vez por SHA. `real_failure` nunca dispara refresh/rerun. A entrega inicial ignora a matriz.
+- Head do PR que muda por push externo ou `update-branch` é reconciliado (`ci.head.external`) e reavaliado, sem esperar até o timeout; pushes do próprio AIW são tratados como lag até o PR convergir.
+- PR já `MERGED` conclui o resume mesmo sem worktree (`reason=worktree_missing_pr_merged`), com write-back; PR `OPEN`/`CLOSED` sem worktree retorna erro claro, sem tentar merge.
+- Após implementação, a base é sincronizada também em `implement/test/review/deliver`; em `deliver` o resultado é refletido no PR via push ou `update-branch`, gerando novo CI. Worktree sujo apenas registra `base.sync.skipped` e o `deliver` sincroniza após o commit.
 
 Limitações desta versão:
 
 - O worker fica ocupado enquanto aguarda CI/merge.
-- Falha de CI pós-PR pausa a run; correção automática pós-CI ainda não está implementada.
 - Conflitos de merge pausam; não há rebase automático nem merge queue avançada.
 - Review externo é síncrono no worker e respeita `ci_timeout`; esperar aprovação humana ocupa o slot de delivery.
 - Conflito de review externo com requisitos/spec/plano pausa a run; não há merge nem resposta automática nesse caso.
@@ -569,12 +577,14 @@ delivery:
   max_fix_rounds: 3
   ci_fix: true
   ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
+  ci_fix_test_files: []  # paths/globs de suporte a teste; case-insensitive; vazio = estrito
   max_ci_fix_rounds: 3
   merge_concurrency: 1
   external_review: ignore      # ignore | consume | require (grupo)
   external_reply: auto_unless_conflict
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
+  resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
 
 default_source: folder
 

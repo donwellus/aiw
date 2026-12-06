@@ -615,6 +615,49 @@ func TestSituationIncludesQueuePauseAndCapacity(t *testing.T) {
 	}
 }
 
+func TestRefineSchemaDeclaresPreviewID(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")[0]
+	var listed struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+				Required []string `json:"required"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(response.Result, &listed); err != nil {
+		t.Fatal(err)
+	}
+	idx := -1
+	for i := range listed.Tools {
+		if listed.Tools[i].Name == "refine" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("tool refine ausente")
+	}
+	refine := listed.Tools[idx]
+	if got := refine.InputSchema.Properties["preview_id"].Type; got != "string" {
+		t.Fatalf("refine.inputSchema.properties.preview_id.type = %q, esperado \"string\"", got)
+	}
+	required := map[string]bool{}
+	for _, name := range refine.InputSchema.Required {
+		required[name] = true
+	}
+	for _, want := range []string{"run_id", "target", "feedback", "preview_id"} {
+		if !required[want] {
+			t.Fatalf("refine.inputSchema.required não contém %q: %+v", want, refine.InputSchema.Required)
+		}
+	}
+}
+
 func TestRefinePreviewRequiresConfirmationToken(t *testing.T) {
 	server, cfg, _ := newTestServer(t)
 	worktree := filepath.Join(cfg.WorktreesDir(), "run-refine")
@@ -671,14 +714,37 @@ func TestRefinePreviewRequiresConfirmationToken(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"refine","arguments":{"run_id":"run-refine","target":"plan","feedback":"Ajuste o plano.","preview_id":"` + previewID + `"}}}`,
 	}, "\n") + "\n"
 	responses := serve(t, server, input)
-	for _, response := range responses[:2] {
+	if len(responses) != 3 {
+		t.Fatalf("respostas = %d, esperado 3", len(responses))
+	}
+	assertRefineError := func(response testResponse, want string) {
+		t.Helper()
+		if response.Error != nil {
+			t.Fatalf("erro de protocolo inesperado: %+v", response.Error)
+		}
 		var result struct {
 			IsError bool `json:"isError"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
 		}
-		if response.Error != nil || json.Unmarshal(response.Result, &result) != nil || !result.IsError {
-			t.Fatalf("refine sem preview válido deveria falhar: %+v", response)
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError {
+			t.Fatalf("refine deveria falhar: %s", response.Result)
+		}
+		text := ""
+		for _, content := range result.Content {
+			text += content.Text
+		}
+		if !strings.Contains(text, want) {
+			t.Fatalf("mensagem = %q, esperado conter %q", text, want)
 		}
 	}
+	assertRefineError(responses[0], "preview_id obrigatório")
+	assertRefineError(responses[1], "preview expirado ou inválido")
 	toolStructured(t, responses[2])
 	operations, err := ops.List(0)
 	if err != nil {
@@ -689,6 +755,9 @@ func TestRefinePreviewRequiresConfirmationToken(t *testing.T) {
 	}
 	if operations[0].Args["preview_id"] != previewID {
 		t.Fatalf("preview_id não persistido: %+v", operations[0].Args)
+	}
+	if operations[0].Args["target"] != "plan" {
+		t.Fatalf("target não persistido: %+v", operations[0].Args)
 	}
 }
 
