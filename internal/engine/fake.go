@@ -73,12 +73,16 @@ RISK: LOW
 	case "architect":
 		return Result{Output: "# Plano (fake)\n\n1. Criar arquivo de demonstração.\n2. Validar pipeline.\n"}, nil
 	case "implement":
-		path := filepath.Join(req.Workdir, "AIW_FAKE_CHANGE.md")
+		name := "AIW_FAKE_CHANGE.md"
+		if strings.TrimSpace(os.Getenv("AIW_FAKE_UNIQUE")) != "" {
+			name = "AIW_FAKE_CHANGE-" + filepath.Base(req.Workdir) + ".md"
+		}
+		path := filepath.Join(req.Workdir, name)
 		content := "# Alteração simulada\n\nO engine fake executou o estágio de implementação.\n"
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			return Result{}, err
 		}
-		return Result{Output: "implementação simulada criada em AIW_FAKE_CHANGE.md\n"}, nil
+		return Result{Output: "implementação simulada criada em " + name + "\n"}, nil
 	case "review":
 		return Result{Output: "APROVADO\n\nRevisão simulada pelo engine fake.\n"}, nil
 	case "external-review":
