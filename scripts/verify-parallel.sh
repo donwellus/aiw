@@ -523,7 +523,7 @@ PYRUN
   sleep 0.1
 done
 [ -n "$RUN_ID" ] || fail "run não iniciou para o teste de pausa global"
-"$AIW" --root "$DIR" pause >"$DIR/pause-global.log" 2>&1
+"$AIW" --root "$DIR" daemon pause >"$DIR/pause-global.log" 2>&1
 [ -f "$DIR/.aiw/PAUSE" ] || fail "marker de pausa global não criado"
 set +e
 wait "$PID"
@@ -764,7 +764,7 @@ assert by_id["report-c"]["status"] == "todo", by_id["report-c"]
 assert by_id["report-c"]["location"] == "inbox", by_id["report-c"]
 PYREPORT
 
-"$AIW" --root "$DIR" pause >/dev/null
+"$AIW" --root "$DIR" daemon pause >/dev/null
 "$AIW" --root "$DIR" report --json >"$DIR/report-paused.json"
 python3 - "$DIR/report-paused.json" <<'PYREPORT'
 import json

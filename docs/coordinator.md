@@ -37,6 +37,11 @@ O daemon:
 - serializa operações da mesma run por lease e `resume_all` com todas as runs;
 - é obrigatório para `resume` assíncrono.
 
+- `aiw daemon pause` deixa o daemon **idle** (processo vivo; `/status`, `/healthz` e
+  webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
+  (ou `aiw resume --all`). `aiw daemon stop` encerra o processo com drain.
+  A pausa de uma run continua sendo `aiw pause <run-id>`.
+
 O teto efetivo de execução é `workers + control_workers` (pools separados); o
 limite `max_concurrency` por engine continua valendo para ambos.
 
