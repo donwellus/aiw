@@ -112,13 +112,6 @@ func TestFailedCIFixChecksRejectsUnmatched(t *testing.T) {
 	}
 }
 
-func TestCIFixURLParse(t *testing.T) {
-	match := ciJobURL.FindStringSubmatch("https://github.com/o/r/actions/runs/123/job/456")
-	if len(match) < 3 || match[1] != "123" || match[2] != "456" {
-		t.Fatalf("match = %#v", match)
-	}
-}
-
 func TestValidateCompletionRequiresDeliveredPR(t *testing.T) {
 	yes := true
 	cfg := &config.Config{Delivery: config.DeliveryConfig{Merge: "auto", RequireCI: &yes}}

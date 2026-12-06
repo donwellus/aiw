@@ -274,7 +274,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   auditável e enfileira rerun; não é possível dispensar download de imagem real.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
-  evidência da spec e guardrails. Cada entrada de `delivery.ci_fix_checks` é um
+  evidência da spec e guardrails. A remediação aguarda o workflow estabilizar
+  respeitando `delivery.ci_timeout`/`ci_poll_interval`, usa `gh run view --job
+  <id> --log-failed` quando o job é identificável e só pausa por falha real,
+  erro permanente (URL/auth/404) ou timeout, nunca apenas por log ainda
+  indisponível. Cada entrada de `delivery.ci_fix_checks` é um
   literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
   com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
   `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Casos
