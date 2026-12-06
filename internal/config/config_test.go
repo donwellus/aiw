@@ -739,3 +739,55 @@ func TestSelfUpdateRepoParsing(t *testing.T) {
 		t.Fatalf("ResolvePath = %q, esperado %q", got, want)
 	}
 }
+
+func TestPromptDirectoryPrecedence(t *testing.T) {
+	root := t.TempDir()
+	app, err := filepath.Abs(filepath.Join(root, "..", "app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := filepath.Abs(filepath.Join(root, "..", "other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{
+		Root:          root,
+		DefaultSource: "github",
+		Sources: map[string]SourceConfig{
+			"github": {Driver: "github", RepoPath: "../app"},
+			"plain":  {Driver: "folder"},
+		},
+	}
+
+	rootPrompts := filepath.Join(root, ".aiw", "prompts")
+	appPrompts := filepath.Join(app, ".aiw", "prompts")
+	otherPrompts := filepath.Join(other, ".aiw", "prompts")
+
+	tests := []struct {
+		name   string
+		source string
+		repo   string
+		want   string
+	}{
+		{name: "default source usa repo_path", source: "", repo: "", want: appPrompts},
+		{name: "eval sem override usa DefaultSource", source: "", repo: "", want: appPrompts},
+		{name: "repo override vence", source: "", repo: ".", want: rootPrompts},
+		{name: "repo override absoluto vence", source: "github", repo: other, want: otherPrompts},
+		{name: "source sem repo_path cai no root", source: "plain", repo: "", want: rootPrompts},
+		{name: "source inexistente cai no root", source: "inexistente", repo: "", want: rootPrompts},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := cfg.PromptDirectory(test.source, test.repo)
+			if got != test.want {
+				t.Fatalf("PromptDirectory(%q, %q) = %q, esperado %q", test.source, test.repo, got, test.want)
+			}
+			if !filepath.IsAbs(got) {
+				t.Fatalf("retorno não absoluto: %q", got)
+			}
+			if !strings.HasSuffix(got, filepath.Join(".aiw", "prompts")) {
+				t.Fatalf("retorno não termina em .aiw/prompts: %q", got)
+			}
+		})
+	}
+}

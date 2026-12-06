@@ -607,3 +607,51 @@ func TestRestartTimeoutKeepsOldDaemon(t *testing.T) {
 		t.Fatalf("daemon.json deveria ser preservado: %v", statErr)
 	}
 }
+
+func TestRestartValidatesPromptsBeforeDrain(t *testing.T) {
+	cfg := restartTestConfig(t)
+	helper := exec.Command("sleep", "30")
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = helper.Process.Kill()
+		_, _ = helper.Process.Wait()
+	}()
+	info := control.DaemonInfo{
+		PID:       helper.Process.Pid,
+		StartedAt: time.Now().UTC(),
+		Workers:   1,
+		Binary:    "/usr/local/bin/aiw",
+		Args:      []string{"daemon", "--workers", "1"},
+		WorkDir:   cfg.Root,
+	}
+	if err := control.WriteDaemonInfo(cfg, info); err != nil {
+		t.Fatal(err)
+	}
+	promptsDir := filepath.Join(cfg.Root, ".aiw", "prompts")
+	if err := os.MkdirAll(promptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(promptsDir, "implement.md")
+	if err := os.WriteFile(promptPath, []byte("{{ .NaoExiste }}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := RunWithOptions(cfg, RunOptions{RequestID: "invalid-prompt", Timeout: time.Second})
+	if err == nil {
+		t.Fatal("restart com prompt inválido deveria falhar")
+	}
+	if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+		t.Fatalf("erro sem caminho/motivo: %v", err)
+	}
+	if !processAlive(helper.Process.Pid) {
+		t.Fatal("daemon antigo deveria continuar vivo")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("drain não deveria ser criado")
+	}
+	if state, ok := Latest(cfg); !ok || state.Status != "failed" {
+		t.Fatalf("state = %+v ok=%v", state, ok)
+	}
+}

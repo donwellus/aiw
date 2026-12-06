@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/prompts"
 )
 
 const exampleTask = `---
@@ -60,7 +61,20 @@ func newInitCommand(opts *rootOptions) *cobra.Command {
 			if err := ensureGitignore(filepath.Join(root, ".gitignore"), ".aiw/"); err != nil {
 				return err
 			}
+			promptsDir := filepath.Join(root, ".aiw", "prompts")
+			if err := os.MkdirAll(promptsDir, 0o755); err != nil {
+				return err
+			}
+			readmePath := filepath.Join(promptsDir, "README.md")
+			if _, statErr := os.Stat(readmePath); force || os.IsNotExist(statErr) {
+				if err := os.WriteFile(readmePath, []byte(prompts.ReadmeMarkdown), 0o644); err != nil {
+					return err
+				}
+			} else if statErr != nil {
+				return statErr
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "config criada em %s\n", path)
+			fmt.Fprintf(cmd.OutOrStdout(), "prompts customizáveis documentados em %s\n", readmePath)
 			fmt.Fprintf(cmd.OutOrStdout(), "tarefa de exemplo em %s\n\n", examplePath)
 			fmt.Fprintln(cmd.OutOrStdout(), "Próximos passos:")
 			fmt.Fprintln(cmd.OutOrStdout(), "  1. suba o Langfuse: make telemetry-up (no repo do aiw) ou defina LANGFUSE_*")

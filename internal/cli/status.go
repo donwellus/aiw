@@ -89,14 +89,14 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 	active := make([]state.TaskRecord, 0)
 	for _, record := range records {
 		switch record.Status {
-		case "running", "queued", "blocked", "pr_open", "paused", "needs_approval", "needs_input", "waiting_network":
+		case "running", "queued", "blocked", "pr_open", "paused", "needs_approval", "needs_input", "waiting_network", "failed":
 			active = append(active, record)
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].UpdatedAt.After(active[j].UpdatedAt) })
 	out := cmd.OutOrStdout()
 	if len(active) == 0 {
-		fmt.Fprintln(out, "nenhuma tarefa em andamento (running/queued/blocked/pr_open/paused/needs_approval/needs_input/waiting_network)")
+		fmt.Fprintln(out, "nenhuma tarefa em andamento (running/queued/blocked/pr_open/paused/needs_approval/needs_input/waiting_network/failed)")
 		return nil
 	}
 	runs := make(map[string]*pipeline.RunState, len(active))
