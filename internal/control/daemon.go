@@ -10,24 +10,36 @@ import (
 )
 
 type DaemonInfo struct {
-	PID            int       `json:"pid"`
-	StartedAt      time.Time `json:"started_at"`
-	HeartbeatAt    time.Time `json:"heartbeat_at"`
-	Workers        int       `json:"workers"`
-	ControlWorkers int       `json:"control_workers,omitempty"`
-	Interval       string    `json:"interval"`
-	Source         string    `json:"source,omitempty"`
-	Root           string    `json:"root,omitempty"`
-	ConfigPath     string    `json:"config_path,omitempty"`
-	StatusAddr     string    `json:"status_addr,omitempty"`
-	Version        string    `json:"version,omitempty"`
-	Commit         string    `json:"commit,omitempty"`
-	ConfigHash     string    `json:"config_hash,omitempty"`
-	CreatePR       bool      `json:"create_pr,omitempty"`
-	Binary         string    `json:"binary,omitempty"`
-	Args           []string  `json:"args,omitempty"`
-	WorkDir        string    `json:"work_dir,omitempty"`
-	LogPath        string    `json:"log_path,omitempty"`
+	PID            int                `json:"pid"`
+	StartedAt      time.Time          `json:"started_at"`
+	HeartbeatAt    time.Time          `json:"heartbeat_at"`
+	Workers        int                `json:"workers"`
+	ControlWorkers int                `json:"control_workers,omitempty"`
+	Interval       string             `json:"interval"`
+	Source         string             `json:"source,omitempty"`
+	Root           string             `json:"root,omitempty"`
+	ConfigPath     string             `json:"config_path,omitempty"`
+	StatusAddr     string             `json:"status_addr,omitempty"`
+	Version        string             `json:"version,omitempty"`
+	Commit         string             `json:"commit,omitempty"`
+	ConfigHash     string             `json:"config_hash,omitempty"`
+	CreatePR       bool               `json:"create_pr,omitempty"`
+	Binary         string             `json:"binary,omitempty"`
+	Args           []string           `json:"args,omitempty"`
+	WorkDir        string             `json:"work_dir,omitempty"`
+	LogPath        string             `json:"log_path,omitempty"`
+	Network        *NetworkHealthInfo `json:"network,omitempty"`
+}
+
+// NetworkHealthInfo é o estado de conectividade observado pelo daemon.
+type NetworkHealthInfo struct {
+	Enabled     bool      `json:"enabled"`
+	Available   bool      `json:"available"`
+	Attempts    int       `json:"attempts,omitempty"`
+	LastError   string    `json:"last_error,omitempty"`
+	Target      string    `json:"target,omitempty"`
+	LastCheckAt time.Time `json:"last_check_at,omitempty"`
+	NextCheckAt time.Time `json:"next_check_at,omitempty"`
 }
 
 func DaemonPath(cfg *config.Config) string {

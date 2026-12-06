@@ -6,8 +6,20 @@ import (
 	"os"
 	"strings"
 
+	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/source"
 )
+
+func classifyAttachmentNetwork(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	wrapped := netcheck.ClassifyOutput(op, err.Error(), -1, err)
+	if netcheck.IsNetwork(wrapped) {
+		return wrapped
+	}
+	return nil
+}
 
 func (p *Pipeline) prepareRequirementsAttachments(ctx context.Context, run *RunState) error {
 	refs := source.MediaReferences(&run.Task)
@@ -26,6 +38,9 @@ func (p *Pipeline) prepareRequirementsAttachments(ctx context.Context, run *RunS
 	}
 	src, err := p.Sources.Open(run.Source)
 	if err != nil {
+		if netErr := classifyAttachmentNetwork("source.open", err); netErr != nil {
+			return netErr
+		}
 		return p.requirementsAttachmentBlocked(run, "fonte indisponível para baixar anexos: "+err.Error(), refs)
 	}
 	fetcher, ok := src.(source.AttachmentFetcher)
@@ -35,6 +50,9 @@ func (p *Pipeline) prepareRequirementsAttachments(ctx context.Context, run *RunS
 	destDir := p.workArtifact(run, "attachments")
 	attachments, err := fetcher.FetchAttachments(ctx, &run.Task, destDir)
 	if err != nil {
+		if netErr := classifyAttachmentNetwork("source.attachments", err); netErr != nil {
+			return netErr
+		}
 		return p.requirementsAttachmentBlocked(run, "falha ao baixar anexos: "+err.Error(), refs)
 	}
 	if len(attachments) == 0 {

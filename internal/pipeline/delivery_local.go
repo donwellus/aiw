@@ -122,7 +122,9 @@ func (p *Pipeline) markLocalReview(run *RunState, prepared *localPreparation) {
 func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainRef, driver string, trace telemetry.Trace, budget float64, writeBack bool) error {
 	if run.Status == "succeeded" && run.Delivery != nil && run.Delivery.Status == "merged" {
 		if writeBack {
-			p.writeBack(ctx, run, nil, Options{})
+			if err := p.writeBack(ctx, run, nil, Options{}); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -179,7 +181,9 @@ func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainR
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "delivery.local_merged", map[string]any{"main": mainRef, "commit": head, "pushed": driver == "github"})
 	if writeBack {
-		p.writeBack(ctx, run, nil, Options{})
+		if err := p.writeBack(ctx, run, nil, Options{}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

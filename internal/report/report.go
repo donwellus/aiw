@@ -62,6 +62,7 @@ type Task struct {
 	Stage          string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
 	Delivery       string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
 	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	Network        *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
 	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
 	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
 	DependsOn      []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
@@ -95,18 +96,19 @@ type Alert struct {
 }
 
 var statusOrder = map[string]int{
-	"running":        0,
-	"queued":         1,
-	"blocked":        2,
-	"pr_open":        3,
-	"paused":         4,
-	"needs_approval": 5,
-	"needs_input":    6,
-	"failed":         7,
-	"todo":           8,
-	"canceled":       9,
-	"denied":         10,
-	"succeeded":      11,
+	"running":         0,
+	"queued":          1,
+	"blocked":         2,
+	"pr_open":         3,
+	"waiting_network": 4,
+	"paused":          5,
+	"needs_approval":  6,
+	"needs_input":     7,
+	"failed":          8,
+	"todo":            9,
+	"canceled":        10,
+	"denied":          11,
+	"succeeded":       12,
 }
 
 func (s Summary) OrderedStatuses() []StatusCount {
@@ -336,6 +338,7 @@ func applyRun(row *Task, run *pipeline.RunState) {
 		row.Delivery = run.Delivery.Status
 	}
 	row.BaseSync = run.BaseSync
+	row.Network = run.Network
 	if row.Title == "" {
 		row.Title = run.Task.Title
 	}
@@ -447,6 +450,22 @@ func buildAlerts(report *Report, tasks []Task) []Alert {
 				TaskID:  task.ID,
 				RunID:   task.RunID,
 				Message: fmt.Sprintf("pausada no estágio %s", firstNonEmpty(task.Stage, "-")),
+			})
+		case "waiting_network":
+			detail := "aguardando conectividade de rede"
+			if task.Network != nil {
+				operation := firstNonEmpty(task.Network.Operation, "-")
+				detail = fmt.Sprintf("aguardando rede: %s", operation)
+				if task.Network.LastError != "" {
+					detail += "/" + task.Network.LastError
+				}
+			}
+			alerts = append(alerts, Alert{
+				Level:   "warn",
+				Kind:    "waiting_network",
+				TaskID:  task.ID,
+				RunID:   task.RunID,
+				Message: detail,
 			})
 		}
 	}

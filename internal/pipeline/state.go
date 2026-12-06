@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -114,6 +115,14 @@ type DeliveryState struct {
 	MergedAt       time.Time `json:"merged_at,omitempty"`
 }
 
+type NetworkState struct {
+	Operation   string    `json:"operation,omitempty"`
+	Attempts    int       `json:"attempts,omitempty"`
+	LastError   string    `json:"last_error,omitempty"`
+	NextRetryAt time.Time `json:"next_retry_at,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+}
+
 type RunState struct {
 	ID             string               `json:"id"`
 	Task           source.Task          `json:"task"`
@@ -140,6 +149,7 @@ type RunState struct {
 	ExternalReview *ExternalReviewState `json:"external_review,omitempty"`
 	CIFix          *CIFixState          `json:"ci_fix,omitempty"`
 	Conflict       *ConflictState       `json:"conflict,omitempty"`
+	Network        *NetworkState        `json:"network,omitempty"`
 	Error          string               `json:"error,omitempty"`
 	CreatedAt      time.Time            `json:"created_at"`
 	UpdatedAt      time.Time            `json:"updated_at"`
@@ -252,4 +262,14 @@ func appendEvent(dir, name string, meta map[string]any) {
 	}
 	defer file.Close()
 	_, _ = file.Write(append(data, '\n'))
+}
+
+// AppendRunEvent grava um evento no events.jsonl da run informada. É usado por
+// componentes externos ao pipeline (ex.: daemon/control) para registrar eventos
+// como network.restored.
+func AppendRunEvent(cfg *config.Config, runID, name string, meta map[string]any) {
+	if cfg == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	appendEvent(filepath.Join(cfg.RunsDir(), runID), name, meta)
 }

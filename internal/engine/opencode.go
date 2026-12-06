@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/netcheck"
 )
 
 type Opencode struct {
@@ -92,6 +93,10 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
+		}
+		classified := netcheck.ClassifyOutput("engine:"+o.name+"/"+req.Stage, msg, exitCode(err), err)
+		if netcheck.IsNetwork(classified) {
+			return result, classified
 		}
 		return result, fmt.Errorf("opencode falhou no estágio %s: %w: %s", req.Stage, err, truncate(msg, 2000))
 	}

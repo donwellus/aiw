@@ -610,3 +610,21 @@ func TestCollectEmptyDecisionFailsClosed(t *testing.T) {
 		t.Fatalf("record = %+v", record)
 	}
 }
+
+func TestCheckWaitingNetwork(t *testing.T) {
+	run, store := newTestRunner(t)
+	task := testTask("001")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "001", Status: "waiting_network", RunID: "run-1", ContentHash: task.ContentHash}); err != nil {
+		t.Fatal(err)
+	}
+	outcome, skip := run.Check(task, false)
+	if !skip {
+		t.Fatal("waiting_network deveria impedir nova coleta")
+	}
+	if outcome.Status != "waiting_network" || outcome.RunID != "run-1" {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	if outcome.Reason == "" {
+		t.Fatal("esperava motivo")
+	}
+}

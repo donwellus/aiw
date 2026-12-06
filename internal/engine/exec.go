@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/netcheck"
 )
 
 type Exec struct {
@@ -85,9 +87,21 @@ func (e *Exec) Run(ctx context.Context, req Request) (Result, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
+		classified := netcheck.ClassifyOutput("engine:"+e.name+"/"+req.Stage, msg, exitCode(err), err)
+		if netcheck.IsNetwork(classified) {
+			return result, classified
+		}
 		return result, fmt.Errorf("engine %s falhou no estágio %s: %w: %s", e.name, req.Stage, err, truncate(msg, 2000))
 	}
 	return result, nil
+}
+
+func exitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }
 
 func containsPlaceholder(items []string, placeholder string) bool {
