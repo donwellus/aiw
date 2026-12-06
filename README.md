@@ -281,6 +281,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   negando mesmo com o label.
 - `aiw_set_dependencies` define dependências na mesma source. GitHub usa
   `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
+  O estado local (`depends_on`, `blocked_by` e status) é atualizado
+  imediatamente e de forma atômica, sem esperar a próxima coleta; o bucket
+  `blocked` do `aiw_situation` já reflete a mudança.
   Tasks bloqueadas aparecem em `blocked` no `aiw_situation` e são liberadas
   automaticamente quando a dependência conclui (GitHub: run succeeded/PR
   mergeado; folder: `done_dir`/succeeded). O hold continua sendo pausa manual.

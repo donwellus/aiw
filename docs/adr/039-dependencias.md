@@ -29,8 +29,11 @@ sozinho e não aparece como motivo no estado.
 7. **Hash**: o bloco gerenciado de dependências não entra no `ContentHash`.
    Editar somente dependências não deve rerodar tasks `needs_input`/`paused`.
 8. **Coordinator**: `aiw_prepare_issue`/`aiw_create_issue` aceitam `depends_on`
-   e `aiw_set_dependencies` altera a fonte. `blocked` aparece em
-   `aiw_situation` e no report.
+   e `aiw_set_dependencies` altera a fonte. Além disso, `aiw_set_dependencies`
+   persiste o `TaskRecord` local (`depends_on`, `blocked_by`, `blocked_reason` e
+   status) de forma atômica e imediata, via `state.Store.Put`, sem esperar a
+   próxima coleta; ciclos completos continuam sendo detectados na coleta.
+   `blocked` aparece em `aiw_situation` e no report.
 9. **Semântica de conclusão**: `done_dir` é o equivalente folder de PR
    mergeado; `succeeded` cobre o caso em que o write-back moveu o arquivo ou
    foi desabilitado.
