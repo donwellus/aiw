@@ -604,3 +604,107 @@ func TestWorktreePushForceWithLeaseAndLogOneline(t *testing.T) {
 		t.Fatalf("limited = %+v err=%v", limited, err)
 	}
 }
+
+func TestCommitMergeIncludesNonConflictChanges(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-commit-merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "README.md"), []byte("branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit(ctx, "branch"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main")
+
+	conflicts, err := wt.Merge(ctx, "main")
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(conflicts) != 1 || conflicts[0] != "README.md" {
+		t.Fatalf("conflicts = %+v", conflicts)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "README.md"), []byte("resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "extra.txt"), []byte("extra-content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.Add(ctx, "README.md"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if err := wt.CommitMerge(ctx); err != nil {
+		t.Fatalf("CommitMerge: %v", err)
+	}
+
+	if got := runGit(t, wt.Path, "show", "HEAD:extra.txt"); got != "extra-content\n" {
+		t.Fatalf("HEAD:extra.txt = %q", got)
+	}
+	if got := runGit(t, wt.Path, "show", "HEAD:README.md"); got != "resolved\n" {
+		t.Fatalf("HEAD:README.md = %q", got)
+	}
+	tree := runGit(t, wt.Path, "ls-tree", "-r", "--name-only", "HEAD")
+	for _, name := range []string{"extra.txt", "README.md"} {
+		if !strings.Contains(tree, name) {
+			t.Fatalf("tree não contém %s:\n%s", name, tree)
+		}
+	}
+	status, err := wt.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(status) != "" {
+		t.Fatalf("status = %q, esperado limpo", status)
+	}
+}
+
+func TestRequireCleanDetectsDirtyWorktree(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-require-clean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.RequireClean(ctx); err != nil {
+		t.Fatalf("worktree limpa: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(wt.Path, "extra.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = wt.RequireClean(ctx)
+	if err == nil {
+		t.Fatal("untracked deveria ser detectado")
+	}
+	if !strings.Contains(err.Error(), "extra.txt") || !strings.Contains(err.Error(), "alterações não commitadas") {
+		t.Fatalf("erro = %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(wt.Path, "extra.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wt.Path, ".aiw-run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, ".aiw-run", "probe.md"), []byte("probe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.RequireClean(ctx); err != nil {
+		t.Fatalf(".aiw-run/ não deveria contar como sujeira: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(wt.Path, "README.md"), []byte("modified\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = wt.RequireClean(ctx)
+	if err == nil || !strings.Contains(err.Error(), "README.md") {
+		t.Fatalf("erro = %v, esperado conter README.md", err)
+	}
+}

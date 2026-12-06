@@ -57,6 +57,7 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 		p.writeWork(run, "conflict-limit.md", "# Conflito de merge bloqueado\n\n"+message+"\n")
 		state.Status = "paused"
 		state.LastError = message
+		p.setDeliveryStatus(run, "conflict")
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "conflict.limit", map[string]any{"attempts": state.Attempts})
 		p.mirror(run)
@@ -99,16 +100,20 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 
 	ok, log, err := p.runTests(ctx, run, trace)
 	if err != nil {
-		p.abortMerge(ctx, wt)
-		return p.failConflict(ctx, run, wt, state, err)
+		return p.failConflictNoAbort(run, state, err)
 	}
 	if !ok {
 		p.writeWork(run, "conflict-blocked.md", "# Conflito de merge bloqueado\n\nOs testes falharam após a resolução.\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
-		p.abortMerge(ctx, wt)
-		return p.failConflict(ctx, run, wt, state, errors.New("testes falharam após resolver conflito de merge"))
+		return p.failConflictNoAbort(run, state, errors.New("testes falharam após resolver conflito de merge"))
+	}
+	if err := wt.RequireClean(ctx); err != nil {
+		p.writeWork(run, "conflict-dirty.md", "# Entrega bloqueada: alterações não commitadas\n\n"+
+			"O commit de merge não reflete todo o estado validado; o push foi bloqueado.\n\n```\n"+
+			err.Error()+"\n```\n")
+		return p.failConflictNoAbort(run, state, fmt.Errorf("testes deixaram alterações não commitadas; push bloqueado: %w", err))
 	}
 	if err := wt.Push(ctx); err != nil {
-		return p.failConflict(ctx, run, wt, state, fmt.Errorf("push da resolução de conflito: %w", err))
+		return p.failConflictNoAbort(run, state, fmt.Errorf("push da resolução de conflito: %w", err))
 	}
 	if head, err := wt.Head(ctx); err == nil {
 		p.setPushedHead(ctx, run, head)
@@ -128,9 +133,16 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 }
 
 func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, baseRef string, conflicts []string, state *ConflictState, budget float64, onFail func(error) (bool, error)) (bool, error) {
+	defaultFail := onFail == nil
 	if onFail == nil {
 		onFail = func(err error) (bool, error) {
 			return p.failConflict(ctx, run, wt, state, err)
+		}
+	}
+	afterCommitFail := onFail
+	if defaultFail {
+		afterCommitFail = func(err error) (bool, error) {
+			return p.failConflictNoAbort(run, state, err)
 		}
 	}
 	round := state.Attempts
@@ -195,15 +207,30 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 		p.abortMerge(ctx, wt)
 		return onFail(err)
 	}
+	if err := wt.RequireClean(ctx); err != nil {
+		return afterCommitFail(fmt.Errorf("commit de merge deixou alterações não commitadas: %w", err))
+	}
 	appendEvent(p.runDir(run), "conflict.engine_resolved", map[string]any{"attempt": round, "base": baseRef, "files": conflicts})
 	p.mirror(run)
 	return true, nil
 }
 
+// failConflict aborta o merge em andamento (falhas pré-commit) e finaliza a run.
 func (p *Pipeline) failConflict(ctx context.Context, run *RunState, wt *worktree.Worktree, state *ConflictState, err error) (bool, error) {
 	p.abortMerge(ctx, wt)
+	return p.finishConflictFailure(run, state, err)
+}
+
+// failConflictNoAbort é usado depois que CommitMerge teve sucesso: não existe
+// mais MERGE_HEAD e abortar não se aplica.
+func (p *Pipeline) failConflictNoAbort(run *RunState, state *ConflictState, err error) (bool, error) {
+	return p.finishConflictFailure(run, state, err)
+}
+
+func (p *Pipeline) finishConflictFailure(run *RunState, state *ConflictState, err error) (bool, error) {
 	state.Status = "paused"
 	state.LastError = err.Error()
+	p.setDeliveryStatus(run, "conflict")
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "conflict.failed", map[string]any{"attempt": state.Attempts, "error": err.Error()})
 	p.mirror(run)
