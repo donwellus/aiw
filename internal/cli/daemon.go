@@ -25,16 +25,17 @@ import (
 )
 
 type daemonStats struct {
-	mu        sync.Mutex
-	startedAt time.Time
-	interval  time.Duration
-	workers   int
-	source    string
-	dataDir   string
-	cycles    int
-	lastCycle time.Time
-	lastTasks int
-	totals    map[string]int
+	mu             sync.Mutex
+	startedAt      time.Time
+	interval       time.Duration
+	workers        int
+	controlWorkers int
+	source         string
+	dataDir        string
+	cycles         int
+	lastCycle      time.Time
+	lastTasks      int
+	totals         map[string]int
 }
 
 func newDaemonStats(interval time.Duration, workers int, sourceName, dataDir string) *daemonStats {
@@ -46,6 +47,19 @@ func newDaemonStats(interval time.Duration, workers int, sourceName, dataDir str
 		dataDir:   dataDir,
 		totals:    map[string]int{},
 	}
+}
+
+func resolveControlWorkers(changed bool, flagValue, cfgValue int) (int, error) {
+	if changed {
+		if flagValue < 1 {
+			return 0, fmt.Errorf("--control-workers precisa ser >= 1")
+		}
+		return flagValue, nil
+	}
+	if cfgValue < 1 {
+		return 1, nil
+	}
+	return cfgValue, nil
 }
 
 func (s *daemonStats) add(outcome runner.Outcome) {
@@ -81,6 +95,7 @@ func (s *daemonStats) snapshot(store *state.Store) map[string]any {
 		"uptime_seconds":   int(time.Since(s.startedAt).Seconds()),
 		"interval":         s.interval.String(),
 		"workers":          s.workers,
+		"control_workers":  s.controlWorkers,
 		"source":           s.source,
 		"cycles":           s.cycles,
 		"last_cycle_at":    s.lastCycle,
@@ -94,6 +109,7 @@ func (s *daemonStats) snapshot(store *state.Store) map[string]any {
 
 func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	var workers int
+	var controlWorkers int
 	var interval time.Duration
 	var sourceName string
 	var repoFlag string
@@ -125,6 +141,12 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if workers < 1 {
 				return fmt.Errorf("--workers precisa ser >= 1")
 			}
+			resolvedControlWorkers, err := resolveControlWorkers(
+				cmd.Flags().Changed("control-workers"), controlWorkers, cfg.Defaults.ControlWorkers)
+			if err != nil {
+				return err
+			}
+			cfg.Defaults.ControlWorkers = resolvedControlWorkers
 			if interval <= 0 {
 				return fmt.Errorf("--interval precisa ser > 0")
 			}
@@ -191,6 +213,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				pausePoll = 10 * time.Second
 			}
 			stats := newDaemonStats(interval, workers, src.Name(), cfg.DataDir())
+			stats.controlWorkers = resolvedControlWorkers
 			if statusAddr != "" {
 				shutdown, addr, err := startDaemonStatus(ctx, statusAddr, stats, store)
 				if err != nil {
@@ -199,7 +222,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				defer shutdown()
 				fmt.Fprintf(logOut, "[daemon] status em http://%s/status\n", addr)
 			}
-			fmt.Fprintf(logOut, "[daemon] iniciado source=%s workers=%d interval=%s\n", src.Name(), workers, interval)
+			fmt.Fprintf(logOut, "[daemon] iniciado source=%s workers=%d control_workers=%d interval=%s\n", src.Name(), workers, resolvedControlWorkers, interval)
 
 			ops, err := control.OpenOperationStore(cfg)
 			if err != nil {
@@ -221,20 +244,21 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			binaryPath, _ := os.Executable()
 			workDir, _ := os.Getwd()
 			daemonInfo := control.DaemonInfo{
-				PID:        os.Getpid(),
-				StartedAt:  time.Now().UTC(),
-				Workers:    workers,
-				Interval:   interval.String(),
-				Source:     src.Name(),
-				Root:       cfg.Root,
-				ConfigPath: cfg.Path,
-				StatusAddr: statusAddr,
-				Version:    versionString(),
-				CreatePR:   cfg.Delivery.PREnabled(),
-				Binary:     binaryPath,
-				Args:       append([]string(nil), os.Args[1:]...),
-				WorkDir:    workDir,
-				LogPath:    daemonLogPath(cfg),
+				PID:            os.Getpid(),
+				StartedAt:      time.Now().UTC(),
+				Workers:        workers,
+				ControlWorkers: resolvedControlWorkers,
+				Interval:       interval.String(),
+				Source:         src.Name(),
+				Root:           cfg.Root,
+				ConfigPath:     cfg.Path,
+				StatusAddr:     statusAddr,
+				Version:        versionString(),
+				CreatePR:       cfg.Delivery.PREnabled(),
+				Binary:         binaryPath,
+				Args:           append([]string(nil), os.Args[1:]...),
+				WorkDir:        workDir,
+				LogPath:        daemonLogPath(cfg),
 			}
 			if err := control.WriteDaemonInfo(cfg, daemonInfo); err != nil {
 				return err
@@ -420,6 +444,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().IntVar(&workers, "workers", 0, "número de tarefas em paralelo (default do config)")
+	cmd.Flags().IntVar(&controlWorkers, "control-workers", 0, "número de operações de controle em paralelo (default do config)")
 	cmd.Flags().DurationVar(&interval, "interval", time.Minute, "intervalo entre varreduras da fonte")
 	cmd.Flags().StringVar(&sourceName, "source", "", "fonte de tarefas")
 	cmd.Flags().StringVar(&repoFlag, "repo", "", "repositório alvo (sobrepõe a tarefa)")
@@ -437,6 +462,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global no modo idle")
 	cmd.AddCommand(newDaemonStartCommand(opts))
 	cmd.AddCommand(newDaemonRestartCommand(opts))
+	cmd.AddCommand(newDaemonStopCommand(opts))
 	return cmd
 }
 
