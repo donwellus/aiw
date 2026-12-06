@@ -14,6 +14,9 @@ git -C "$TMP" add -A
 git -C "$TMP" commit -qm initial
 
 "$AIW" --root "$TMP" init --force >/dev/null
+sed -i.bak 's/^  merge: manual$/  merge: auto/' "$TMP/.aiw/config.yaml"
+rm -f "$TMP/.aiw/config.yaml.bak"
+export AIW_FAKE_UNIQUE=1
 "$AIW" --root "$TMP" run --task tasks/001-exemplo.md --engine fake --auto --no-write-back
 RUN_ID="$(ls "$TMP/.aiw/runs" | tail -1)"
 "$AIW" --root "$TMP" status "$RUN_ID" | sed -n '1,25p'
