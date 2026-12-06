@@ -14,6 +14,8 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/daemonevents"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -35,6 +37,7 @@ type Result struct {
 	PID          int           `json:"pid"`
 	Drained      bool          `json:"drained"`
 	Forced       bool          `json:"forced"`
+	TimedOut     bool          `json:"timed_out,omitempty"`
 	Elapsed      time.Duration `json:"elapsed"`
 	RemovedState bool          `json:"removed_state"`
 	Warning      string        `json:"warning,omitempty"`
@@ -49,6 +52,11 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 	if err := validateRoot(ctx, cfg); err != nil {
 		return nil, err
 	}
+	lock, err := draining.AcquireLock(cfg.DataDir())
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
 
 	result := &Result{}
 	info, ok := control.ReadDaemonInfo(cfg)
@@ -62,41 +70,71 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 		}
 	}
 
-	var stopErr error
-	if alive {
-		if options.Force {
-			result.Forced = true
-			if err := escalate(ctx, targetPID); err != nil {
-				stopErr = err
-			}
-		} else if err := syscall.Kill(targetPID, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
-			stopErr = fmt.Errorf("enviando SIGINT ao daemon: %w", err)
-		} else {
-			exited, ctxErr := waitExit(ctx, targetPID, timeout)
-			switch {
-			case ctxErr != nil:
-				_ = syscall.Kill(targetPID, syscall.SIGKILL)
-				_, _ = waitExit(context.Background(), targetPID, killWait)
-				result.Forced = true
-				stopErr = fmt.Errorf("stop cancelado: %w", ctxErr)
-			case exited:
-				result.Drained = true
-			default:
-				result.Forced = true
-				if err := escalate(ctx, targetPID); err != nil {
-					stopErr = fmt.Errorf("drain excedeu %s; %w", timeout, err)
-				} else {
-					stopErr = fmt.Errorf("drain excedeu %s; processo %d encerrado por escalonamento (SIGTERM/SIGKILL)", timeout, targetPID)
-				}
-			}
-		}
+	if !alive {
+		_ = draining.Clear(cfg.DataDir())
+		result.Elapsed = time.Since(started)
+		return finishStop(cfg, result, targetPID, nil)
 	}
 
+	if options.Force {
+		result.Forced = true
+		if escalateErr := escalate(ctx, targetPID); escalateErr != nil {
+			result.Elapsed = time.Since(started)
+			_ = draining.Clear(cfg.DataDir())
+			return finishStop(cfg, result, targetPID, escalateErr)
+		}
+		_ = draining.Clear(cfg.DataDir())
+		_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
+			Name: daemonevents.EventStopped,
+			PID:  targetPID,
+			Meta: map[string]any{"reason": "forced", "forced": true},
+		})
+		result.Elapsed = time.Since(started)
+		return finishStop(cfg, result, targetPID, nil)
+	}
+
+	state := draining.State{
+		PID:          targetPID,
+		RequesterPID: os.Getpid(),
+		RequestedAt:  time.Now().UTC(),
+		DeadlineAt:   time.Now().UTC().Add(timeout),
+		Reason:       "stop",
+	}
+	if err := draining.Write(cfg.DataDir(), state); err != nil {
+		result.Elapsed = time.Since(started)
+		return result, fmt.Errorf("registrando pedido de drain: %w", err)
+	}
+
+	exited, ctxErr := waitExit(ctx, targetPID, timeout)
+	if !exited && !processAlive(targetPID) {
+		exited = true
+	}
+	if exited {
+		result.Drained = true
+		_ = draining.Clear(cfg.DataDir())
+		result.Elapsed = time.Since(started)
+		return finishStop(cfg, result, targetPID, nil)
+	}
+
+	// Timeout sem --force: aborta o drain e mantém o daemon vivo.
+	_ = draining.Clear(cfg.DataDir())
+	_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
+		Name: daemonevents.EventDrainTimeout,
+		PID:  targetPID,
+		Meta: map[string]any{"timeout": timeout.String(), "reason": "stop"},
+	})
+	result.TimedOut = true
+	result.Elapsed = time.Since(started)
+	if ctxErr != nil {
+		return result, fmt.Errorf("stop cancelado após %s; daemon %d mantido vivo", timeout, targetPID)
+	}
+	return result, fmt.Errorf("drain excedeu %s; daemon %d foi mantido vivo e retomará o funcionamento (use --force para encerrar)", timeout, targetPID)
+}
+
+func finishStop(cfg *config.Config, result *Result, targetPID int, stopErr error) (*Result, error) {
 	removed, warning, rmErr := removeState(cfg, targetPID)
 	result.RemovedState = removed
 	result.Warning = warning
-	result.Elapsed = time.Since(started)
-
 	if rmErr != nil {
 		if stopErr != nil {
 			return result, fmt.Errorf("%v; falha ao limpar daemon.json: %w", stopErr, rmErr)

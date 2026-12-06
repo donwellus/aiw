@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -103,5 +104,82 @@ func TestEnqueueBaseRecoveries(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("recuperação duplicada enfileirada: %d", count)
+	}
+}
+
+func TestEnqueueNetworkRecoveriesRespectsNextRetryAt(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	cfg := &config.Config{Root: root}
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, err := OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+
+	early := &pipeline.RunState{
+		ID:     "run-early",
+		Status: "waiting_network",
+		Stage:  "intake",
+		Network: &pipeline.NetworkState{
+			Operation:   "engine",
+			Attempts:    2,
+			LastError:   "dial tcp: i/o timeout",
+			NextRetryAt: now.Add(time.Hour),
+			UpdatedAt:   now,
+		},
+	}
+	ready := &pipeline.RunState{
+		ID:     "run-ready",
+		Status: "waiting_network",
+		Stage:  "intake",
+		Network: &pipeline.NetworkState{
+			Operation:   "gh",
+			Attempts:    1,
+			LastError:   "error connecting to api.github.com",
+			NextRetryAt: now.Add(-time.Minute),
+			UpdatedAt:   now,
+		},
+	}
+	for _, run := range []*pipeline.RunState{early, ready} {
+		if err := pipeline.SaveRun(cfg, run); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Put(state.TaskRecord{Source: "folder", ID: run.ID, Status: "waiting_network", RunID: run.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	enqueued, err := EnqueueNetworkRecoveries(ctx, cfg, store, ops, now)
+	if err != nil {
+		t.Fatalf("EnqueueNetworkRecoveries: %v", err)
+	}
+	if enqueued != 1 {
+		t.Fatalf("enqueued = %d", enqueued)
+	}
+	if ops.HasActive(ActionResume, "run-early") {
+		t.Fatal("run adiantada não deveria ser enfileirada")
+	}
+	if !ops.HasActive(ActionResume, "run-ready") {
+		t.Fatal("run pronta deveria ser enfileirada")
+	}
+	events, err := os.ReadFile(filepath.Join(cfg.RunsDir(), "run-ready", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(events, []byte("network.restored")) {
+		t.Fatalf("esperava network.restored: %s", events)
+	}
+
+	enqueued, err = EnqueueNetworkRecoveries(ctx, cfg, store, ops, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enqueued != 0 {
+		t.Fatalf("não deveria duplicar operação ativa, enqueued=%d", enqueued)
 	}
 }

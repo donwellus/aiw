@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -58,6 +59,46 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 		}); err != nil {
 			return enqueued, fmt.Errorf("enfileirando recuperação da run %s: %w", run.ID, err)
 		}
+		enqueued++
+	}
+	return enqueued, nil
+}
+
+// EnqueueNetworkRecoveries enfileira resumes para runs em waiting_network cujo
+// NextRetryAt já venceu, emitindo network.restored. Runs adiantadas continuam
+// aguardando o próximo tick.
+func EnqueueNetworkRecoveries(ctx context.Context, cfg *config.Config, store *state.Store, ops *OperationStore, now time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	enqueued := 0
+	for _, record := range state.LatestByID(store.All()) {
+		if record.Status != "waiting_network" || record.RunID == "" {
+			continue
+		}
+		if ops.HasActive(ActionResume, record.RunID) {
+			continue
+		}
+		run, err := pipeline.LoadRun(cfg, record.RunID)
+		if err != nil {
+			continue
+		}
+		if run.Status != "waiting_network" || run.Network == nil {
+			continue
+		}
+		if !run.Network.NextRetryAt.IsZero() && run.Network.NextRetryAt.After(now) {
+			continue
+		}
+		if _, err := ops.Enqueue(ActionResume, run.ID, map[string]any{"network_recovery": true}); err != nil {
+			return enqueued, fmt.Errorf("enfileirando recuperação de rede da run %s: %w", run.ID, err)
+		}
+		pipeline.AppendRunEvent(cfg, run.ID, "network.restored", map[string]any{
+			"operation":     run.Network.Operation,
+			"error":         run.Network.LastError,
+			"attempt":       run.Network.Attempts,
+			"run_id":        run.ID,
+			"next_retry_at": run.Network.NextRetryAt.Format(time.RFC3339Nano),
+		})
 		enqueued++
 	}
 	return enqueued, nil

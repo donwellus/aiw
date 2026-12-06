@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/source"
 )
 
@@ -801,9 +802,22 @@ func (d *Driver) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.Bytes(), fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		base := fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, msg)
+		return stdout.Bytes(), netcheck.ClassifyOutput("gh", msg, exitCode(err), base)
 	}
 	return stdout.Bytes(), nil
+}
+
+func exitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }
 
 func truncate(value string, max int) string {

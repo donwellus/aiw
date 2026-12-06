@@ -1,6 +1,7 @@
 package daemonrestart
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
+	"github.com/donwellus/aiw/internal/draining"
 )
 
 const DefaultTimeout = 15 * time.Minute
@@ -46,10 +49,25 @@ type RestartPlan struct {
 	Workers int
 }
 
+// RunOptions controla o restart gracioso.
+type RunOptions struct {
+	Force     bool
+	Timeout   time.Duration
+	Overrides daemonstart.Options
+	RequestID string
+}
+
+// Run mantém a assinatura histórica; equivale a um restart gracioso sem force.
 func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemonstart.Options) error {
+	return RunWithOptions(cfg, RunOptions{RequestID: id, Timeout: timeout, Overrides: overrides})
+}
+
+func RunWithOptions(cfg *config.Config, opts RunOptions) error {
+	id := opts.RequestID
 	if strings.TrimSpace(id) == "" {
 		id = NewID()
 	}
+	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
@@ -57,7 +75,7 @@ func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemons
 	if err := writeState(cfg, state); err != nil {
 		return err
 	}
-	lock, err := acquireLock(cfg)
+	lock, err := draining.AcquireLock(cfg.DataDir())
 	if err != nil {
 		state.Status = "failed"
 		state.Message = err.Error()
@@ -65,13 +83,13 @@ func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemons
 		_ = writeState(cfg, state)
 		return err
 	}
-	defer releaseLock(lock)
+	defer lock.Release()
 
 	info, active := control.DaemonActive(cfg, 0)
 	if !active {
 		return failState(cfg, state, errors.New("daemon não está ativo"))
 	}
-	plan, err := BuildRestartPlan(cfg, info, overrides)
+	plan, err := BuildRestartPlan(cfg, info, opts.Overrides)
 	if err != nil {
 		return failState(cfg, state, err)
 	}
@@ -85,16 +103,42 @@ func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemons
 	if err := appendAuditLog(cfg, id, plan); err != nil {
 		return failState(cfg, state, err)
 	}
-	if err := syscall.Kill(info.PID, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return failState(cfg, state, fmt.Errorf("enviando SIGINT ao daemon: %w", err))
-	}
-	deadline := time.Now().Add(timeout)
-	for processAlive(info.PID) {
-		if time.Now().After(deadline) {
-			return failState(cfg, state, fmt.Errorf("daemon %d não encerrou após %s; novo daemon não foi iniciado", info.PID, timeout))
+
+	if opts.Force {
+		if err := escalate(info.PID); err != nil {
+			return failState(cfg, state, err)
 		}
-		time.Sleep(250 * time.Millisecond)
+		_ = draining.Clear(cfg.DataDir())
+	} else {
+		drainState := draining.State{
+			RequestID:    id,
+			PID:          info.PID,
+			RequesterPID: os.Getpid(),
+			RequestedAt:  time.Now().UTC(),
+			DeadlineAt:   time.Now().UTC().Add(timeout),
+			Reason:       "restart",
+		}
+		if err := draining.Write(cfg.DataDir(), drainState); err != nil {
+			return failState(cfg, state, err)
+		}
+		deadline := time.Now().Add(timeout)
+		for processAlive(info.PID) {
+			if time.Now().After(deadline) {
+				_ = draining.Clear(cfg.DataDir())
+				_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
+					Name:      daemonevents.EventDrainTimeout,
+					PID:       info.PID,
+					RequestID: id,
+					Meta:      map[string]any{"timeout": timeout.String(), "reason": "restart"},
+				})
+				return failState(cfg, state, fmt.Errorf("daemon %d não encerrou após %s; daemon mantido vivo e novo daemon não foi iniciado (use --force)", info.PID, timeout))
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
 	}
+
+	// Nunca herdar o estado de drain para o novo processo.
+	_ = draining.Clear(cfg.DataDir())
 	logFile, err := os.OpenFile(logPath(cfg, plan.Spec), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return failState(cfg, state, err)
@@ -115,6 +159,7 @@ func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemons
 	if err := writeState(cfg, state); err != nil {
 		return err
 	}
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		next, nextActive := control.DaemonActive(cfg, 5*time.Second)
 		if nextActive && next.PID != info.PID {
@@ -130,6 +175,32 @@ func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemons
 		time.Sleep(250 * time.Millisecond)
 	}
 	return failState(cfg, state, errors.New("novo daemon não publicou heartbeat dentro do timeout"))
+}
+
+func escalate(pid int) error {
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("enviando SIGTERM ao daemon: %w", err)
+	}
+	if !waitGone(pid, 5*time.Second) {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return fmt.Errorf("enviando SIGKILL ao daemon: %w", err)
+		}
+		if !waitGone(pid, 5*time.Second) {
+			return fmt.Errorf("processo %d continua vivo após SIGKILL", pid)
+		}
+	}
+	return nil
+}
+
+func waitGone(pid int, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return !processAlive(pid)
 }
 
 func Latest(cfg *config.Config) (State, bool) {
@@ -374,30 +445,4 @@ func logPath(cfg *config.Config, spec Spec) string {
 		return spec.LogPath
 	}
 	return filepath.Join(cfg.DataDir(), "daemon.log")
-}
-
-func acquireLock(cfg *config.Config) (*os.File, error) {
-	dir := filepath.Join(cfg.DataDir(), "control")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, "restart.lock")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil, errors.New("já existe um restart em andamento")
-		}
-		return nil, err
-	}
-	_, _ = fmt.Fprintf(file, "%d\n", os.Getpid())
-	return file, nil
-}
-
-func releaseLock(file *os.File) {
-	if file == nil {
-		return
-	}
-	name := file.Name()
-	_ = file.Close()
-	_ = os.Remove(name)
 }

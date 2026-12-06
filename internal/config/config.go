@@ -178,6 +178,31 @@ type SelfUpdateConfig struct {
 	Repo string `yaml:"repo"`
 }
 
+type NetworkConfig struct {
+	Enabled             *bool    `yaml:"enabled"`
+	Timeout             Duration `yaml:"timeout"`
+	MaxRetries          int      `yaml:"max_retries"`
+	InitialBackoff      Duration `yaml:"initial_backoff"`
+	MaxBackoff          Duration `yaml:"max_backoff"`
+	Jitter              *float64 `yaml:"jitter"`
+	HealthcheckInterval Duration `yaml:"healthcheck_interval"`
+	HealthcheckTarget   string   `yaml:"healthcheck_target"`
+}
+
+func (n NetworkConfig) EnabledValue() bool {
+	if n.Enabled == nil {
+		return true
+	}
+	return *n.Enabled
+}
+
+func (n NetworkConfig) JitterValue() float64 {
+	if n.Jitter == nil {
+		return 0.2
+	}
+	return *n.Jitter
+}
+
 type IntakeConfig struct {
 	RiskLabels          []string `yaml:"risk_labels"`
 	MinDescriptionChars int      `yaml:"min_description_chars"`
@@ -344,6 +369,7 @@ type Config struct {
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
+	Network       NetworkConfig           `yaml:"network"`
 
 	Path string `yaml:"-"`
 	Root string `yaml:"-"`
@@ -563,6 +589,31 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
 		c.Delivery.ResumePolicy = "refresh"
 	}
+
+	if c.Network.Enabled == nil {
+		enabled := true
+		c.Network.Enabled = &enabled
+	}
+	if c.Network.Timeout == 0 {
+		c.Network.Timeout = Duration(30 * time.Second)
+	}
+	if c.Network.MaxRetries == 0 {
+		c.Network.MaxRetries = 5
+	}
+	if c.Network.InitialBackoff == 0 {
+		c.Network.InitialBackoff = Duration(5 * time.Second)
+	}
+	if c.Network.MaxBackoff == 0 {
+		c.Network.MaxBackoff = Duration(5 * time.Minute)
+	}
+	if c.Network.Jitter == nil {
+		jitter := 0.2
+		c.Network.Jitter = &jitter
+	}
+	if c.Network.HealthcheckInterval == 0 {
+		c.Network.HealthcheckInterval = Duration(30 * time.Second)
+	}
+	c.Network.HealthcheckTarget = strings.TrimSpace(c.Network.HealthcheckTarget)
 }
 
 func (c *Config) Validate() error {
@@ -629,6 +680,27 @@ func (c *Config) Validate() error {
 	}
 	if err := validateCIFixTestPatterns(c.Delivery.CIFixTestFiles); err != nil {
 		return err
+	}
+	if c.Network.EnabledValue() {
+		if c.Network.MaxRetries < 1 {
+			return fmt.Errorf("network.max_retries inválido %d (use >= 1)", c.Network.MaxRetries)
+		}
+		if c.Network.Timeout <= 0 {
+			return fmt.Errorf("network.timeout precisa ser > 0")
+		}
+		if c.Network.InitialBackoff <= 0 {
+			return fmt.Errorf("network.initial_backoff precisa ser > 0")
+		}
+		if c.Network.MaxBackoff < c.Network.InitialBackoff {
+			return fmt.Errorf("network.max_backoff (%s) não pode ser menor que initial_backoff (%s)", c.Network.MaxBackoff.Std(), c.Network.InitialBackoff.Std())
+		}
+		jitter := c.Network.JitterValue()
+		if jitter < 0 || jitter > 1 {
+			return fmt.Errorf("network.jitter inválido %v (use entre 0 e 1)", jitter)
+		}
+		if c.Network.HealthcheckInterval <= 0 {
+			return fmt.Errorf("network.healthcheck_interval precisa ser > 0")
+		}
 	}
 	return nil
 }
@@ -840,6 +912,16 @@ delivery:
   method: squash
   require_ci: true
   required_checks: []
+
+network:
+  enabled: true
+  timeout: 30s
+  max_retries: 5
+  initial_backoff: 5s
+  max_backoff: 5m
+  jitter: 0.2
+  healthcheck_interval: 30s
+  healthcheck_target: ""
 
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]

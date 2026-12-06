@@ -74,14 +74,20 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 
 			daemonInfo, daemonActive := control.DaemonActive(cfg, 15*time.Second)
 			update := selfupdate.Probe(context.Background(), selfupdate.Input{
-				Config:        cfg,
-				Daemon:        daemonInfo,
-				DaemonActive:  daemonActive,
-				BinaryVersion: versionString(),
-				BinaryCommit:  selfupdate.CurrentCommit(),
+				Config:             cfg,
+				Daemon:             daemonInfo,
+				DaemonActive:       daemonActive,
+				CoordinatorVersion: versionString(),
+				CoordinatorCommit:  selfupdate.CurrentCommit(),
 			})
 			if update.DaemonOutdated != nil && *update.DaemonOutdated {
-				warn("daemon usa versão diferente do binário atual; restart necessário")
+				warn("daemon usa binário em disco antigo; restart necessário")
+			}
+			if update.CoordinatorOutdated != nil && *update.CoordinatorOutdated {
+				warn("coordinator usa binário antigo; reinicie o processo MCP (ação manual)")
+			}
+			if update.BinaryDiskState == "unknown" && update.BinaryDiskReason != "" {
+				warn("diagnóstico do binário em disco inconclusivo: %s", update.BinaryDiskReason)
 			}
 			if update.ConfigChanged != nil && *update.ConfigChanged {
 				warn("config mudou desde o start do daemon; restart necessário para aplicar")

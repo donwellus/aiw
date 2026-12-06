@@ -14,6 +14,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -60,6 +61,8 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 	if stale, ok := control.ReadDaemonInfo(cfg); ok && stale.PID > 0 && processAlive(stale.PID) {
 		return nil, fmt.Errorf("processo %d está registrado como daemon, mas o heartbeat está expirado; use aiw daemon restart", stale.PID)
 	}
+	// Sem daemon ativo, qualquer drain é resíduo de crash/stop abortado.
+	_ = draining.Clear(cfg.DataDir())
 	spec, err := buildSpec(cfg, options)
 	if err != nil {
 		return nil, err

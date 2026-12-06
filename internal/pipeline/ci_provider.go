@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/ci"
+	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -464,7 +465,9 @@ func runGH(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.Bytes(), fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		msg := strings.TrimSpace(stderr.String())
+		base := fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, msg)
+		return stdout.Bytes(), netcheck.ClassifyOutput("gh", msg, exitCode(err), base)
 	}
 	return stdout.Bytes(), nil
 }

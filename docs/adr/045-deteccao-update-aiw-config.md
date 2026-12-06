@@ -38,6 +38,33 @@ recomendação de atualização.
    de config ou self-update. Build/install é manual e humano-triggered; restart
    só via `aiw_daemon_restart` com confirmação explícita.
 
+## Revisão (#50) — três identidades independentes
+
+O diagnóstico passa a separar três identidades, antes misturadas no par
+`binary_version`/`binary_commit`:
+
+- `coordinator_version`/`coordinator_commit`: processo MCP que serve as tools;
+- `binary_disk_version`/`binary_disk_commit`: binário instalado em disco
+  (`DaemonInfo.Binary` ou `bin/aiw` do checkout/root);
+- `daemon_version`/`daemon_commit`: processo do daemon.
+
+Cada identidade expõe `*_state` (`resolved`/`unknown`, e `inactive` para o
+daemon) e `*_reason` quando indisponível. `binary_version`/`binary_commit`
+permanecem como aliases depreciados iguais ao coordinator.
+
+A referência de `needs_build`, `aiw_update_available` e `daemon_outdated` passa a
+ser o **binário em disco**, não o processo MCP: `needs_build` compara o disco com
+`origin/main`, `daemon_outdated` compara daemon com disco e o novo
+`coordinator_outdated` compara coordinator com disco. `coordinator_outdated` é
+independente e **não** compõe `needs_restart` (reiniciar o daemon não atualiza o
+processo MCP; restart do coordinator é decisão humana). `needs_restart` continua
+`daemon_outdated == true` OU `config_changed == true`.
+
+A leitura do disco é read-only: apenas `<binary> version` (timeout de 5s) e, para
+commits abreviados, `git rev-parse --verify` no checkout. `binary_disk_state`
+desconhecido vira `unknown` com motivo e deixa os flags derivados `nil`, sem
+fabricar `current`/`outdated`.
+
 ## Consequências
 
 - O coordinator e o `aiw doctor` apenas avisam/recomendam, sem executar ações.

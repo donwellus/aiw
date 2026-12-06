@@ -252,3 +252,51 @@ func TestReportNeedsApproval(t *testing.T) {
 		t.Fatalf("alerta needs_approval ausente: %+v", built.Alerts)
 	}
 }
+
+func TestBuildWaitingNetwork(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	key := "folder:" + cfg.Root + ":net"
+	run := &pipeline.RunState{
+		ID:        "run-net",
+		Task:      source.Task{Source: "folder", ExternalID: "net", Title: "Rede", ClaimKey: key},
+		Source:    "folder",
+		Status:    "waiting_network",
+		Stage:     "intake",
+		Error:     "error connecting to api.github.com",
+		Network:   &pipeline.NetworkState{Operation: "gh", Attempts: 2, LastError: "error connecting to api.github.com"},
+		CreatedAt: now,
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	putRecord(t, store, "net", "waiting_network", run.ID, key)
+
+	built, err := Build(cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built.Summary.ByStatus["waiting_network"] != 1 {
+		t.Fatalf("ByStatus = %+v", built.Summary.ByStatus)
+	}
+	found := false
+	for _, alert := range built.Alerts {
+		if alert.Kind == "waiting_network" && alert.Level == "warn" {
+			found = true
+			if !strings.Contains(alert.Message, "gh") {
+				t.Fatalf("mensagem do alerta = %q", alert.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("esperava alerta waiting_network: %+v", built.Alerts)
+	}
+	task := findTask(t, built.Tasks, "net")
+	if task.Network == nil || task.Network.Operation != "gh" {
+		t.Fatalf("task.Network = %+v", task.Network)
+	}
+}

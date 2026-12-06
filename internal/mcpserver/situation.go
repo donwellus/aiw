@@ -16,38 +16,40 @@ import (
 )
 
 type situationSummary struct {
-	GeneratedAt   time.Time               `json:"generated_at"`
-	Root          string                  `json:"root"`
-	Daemon        situationDaemon         `json:"daemon"`
-	Capacity      situationCapacity       `json:"capacity"`
-	Summary       report.Summary          `json:"summary"`
-	Queued        []situationTask         `json:"queued"`
-	Running       []situationTask         `json:"running"`
-	PROpen        []situationTask         `json:"pr_open"`
-	Paused        []situationTask         `json:"paused"`
-	NeedsApproval []situationTask         `json:"needs_approval"`
-	NeedsInput    []situationTask         `json:"needs_input"`
-	Blocked       []situationTask         `json:"blocked"`
-	Failed        []situationTask         `json:"failed"`
-	Operations    []control.Operation     `json:"operations"`
-	Control       control.ControlSnapshot `json:"control"`
-	Claims        []report.Claim          `json:"claims"`
-	Alerts        []report.Alert          `json:"alerts"`
-	Update        selfupdate.Status       `json:"update"`
+	GeneratedAt    time.Time               `json:"generated_at"`
+	Root           string                  `json:"root"`
+	Daemon         situationDaemon         `json:"daemon"`
+	Capacity       situationCapacity       `json:"capacity"`
+	Summary        report.Summary          `json:"summary"`
+	Queued         []situationTask         `json:"queued"`
+	Running        []situationTask         `json:"running"`
+	PROpen         []situationTask         `json:"pr_open"`
+	Paused         []situationTask         `json:"paused"`
+	WaitingNetwork []situationTask         `json:"waiting_network"`
+	NeedsApproval  []situationTask         `json:"needs_approval"`
+	NeedsInput     []situationTask         `json:"needs_input"`
+	Blocked        []situationTask         `json:"blocked"`
+	Failed         []situationTask         `json:"failed"`
+	Operations     []control.Operation     `json:"operations"`
+	Control        control.ControlSnapshot `json:"control"`
+	Claims         []report.Claim          `json:"claims"`
+	Alerts         []report.Alert          `json:"alerts"`
+	Update         selfupdate.Status       `json:"update"`
 }
 
 type situationDaemon struct {
-	Active              bool      `json:"active"`
-	PID                 int       `json:"pid,omitempty"`
-	WorkerSlots         int       `json:"worker_slots"`
-	ControlWorkers      int       `json:"control_workers"`
-	Interval            string    `json:"interval,omitempty"`
-	Source              string    `json:"source,omitempty"`
-	Root                string    `json:"root,omitempty"`
-	ConfigPath          string    `json:"config_path,omitempty"`
-	Version             string    `json:"version,omitempty"`
-	StartedAt           time.Time `json:"started_at,omitempty"`
-	HeartbeatAgeSeconds float64   `json:"heartbeat_age_seconds,omitempty"`
+	Active              bool                       `json:"active"`
+	PID                 int                        `json:"pid,omitempty"`
+	WorkerSlots         int                        `json:"worker_slots"`
+	ControlWorkers      int                        `json:"control_workers"`
+	Interval            string                     `json:"interval,omitempty"`
+	Source              string                     `json:"source,omitempty"`
+	Root                string                     `json:"root,omitempty"`
+	ConfigPath          string                     `json:"config_path,omitempty"`
+	Version             string                     `json:"version,omitempty"`
+	StartedAt           time.Time                  `json:"started_at,omitempty"`
+	HeartbeatAgeSeconds float64                    `json:"heartbeat_age_seconds,omitempty"`
+	Network             *control.NetworkHealthInfo `json:"network,omitempty"`
 }
 
 type situationCapacity struct {
@@ -69,6 +71,7 @@ type situationTask struct {
 	Stage          string                         `json:"stage,omitempty"`
 	Delivery       string                         `json:"delivery,omitempty"`
 	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	Network        *pipeline.NetworkState         `json:"network,omitempty"`
 	RunID          string                         `json:"run_id,omitempty"`
 	Gate           string                         `json:"gate,omitempty"`
 	Reason         string                         `json:"reason,omitempty"`
@@ -109,6 +112,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		daemon.ConfigPath = daemonInfo.ConfigPath
 		daemon.Version = daemonInfo.Version
 		daemon.StartedAt = daemonInfo.StartedAt
+		daemon.Network = daemonInfo.Network
 		if !daemonInfo.HeartbeatAt.IsZero() {
 			daemon.HeartbeatAgeSeconds = time.Since(daemonInfo.HeartbeatAt).Seconds()
 		}
@@ -116,22 +120,23 @@ func (s *Server) toolSituation() (any, *rpcError) {
 
 	operations, activeOps, queuedOps := s.situationOperations()
 	snapshot := situationSummary{
-		GeneratedAt:   time.Now().UTC(),
-		Root:          s.cfg.Root,
-		Daemon:        daemon,
-		Summary:       built.Summary,
-		Queued:        []situationTask{},
-		Running:       []situationTask{},
-		Paused:        []situationTask{},
-		NeedsApproval: []situationTask{},
-		NeedsInput:    []situationTask{},
-		Blocked:       []situationTask{},
-		Failed:        []situationTask{},
-		Operations:    operations,
-		Control:       s.controlSnapshot(built.Paused),
-		Claims:        built.Claims,
-		Alerts:        built.Alerts,
-		Update:        s.probeUpdate(daemonInfo, daemonActive),
+		GeneratedAt:    time.Now().UTC(),
+		Root:           s.cfg.Root,
+		Daemon:         daemon,
+		Summary:        built.Summary,
+		Queued:         []situationTask{},
+		Running:        []situationTask{},
+		Paused:         []situationTask{},
+		WaitingNetwork: []situationTask{},
+		NeedsApproval:  []situationTask{},
+		NeedsInput:     []situationTask{},
+		Blocked:        []situationTask{},
+		Failed:         []situationTask{},
+		Operations:     operations,
+		Control:        s.controlSnapshot(built.Paused),
+		Claims:         built.Claims,
+		Alerts:         built.Alerts,
+		Update:         s.probeUpdate(daemonInfo, daemonActive),
 	}
 	for _, task := range built.Tasks {
 		entry := s.situationTask(task)
@@ -148,6 +153,9 @@ func (s *Server) toolSituation() (any, *rpcError) {
 			snapshot.PROpen = append(snapshot.PROpen, entry)
 		case "paused":
 			snapshot.Paused = append(snapshot.Paused, entry)
+		case "waiting_network":
+			entry.Reason = firstNonEmpty(entry.Reason, "aguardando conectividade de rede")
+			snapshot.WaitingNetwork = append(snapshot.WaitingNetwork, entry)
 		case "needs_approval":
 			entry.Reason = firstNonEmpty(entry.Reason, task.ApprovalReason, "aguardando aprovação humana")
 			snapshot.NeedsApproval = append(snapshot.NeedsApproval, entry)
@@ -187,16 +195,23 @@ func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfu
 	defer func() {
 		if recover() != nil {
 			status = selfupdate.Status{
-				FetchState:          "skipped",
-				AIWUpdateState:      "unknown",
-				AIWUpdateReason:     "falha ao calcular diagnóstico de atualização",
-				OriginMainState:     "unknown",
-				OriginMainReason:    "falha ao calcular diagnóstico de atualização",
-				ConfigState:         "unknown",
-				ConfigReason:        "falha ao calcular diagnóstico de atualização",
-				DaemonOutdatedState: "unknown",
-				NeedsBuildState:     "unknown",
-				NeedsRestartState:   "unknown",
+				FetchState:               "skipped",
+				AIWUpdateState:           "unknown",
+				AIWUpdateReason:          "falha ao calcular diagnóstico de atualização",
+				OriginMainState:          "unknown",
+				OriginMainReason:         "falha ao calcular diagnóstico de atualização",
+				ConfigState:              "unknown",
+				ConfigReason:             "falha ao calcular diagnóstico de atualização",
+				CoordinatorState:         "unknown",
+				CoordinatorReason:        "falha ao calcular diagnóstico de atualização",
+				BinaryDiskState:          "unknown",
+				BinaryDiskReason:         "falha ao calcular diagnóstico de atualização",
+				DaemonState:              "unknown",
+				DaemonReason:             "falha ao calcular diagnóstico de atualização",
+				DaemonOutdatedState:      "unknown",
+				CoordinatorOutdatedState: "unknown",
+				NeedsBuildState:          "unknown",
+				NeedsRestartState:        "unknown",
 			}
 		}
 	}()
@@ -205,11 +220,11 @@ func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfu
 		probe = selfupdate.Probe
 	}
 	return probe(context.Background(), selfupdate.Input{
-		Config:        s.cfg,
-		Daemon:        info,
-		DaemonActive:  active,
-		BinaryVersion: s.version,
-		BinaryCommit:  selfupdate.CurrentCommit(),
+		Config:             s.cfg,
+		Daemon:             info,
+		DaemonActive:       active,
+		CoordinatorVersion: s.version,
+		CoordinatorCommit:  selfupdate.CurrentCommit(),
 	})
 }
 
@@ -262,6 +277,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Stage:          task.Stage,
 		Delivery:       task.Delivery,
 		BaseSync:       task.BaseSync,
+		Network:        task.Network,
 		RunID:          task.RunID,
 		DependsOn:      append([]string(nil), task.DependsOn...),
 		BlockedBy:      append([]string(nil), task.BlockedBy...),
@@ -276,8 +292,14 @@ func (s *Server) situationTask(task report.Task) situationTask {
 	if task.RunID != "" {
 		if run, err := pipeline.LoadRun(s.cfg, task.RunID); err == nil {
 			result.Gate = escalatedGate(run)
+			if result.Network == nil {
+				result.Network = run.Network
+			}
 			if result.Reason == "" && run.Status == "paused" {
 				result.Reason = pausedReason(s.cfg, run)
+			}
+			if run.Status == "waiting_network" && run.Network != nil {
+				result.Reason = firstNonEmpty(run.Error, run.Network.LastError, result.Reason)
 			}
 			if run.BaseSync != nil && run.BaseSync.LastError != "" {
 				result.Reason = firstNonEmpty(result.Reason, run.BaseSync.LastError)

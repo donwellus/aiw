@@ -129,11 +129,20 @@ O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
 `daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
 sessão aberta na worktree errada.
 
-O bloco `update` é apenas informativo. O coordinator avisa/recomenda
-atualização do AIW/config, mas nunca executa build, reinício ou pull
-automaticamente. `needs_build`/`needs_restart` referem-se à instalação do AIW e
-ao daemon; `origin_main_advanced` é informativo porque worktrees e `base_sync`
-já usam `origin/main`, então nunca sugira `pull` do projeto.
+O bloco `update` é apenas informativo. Ele separa três identidades:
+`coordinator_*` (processo MCP), `binary_disk_*` (binário instalado em disco,
+incluindo `binary_disk_path`) e `daemon_*` (processo do daemon), cada uma com
+`*_state` e `*_reason`. Os flags derivados usam o binário em disco:
+`needs_build`/`aiw_update_available` comparam o disco com `origin/main`;
+`daemon_outdated` compara o daemon com o disco; `coordinator_outdated` compara o
+coordinator com o disco. `needs_restart` é `daemon_outdated == true` OU
+`config_changed == true` e não inclui `coordinator_outdated` — reiniciar o
+daemon não atualiza o processo MCP, então reiniciar o coordinator é ação humana.
+`binary_version`/`binary_commit` permanecem como aliases do coordinator.
+O coordinator avisa/recomenda atualização do AIW/config, mas nunca executa
+build, reinício ou pull automaticamente. `origin_main_advanced` é informativo
+porque worktrees e `base_sync` já usam `origin/main`, então nunca sugira `pull`
+do projeto.
 
 Controle:
 

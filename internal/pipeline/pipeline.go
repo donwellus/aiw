@@ -19,7 +19,9 @@ import (
 
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
@@ -33,6 +35,7 @@ var (
 	ErrNeedsInput      = errors.New("tarefa precisa de input antes de continuar")
 	ErrPauseRequested  = errors.New("pausa solicitada")
 	ErrDeliveryPending = errors.New("entrega pendente")
+	ErrWaitingNetwork  = errors.New("run aguardando conectividade de rede")
 )
 
 const PauseMarker = "PAUSE"
@@ -46,6 +49,7 @@ type Options struct {
 	CreatePR         bool
 	DisableWriteBack bool
 	Drain            <-chan struct{}
+	DrainFile        bool
 	OnDelivery       func(*RunState) error
 	SyncBase         bool
 	AllowNeedsInput  bool
@@ -66,14 +70,21 @@ type Result struct {
 }
 
 type Pipeline struct {
-	Cfg           *config.Config
-	Sources       *sources.Registry
-	Engines       *engine.Registry
-	Telemetry     telemetry.Client
-	Log           *slog.Logger
-	Limiter       *engine.Limiter
-	CI            ci.LogProvider
-	CheckProvider CIProvider
+	Cfg            *config.Config
+	Sources        SourceOpener
+	Engines        *engine.Registry
+	Telemetry      telemetry.Client
+	Log            *slog.Logger
+	Limiter        *engine.Limiter
+	CI             ci.LogProvider
+	CheckProvider  CIProvider
+	NetworkBackoff *netcheck.Backoff
+}
+
+// SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
+// em testes.
+type SourceOpener interface {
+	Open(name string) (source.Source, error)
 }
 
 func (p *Pipeline) ciProvider() ci.LogProvider {
@@ -186,6 +197,9 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 		opts.CreatePR = false
 	}
 	run.CreatePR = opts.CreatePR
+	if run.Status == "paused" && run.Network != nil {
+		run.Network = nil
+	}
 	if _, err := os.Stat(run.Worktree); err != nil {
 		return p.resumeWithoutWorktree(ctx, run, opts, dir)
 	}
@@ -206,6 +220,11 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 		if err == nil {
 			state = status.State
 			merged = strings.EqualFold(status.State, "MERGED")
+		} else if netErr := netcheck.WrapNetwork("pr.status", err); netErr != nil {
+			if handled := p.handleNetworkFailure(run, netErr, dir); handled != nil {
+				return p.result(run, "aguardando rede"), handled
+			}
+			return nil, netErr
 		}
 	}
 	if strings.TrimSpace(run.PRURL) != "" && !merged && state == "" {
@@ -230,7 +249,9 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 		if err := p.markMergedRun(run, "worktree_missing_pr_merged"); err != nil {
 			return nil, err
 		}
-		p.writeBack(ctx, run, nil, opts)
+		if netErr := p.writeBack(ctx, run, nil, opts); netErr != nil {
+			return p.result(run, "aguardando rede"), netErr
+		}
 		return p.result(run, "concluída"), nil
 	}
 	return nil, fmt.Errorf("worktree %s ausente e PR %s não está MERGED (estado=%s)", run.Worktree, run.PRURL, state)
@@ -286,6 +307,13 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		runErr = p.validateCompletion(run, opts)
 	}
 	if runErr != nil {
+		if netErr := p.handleNetworkFailure(run, runErr, dir); netErr != nil {
+			summary := "aguardando rede"
+			if run.Status == "paused" {
+				summary = "pausada"
+			}
+			return p.result(run, summary), netErr
+		}
 		if errors.Is(runErr, ErrPauseRequested) {
 			run.Status = "paused"
 			run.Error = ""
@@ -328,15 +356,23 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			p.Log.Warn("falha ao salvar run.json", "error", err)
 		}
 		appendEvent(dir, "run.failed", map[string]any{"error": runErr.Error()})
-		p.writeBack(ctx, run, runErr, opts)
+		_ = p.writeBack(ctx, run, runErr, opts)
 		return p.result(run, "falhou"), runErr
 	}
 
-	run.Status = "succeeded"
 	run.Stage = "done"
 	p.save(run, dir)
+	if netErr := p.writeBack(ctx, run, nil, opts); netErr != nil {
+		summary := "aguardando rede"
+		if run.Status == "paused" {
+			summary = "pausada"
+		}
+		return p.result(run, summary), netErr
+	}
+	run.Status = "succeeded"
+	p.resetNetwork(run)
+	p.save(run, dir)
 	appendEvent(dir, "run.succeeded", map[string]any{"branch": run.Branch, "pr_url": run.PRURL})
-	p.writeBack(ctx, run, nil, opts)
 	return p.result(run, "concluída"), nil
 }
 
@@ -388,6 +424,9 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		base.ToCommit = result.NewBase
 	}
 	if err != nil {
+		if netErr := netcheck.WrapNetwork("base_sync", err); netErr != nil {
+			return netErr
+		}
 		base.Status = "failed"
 		base.Attempts++
 		base.LastError = err.Error()
@@ -533,6 +572,13 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 
 		if err != nil {
 			st.EndedAt = time.Now().UTC()
+			if p.networkEnabled() && netcheck.IsNetwork(err) {
+				st.Status = "pending"
+				st.Error = err.Error()
+				p.save(run, dir)
+				appendEvent(dir, "stage.network_wait", map[string]any{"stage": st.Name, "error": err.Error()})
+				return err
+			}
 			if errors.Is(err, ErrPaused) {
 				st.Status = "gated"
 				p.save(run, dir)
@@ -560,6 +606,7 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 		st.Status = "done"
 		st.Error = ""
 		st.EndedAt = time.Now().UTC()
+		p.resetNetwork(run)
 		p.save(run, dir)
 		appendEvent(dir, "stage.done", map[string]any{"stage": st.Name, "cost_usd": st.CostUSD})
 	}
@@ -1414,6 +1461,8 @@ retry:
 				switch {
 				case capErr == nil:
 					return p.pauseCIFixKind(run, name, "blocked", reason, res.Log)
+				case netcheck.IsNetwork(capErr):
+					return capErr
 				case errors.Is(capErr, ci.ErrTransient):
 					p.setDeliveryStatus(run, "waiting_ci")
 					if time.Now().After(deadline) {
@@ -1526,10 +1575,15 @@ retry:
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if netErr := netcheck.ClassifyOutput("pr.merge", msg, exitCode(err), nil); netErr != nil && netcheck.IsNetwork(netErr) {
+			release()
+			return netErr
+		}
 		merged, _ := provider.Checks(ctx, run)
 		if merged.State != "MERGED" {
 			release()
-			return fmt.Errorf("%w: merge do PR: %v: %s", ErrDeliveryPending, err, strings.TrimSpace(stderr.String()))
+			return fmt.Errorf("%w: merge do PR: %v: %s", ErrDeliveryPending, err, msg)
 		}
 	}
 	now := time.Now().UTC()
@@ -1609,7 +1663,9 @@ func (p *Pipeline) readPRStatus(ctx context.Context, prURL string) (prStatus, er
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return prStatus{}, fmt.Errorf("consultando PR %s: %w: %s", prURL, err, strings.TrimSpace(stderr.String()))
+		msg := strings.TrimSpace(stderr.String())
+		base := fmt.Errorf("consultando PR %s: %w: %s", prURL, err, msg)
+		return prStatus{}, netcheck.ClassifyOutput("pr.view", msg, exitCode(err), base)
 	}
 	var status prStatus
 	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
@@ -1720,7 +1776,9 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("gh pr create: %w: %s", err, strings.TrimSpace(stderr.String()))
+		msg := strings.TrimSpace(stderr.String())
+		base := fmt.Errorf("gh pr create: %w: %s", err, msg)
+		return netcheck.ClassifyOutput("pr.create", msg, exitCode(err), base)
 	}
 	run.PRURL = strings.TrimSpace(stdout.String())
 	run.Delivery = &DeliveryState{
@@ -2034,20 +2092,27 @@ func (p *Pipeline) mirror(run *RunState) {
 	}
 }
 
-func (p *Pipeline) writeBack(ctx context.Context, run *RunState, runErr error, opts Options) {
+func (p *Pipeline) writeBack(ctx context.Context, run *RunState, runErr error, opts Options) error {
 	if opts.DisableWriteBack {
-		return
+		return nil
 	}
+	dir := p.runDir(run)
 	src, err := p.Sources.Open(run.Source)
 	if err != nil {
+		if runErr == nil {
+			if netErr := netcheck.WrapNetwork("writeback.open", err); netErr != nil {
+				if handled := p.handleNetworkFailure(run, netErr, dir); handled != nil {
+					return handled
+				}
+			}
+		}
 		p.Log.Warn("write-back ignorado: fonte indisponível", "source", run.Source, "error", err)
-		return
+		return nil
 	}
 	writer, ok := src.(source.StatusWriter)
 	if !ok {
-		return
+		return nil
 	}
-	dir := p.runDir(run)
 	if runErr == nil {
 		err = writer.MarkDone(ctx, run.Ref, source.RunResult{
 			RunID:   run.ID,
@@ -2056,15 +2121,26 @@ func (p *Pipeline) writeBack(ctx context.Context, run *RunState, runErr error, o
 			Branch:  run.Branch,
 			CostUSD: run.Usage.CostUSD,
 		})
+		if err != nil {
+			p.Log.Warn("falha no write-back", "error", err)
+			appendEvent(dir, "writeback.failed", map[string]any{"error": err.Error(), "success": true})
+			if netErr := netcheck.WrapNetwork("writeback.mark_done", err); netErr != nil {
+				if handled := p.handleNetworkFailure(run, netErr, dir); handled != nil {
+					return handled
+				}
+			}
+			return nil
+		}
 	} else {
 		err = writer.MarkFailed(ctx, run.Ref, runErr)
-	}
-	if err != nil {
-		p.Log.Warn("falha no write-back", "error", err)
-		appendEvent(dir, "writeback.failed", map[string]any{"error": err.Error()})
-		return
+		if err != nil {
+			p.Log.Warn("falha no write-back", "error", err)
+			appendEvent(dir, "writeback.failed", map[string]any{"error": err.Error(), "success": false})
+			return nil
+		}
 	}
 	appendEvent(dir, "writeback.done", map[string]any{"success": runErr == nil})
+	return nil
 }
 
 func (p *Pipeline) cancelRequested(runDir string) bool {
@@ -2102,6 +2178,9 @@ func (p *Pipeline) setDeliveryStatus(run *RunState, status string) {
 
 func (p *Pipeline) pauseRequested(runDir string, opts Options) bool {
 	if pause.Active(p.Cfg.DataDir()) {
+		return true
+	}
+	if opts.DrainFile && draining.Active(p.Cfg.DataDir()) {
 		return true
 	}
 	if opts.Drain != nil {

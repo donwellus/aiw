@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,10 +31,10 @@ func TestDaemonStopCommandNoDaemonReturnsNil(t *testing.T) {
 
 func TestDaemonStopCommandExitNonZeroOnDrainTimeout(t *testing.T) {
 	if testing.Short() {
-		t.Skip("teste de escalonamento leva ~10s")
+		t.Skip("teste de drain leva alguns segundos")
 	}
 	tmp := t.TempDir()
-	proc := exec.Command("sh", "-c", `trap "" INT TERM; while :; do sleep 0.1; done`)
+	proc := exec.Command("sleep", "60")
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,20 +63,14 @@ func TestDaemonStopCommandExitNonZeroOnDrainTimeout(t *testing.T) {
 	if !strings.Contains(err.Error(), "200ms") {
 		t.Fatalf("erro deveria citar o timeout: %v", err)
 	}
-
-	done := make(chan struct{}, 1)
-	go func() {
-		_ = proc.Wait()
-		done <- struct{}{}
-	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("processo não terminou após escalonamento")
+	if err := proc.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("processo deveria continuar vivo após timeout sem --force: %v", err)
 	}
-
-	if _, err := os.Stat(filepath.Join(tmp, ".aiw", "daemon.json")); !os.IsNotExist(err) {
-		t.Fatalf("daemon.json deveria estar ausente: %v", err)
+	if _, statErr := os.Stat(filepath.Join(tmp, ".aiw", "daemon.json")); statErr != nil {
+		t.Fatalf("daemon.json deveria ser preservado: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(tmp, ".aiw", "control", "draining.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("draining.json deveria ter sido removido: %v", statErr)
 	}
 }
 
