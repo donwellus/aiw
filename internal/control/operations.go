@@ -44,7 +44,8 @@ type Operation struct {
 }
 
 type OperationStore struct {
-	dir string
+	dir    string
+	leases *runLeases
 }
 
 func OpenOperationStore(cfg *config.Config) (*OperationStore, error) {
@@ -52,7 +53,23 @@ func OpenOperationStore(cfg *config.Config) (*OperationStore, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &OperationStore{dir: dir}, nil
+	leases, err := newRunLeases(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &OperationStore{dir: dir, leases: leases}, nil
+}
+
+func (s *OperationStore) AcquireLease(runID string) (bool, error) {
+	return s.leases.Acquire(runID)
+}
+
+func (s *OperationStore) ReleaseLease(runID string) {
+	s.leases.Release(runID)
+}
+
+func (s *OperationStore) RenewLease(runID string) {
+	s.leases.Renew(runID)
 }
 
 func (s *OperationStore) Dir() string {
@@ -149,10 +166,18 @@ func (s *OperationStore) ClaimNext() (*Operation, error) {
 		return nil, err
 	}
 	// List is newest-first; claim the oldest queued operation.
+	// seen guarda a chave de lease (run) da operação elegível mais antiga já
+	// encontrada, garantindo FIFO dentro da mesma run mesmo com vários workers.
+	seen := map[string]bool{}
 	for i := len(operations) - 1; i >= 0; i-- {
 		if operations[i].Status != StatusQueued {
 			continue
 		}
+		key := leaseKey(&operations[i])
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		claimPath := s.claimPath(operations[i].ID)
 		file, err := os.OpenFile(claimPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -167,11 +192,38 @@ func (s *OperationStore) ClaimNext() (*Operation, error) {
 			_ = os.Remove(claimPath)
 			continue
 		}
+		if key != "" {
+			if err := ValidateRunID(key); err != nil {
+				now := time.Now().UTC()
+				operation.Status = StatusFailed
+				operation.FinishedAt = &now
+				operation.Error = "run_id inválido"
+				_ = s.write(operation)
+				_ = os.Remove(claimPath)
+				continue
+			}
+		}
+		acquired, err := s.leases.Acquire(key)
+		if err != nil {
+			_ = os.Remove(claimPath)
+			return nil, err
+		}
+		if !acquired {
+			_ = os.Remove(claimPath)
+			continue
+		}
+		operation, err = s.Get(operations[i].ID)
+		if err != nil || operation.Status != StatusQueued {
+			_ = os.Remove(claimPath)
+			s.leases.Release(key)
+			continue
+		}
 		now := time.Now().UTC()
 		operation.Status = StatusRunning
 		operation.StartedAt = &now
 		if err := s.write(operation); err != nil {
 			_ = os.Remove(claimPath)
+			s.leases.Release(key)
 			return nil, err
 		}
 		return operation, nil
@@ -184,6 +236,7 @@ func (s *OperationStore) Finish(id, status string, result map[string]any, errMes
 	if err != nil {
 		return err
 	}
+	defer s.leases.Release(leaseKey(operation))
 	now := time.Now().UTC()
 	operation.Status = status
 	operation.FinishedAt = &now

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -13,23 +14,35 @@ import (
 	"github.com/donwellus/aiw/internal/runner"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/state"
+	"github.com/donwellus/aiw/internal/telemetry"
 )
 
 type Executor struct {
-	cfg      *config.Config
-	store    *state.Store
-	ops      *OperationStore
-	runner   *runner.Runner
-	log      *slog.Logger
-	poll     time.Duration
-	createPR bool
+	cfg        *config.Config
+	store      *state.Store
+	ops        *OperationStore
+	runner     *runner.Runner
+	log        *slog.Logger
+	tel        telemetry.Client
+	poll       time.Duration
+	cancelPoll time.Duration
+	createPR   bool
+
+	pauseMu sync.Mutex
+	paused  bool
+
+	// operationRunner é uma seam de teste; em produção permanece nil.
+	operationRunner func(context.Context, *Operation) (map[string]any, error)
 }
 
-func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, createPR bool) *Executor {
+func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, tel telemetry.Client, createPR bool) *Executor {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, poll: time.Second, createPR: createPR}
+	if tel == nil {
+		tel = telemetry.Noop{}
+	}
+	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, tel: tel, poll: time.Second, cancelPoll: 500 * time.Millisecond, createPR: createPR}
 }
 
 func (e *Executor) options(args map[string]any) pipeline.Options {
@@ -41,6 +54,22 @@ func (e *Executor) options(args map[string]any) pipeline.Options {
 }
 
 func (e *Executor) Run(ctx context.Context) {
+	workers := 1
+	if e.cfg != nil && e.cfg.Defaults.ControlWorkers > 0 {
+		workers = e.cfg.Defaults.ControlWorkers
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			e.workerLoop(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func (e *Executor) workerLoop(ctx context.Context) {
 	ticker := time.NewTicker(e.poll)
 	defer ticker.Stop()
 	for {
@@ -49,22 +78,92 @@ func (e *Executor) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		operation, err := e.ops.ClaimNext()
-		if err != nil {
-			e.log.Warn("falha ao processar fila de controle", "error", err)
-			continue
+		e.tick(ctx)
+	}
+}
+
+func (e *Executor) tick(ctx context.Context) {
+	paused := pause.Active(e.cfg.DataDir())
+	e.pauseMu.Lock()
+	if paused {
+		if !e.paused {
+			e.onPause(ctx)
 		}
-		if operation == nil {
-			continue
+		e.paused = true
+		e.pauseMu.Unlock()
+		return
+	}
+	if e.paused {
+		e.onResume(ctx)
+	}
+	e.paused = false
+	e.pauseMu.Unlock()
+
+	operation, err := e.ops.ClaimNext()
+	if err != nil {
+		e.log.Warn("falha ao processar fila de controle", "error", err)
+		return
+	}
+	if operation == nil {
+		return
+	}
+	e.execute(ctx, operation)
+}
+
+func (e *Executor) onPause(ctx context.Context) {
+	operations := queuedOperations(e.ops)
+	retained := len(operations)
+	if retained > 0 {
+		trace := e.tel.Start(ctx, telemetry.TraceInfo{
+			Name:     "control.paused",
+			Metadata: map[string]any{"reason": RetainedReason, "retained_count": retained},
+		})
+		for _, operation := range operations {
+			trace.Event("control.paused", map[string]any{
+				"operation_id": operation.ID,
+				"action":       operation.Action,
+				"run_id":       operation.RunID,
+				"status":       StatusQueued,
+				"reason":       RetainedReason,
+			})
 		}
-		e.execute(ctx, operation)
+		trace.End(map[string]any{"retained_count": retained}, nil)
+	}
+	e.log.Info("pausa global ativa; operações de controle retidas", "reason", RetainedReason, "retained_count", retained)
+	for _, operation := range operations {
+		e.log.Info("operação de controle retida", "operation_id", operation.ID, "action", operation.Action, "reason", RetainedReason, "retained_count", retained)
+	}
+}
+
+func (e *Executor) onResume(ctx context.Context) {
+	operations := queuedOperations(e.ops)
+	released := len(operations)
+	if released > 0 {
+		trace := e.tel.Start(ctx, telemetry.TraceInfo{
+			Name:     "control.resumed",
+			Metadata: map[string]any{"reason": ReleasedReason, "retained_count": released},
+		})
+		for _, operation := range operations {
+			trace.Event("control.resumed", map[string]any{
+				"operation_id": operation.ID,
+				"action":       operation.Action,
+				"run_id":       operation.RunID,
+				"status":       StatusQueued,
+				"reason":       ReleasedReason,
+			})
+		}
+		trace.End(map[string]any{"retained_count": released}, nil)
+	}
+	e.log.Info("pausa global removida; operações de controle liberadas", "reason", ReleasedReason, "retained_count", released)
+	for _, operation := range operations {
+		e.log.Info("operação de controle liberada", "operation_id", operation.ID, "action", operation.Action, "reason", ReleasedReason, "retained_count", released)
 	}
 }
 
 func (e *Executor) execute(ctx context.Context, operation *Operation) {
 	opCtx, cancel := context.WithCancel(ctx)
 	watchDone := make(chan struct{})
-	go e.watchCancel(opCtx, operation.ID, cancel, watchDone)
+	go e.watchCancel(opCtx, operation.ID, operation.RunID, cancel, watchDone)
 	result, err := e.runOperation(opCtx, operation)
 	canceled := ctx.Err() != nil || errors.Is(err, context.Canceled) || opCtx.Err() != nil || e.ops.CancelRequested(operation.ID)
 	close(watchDone)
@@ -91,8 +190,8 @@ func (e *Executor) execute(ctx context.Context, operation *Operation) {
 	e.log.Info("operação de controle concluída", "operation_id", operation.ID, "action", operation.Action, "status", status)
 }
 
-func (e *Executor) watchCancel(ctx context.Context, operationID string, cancel context.CancelFunc, done <-chan struct{}) {
-	ticker := time.NewTicker(500 * time.Millisecond)
+func (e *Executor) watchCancel(ctx context.Context, operationID, runID string, cancel context.CancelFunc, done <-chan struct{}) {
+	ticker := time.NewTicker(e.cancelPoll)
 	defer ticker.Stop()
 	for {
 		select {
@@ -105,11 +204,15 @@ func (e *Executor) watchCancel(ctx context.Context, operationID string, cancel c
 				cancel()
 				return
 			}
+			e.ops.RenewLease(runID)
 		}
 	}
 }
 
 func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if e.operationRunner != nil {
+		return e.operationRunner(ctx, operation)
+	}
 	switch operation.Action {
 	case ActionResume:
 		return e.runResume(ctx, operation)
@@ -142,22 +245,18 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 }
 
 func (e *Executor) runResumeAll(ctx context.Context, operation *Operation) (map[string]any, error) {
-	if err := pause.Clear(e.cfg.DataDir()); err != nil {
-		return nil, err
-	}
 	candidates := ResumeCandidates(e.store)
 	results := make([]map[string]any, 0, len(candidates))
 	for _, runID := range candidates {
 		if err := ctx.Err(); err != nil {
-			return map[string]any{"cleared_pause": true, "runs": results}, err
+			return map[string]any{"runs": results}, err
 		}
 		outcome, runErr := e.runner.Resume(ctx, runID, e.options(operation.Args))
 		results = append(results, outcomeResult(outcome, runErr))
 	}
 	return map[string]any{
-		"cleared_pause": true,
-		"count":         len(results),
-		"runs":          results,
+		"count": len(results),
+		"runs":  results,
 	}, nil
 }
 
