@@ -325,9 +325,10 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"run_id":     map[string]any{"type": "string"},
 				"target":     map[string]any{"type": "string", "enum": []string{"intake", "spec", "plan"}, "description": "Artefato mais antigo invalidado"},
 				"feedback":   map[string]any{"type": "string", "description": "Refinamento humano"},
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por refine_preview"},
 				"auto":       map[string]any{"type": "boolean", "description": "Aprova gates automáticos após regenerar"},
 				"budget_usd": map[string]any{"type": "number", "minimum": 0},
-			}, "run_id", "target", "feedback"),
+			}, "run_id", "target", "feedback", "preview_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
