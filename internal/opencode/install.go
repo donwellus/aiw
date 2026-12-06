@@ -2,12 +2,15 @@ package opencode
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/donwellus/aiw/internal/install"
 )
 
 const CoordinatorVersion = "10"
@@ -21,36 +24,26 @@ var agentsInstructionsTemplate []byte
 //go:embed templates/opencode.jsonc
 var configTemplate string
 
-type InstallOptions struct {
-	Root   string
-	Global bool
-	Force  bool
-	Binary string
-}
+// Target implementa install.Target para o OpenCode.
+type Target struct{}
 
-type InstallResult struct {
-	AgentPath           string `json:"agent_path"`
-	ConfigPath          string `json:"config_path"`
-	InstructionsPath    string `json:"instructions_path"`
-	AgentChanged        bool   `json:"agent_changed"`
-	ConfigChanged       bool   `json:"config_changed"`
-	InstructionsChanged bool   `json:"instructions_changed"`
-	ConfigSkipped       bool   `json:"config_skipped,omitempty"`
-	AlreadyCurrent      bool   `json:"already_current,omitempty"`
-	Message             string `json:"message,omitempty"`
-}
+// NewTarget devolve o target OpenCode.
+func NewTarget() Target { return Target{} }
 
-type AgentStatus struct {
-	Path      string
-	Installed bool
-	Version   string
-	Current   bool
-}
+// Name devolve o identificador do target.
+func (Target) Name() string { return "opencode" }
 
-func Install(opts InstallOptions) (InstallResult, error) {
-	baseDir, configPath, err := paths(opts.Root, opts.Global)
+// Install grava o coordinator, as instruções compartilhadas e o
+// opencode.jsonc.
+func (Target) Install(ctx context.Context, root string, opts install.Options) (install.Result, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return install.Result{}, err
+		}
+	}
+	baseDir, configPath, err := paths(root, opts.Global)
 	if err != nil {
-		return InstallResult{}, err
+		return install.Result{}, err
 	}
 	binary := strings.TrimSpace(opts.Binary)
 	if binary == "" {
@@ -59,10 +52,10 @@ func Install(opts InstallOptions) (InstallResult, error) {
 			binary = "aiw"
 		}
 	}
-	result := InstallResult{}
+	result := install.Result{}
 	agentPath := filepath.Join(baseDir, "agents", "aiw-coordinator.md")
-	result.AgentPath = agentPath
-	result.ConfigPath = configPath
+	agent := install.FileResult{Kind: install.FileAgent, Label: "agente", Path: agentPath}
+	result.Files = append(result.Files, agent)
 	if err := os.MkdirAll(filepath.Dir(agentPath), 0o755); err != nil {
 		return result, err
 	}
@@ -79,10 +72,12 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		if err := os.WriteFile(agentPath, coordinatorTemplate, 0o644); err != nil {
 			return result, err
 		}
-		result.AgentChanged = true
+		result.Files[0].Changed = true
 	}
+
 	instructionsPath := filepath.Join(baseDir, "aiw-agents.md")
-	result.InstructionsPath = instructionsPath
+	instructions := install.FileResult{Kind: install.FileInstructions, Label: "instruções", Path: instructionsPath}
+	result.Files = append(result.Files, instructions)
 	existingInstructions, instructionsErr := os.ReadFile(instructionsPath)
 	if instructionsErr != nil && !os.IsNotExist(instructionsErr) {
 		return result, instructionsErr
@@ -96,12 +91,15 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		if err := os.WriteFile(instructionsPath, agentsInstructionsTemplate, 0o644); err != nil {
 			return result, err
 		}
-		result.InstructionsChanged = true
+		result.Files[1].Changed = true
 	}
+
 	config, err := renderConfig(binary, instructionsRef(configPath, instructionsPath))
 	if err != nil {
 		return result, err
 	}
+	configFile := install.FileResult{Kind: install.FileConfig, Label: "config", Path: configPath}
+	result.Files = append(result.Files, configFile)
 	existingConfig, configErr := os.ReadFile(configPath)
 	if configErr != nil && !os.IsNotExist(configErr) {
 		return result, configErr
@@ -114,38 +112,48 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
 			return result, err
 		}
-		result.ConfigChanged = true
+		result.Files[2].Changed = true
 	case bytes.Equal(existingConfig, []byte(config)):
 		result.AlreadyCurrent = true
 	default:
-		result.ConfigSkipped = true
+		result.Files[2].Preserved = true
 		result.Message = "opencode.jsonc existente preservado; use --force para substituir"
 	}
 	if result.Message == "" {
 		result.Message = "coordinator instalado"
 	}
+	if !opts.Global {
+		result.Hint = "commite .opencode/agents/aiw-coordinator.md, .opencode/aiw-agents.md e opencode.jsonc no repositório"
+	}
 	return result, nil
 }
 
-func Inspect(root string) (AgentStatus, error) {
-	baseDir, _, err := paths(root, false)
+// Inspect inspeciona o coordinator instalado.
+func (Target) Inspect(ctx context.Context, root string, opts install.Options) (install.Status, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return install.Status{}, err
+		}
+	}
+	baseDir, _, err := paths(root, opts.Global)
 	if err != nil {
-		return AgentStatus{}, err
+		return install.Status{}, err
 	}
 	path := filepath.Join(baseDir, "agents", "aiw-coordinator.md")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return AgentStatus{Path: path}, nil
+		return install.Status{Path: path, ExpectedVersion: CoordinatorVersion}, nil
 	}
 	if err != nil {
-		return AgentStatus{}, err
+		return install.Status{}, err
 	}
 	version := commentVersion(string(data))
-	return AgentStatus{
-		Path:      path,
-		Installed: true,
-		Version:   version,
-		Current:   bytes.Equal(data, coordinatorTemplate) && version == CoordinatorVersion,
+	return install.Status{
+		Path:            path,
+		Installed:       true,
+		Version:         version,
+		ExpectedVersion: CoordinatorVersion,
+		Current:         bytes.Equal(data, coordinatorTemplate) && version == CoordinatorVersion,
 	}, nil
 }
 

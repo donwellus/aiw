@@ -16,7 +16,7 @@ aiw daemon (executor assíncrono + workers)
 
 ## Três perfis
 
-O setup do `aiw opencode install` organiza três perfis em torno do AIW:
+O setup do `aiw install opencode` organiza três perfis em torno do AIW:
 
 - **Plan** e **Build** (as "mãos"): mantêm `bash`, `edit`, `webfetch` e os MCPs
   gerais para investigação, edição e validação. Só **leem** o control plane do
@@ -88,15 +88,28 @@ limite `max_concurrency` por engine continua valendo para ambos.
 ## 2. Configure o MCP
 
 ```bash
-aiw opencode install
+aiw install opencode
 ```
 
 O comando instala `.opencode/agents/aiw-coordinator.md`, grava as instruções
 compartilhadas de Plan/Build em `.opencode/aiw-agents.md` e cria/atualiza o
 `opencode.jsonc` com o MCP do aiw, `instructions` e as permissões de
-`agents.plan`/`agents.build`. Use `--force` para substituir arquivos existentes
-e `--global` para instalar em `~/.config/opencode` (o `aiw-agents.md` global é
-referenciado como `aiw-agents.md`). O comando registra:
+`agents.plan`/`agents.build`. Flags:
+
+- `--root <dir>` (flag persistente do CLI) aponta o projeto alvo; sem ela, o
+  diretório corrente é usado. O valor é usado como está, sem canonicalização de
+  raiz de worktree AIW.
+- `--global` instala nos caminhos globais do client e ignora `--root`; no
+  OpenCode, `~/.config/opencode` (o `aiw-agents.md` global é referenciado como
+  `aiw-agents.md`).
+- `--force` substitui arquivos gerenciados divergentes. Sem ele, agente ou
+  instruções divergentes geram erro e `opencode.jsonc` divergente é preservado
+  com orientação para usar `--force`.
+
+O install é client-only: não carrega `.aiw/config.yaml`, não altera engine,
+sources, telemetria ou daemon e funciona em um root sem `.aiw/`. Não há merge
+semântico do `opencode.jsonc` existente: ele é preservado ou substituído com
+`--force`. O comando registra:
 
 ```jsonc
 {

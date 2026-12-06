@@ -2,62 +2,116 @@ package opencode
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/donwellus/aiw/internal/install"
 )
+
+func mustFile(t *testing.T, result install.Result, kind install.FileKind) install.FileResult {
+	t.Helper()
+	file, ok := result.File(kind)
+	if !ok {
+		t.Fatalf("arquivo %s ausente no resultado: %+v", kind, result)
+	}
+	return file
+}
+
+func TestTargetName(t *testing.T) {
+	if got := (Target{}).Name(); got != "opencode" {
+		t.Fatalf("Name() = %q", got)
+	}
+}
 
 func TestInstallCreatesAgentAndConfig(t *testing.T) {
 	root := t.TempDir()
-	result, err := Install(InstallOptions{Root: root, Binary: "/usr/local/bin/aiw"})
+	result, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "/usr/local/bin/aiw"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.AgentChanged || !result.ConfigChanged {
+	agent := mustFile(t, result, install.FileAgent)
+	instructions := mustFile(t, result, install.FileInstructions)
+	config := mustFile(t, result, install.FileConfig)
+	if !agent.Changed || !instructions.Changed || !config.Changed {
 		t.Fatalf("result = %+v", result)
 	}
-	if !result.InstructionsChanged {
-		t.Fatalf("instructions não criadas: %+v", result)
+	if agent.Label != "agente" || instructions.Label != "instruções" || config.Label != "config" {
+		t.Fatalf("rótulos inesperados: %+v", result.Files)
 	}
-	instructions, err := os.ReadFile(result.InstructionsPath)
+	if result.AlreadyCurrent {
+		t.Fatalf("AlreadyCurrent deveria ser false: %+v", result)
+	}
+	if result.Message != "coordinator instalado" {
+		t.Fatalf("Message = %q", result.Message)
+	}
+	if !strings.Contains(result.Hint, "commite .opencode/agents/aiw-coordinator.md") {
+		t.Fatalf("Hint = %q", result.Hint)
+	}
+	agentData, err := os.ReadFile(agent.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(instructions, agentsInstructionsTemplate) {
-		t.Fatal("instruções instaladas divergem do template")
+	if !bytes.Equal(agentData, coordinatorTemplate) {
+		t.Fatal("agente instalado diverge do template")
 	}
-	agent, err := os.ReadFile(result.AgentPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agent), "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
+	if !strings.Contains(string(agentData), "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatal("marcador de versão ausente")
 	}
-	config, err := os.ReadFile(result.ConfigPath)
+	instructionsData, err := os.ReadFile(instructions.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(config), "/usr/local/bin/aiw") {
-		t.Fatalf("config sem binário: %s", config)
+	if !bytes.Equal(instructionsData, agentsInstructionsTemplate) {
+		t.Fatal("instruções instaladas divergem do template")
 	}
-	if !strings.Contains(string(config), `".opencode/aiw-agents.md"`) {
-		t.Fatalf("config sem instructions: %s", config)
+	configData, err := os.ReadFile(config.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(configData), "/usr/local/bin/aiw") {
+		t.Fatalf("config sem binário: %s", configData)
+	}
+	if !strings.Contains(string(configData), `".opencode/aiw-agents.md"`) {
+		t.Fatalf("config sem instructions: %s", configData)
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(config, &parsed); err != nil {
+	if err := json.Unmarshal(configData, &parsed); err != nil {
 		t.Fatalf("config não é JSON válido: %v", err)
 	}
 	if _, ok := parsed["agents"]; !ok {
-		t.Fatalf("config sem agents: %s", config)
+		t.Fatalf("config sem agents: %s", configData)
 	}
-	status, err := Inspect(root)
+	status, err := (Target{}).Inspect(context.Background(), root, install.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !status.Installed || !status.Current || status.Version != CoordinatorVersion {
 		t.Fatalf("status = %+v", status)
+	}
+	if status.ExpectedVersion != CoordinatorVersion {
+		t.Fatalf("ExpectedVersion = %q", status.ExpectedVersion)
+	}
+}
+
+func TestInspectMissing(t *testing.T) {
+	root := t.TempDir()
+	status, err := (Target{}).Inspect(context.Background(), root, install.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Installed || status.Current {
+		t.Fatalf("status = %+v", status)
+	}
+	if status.ExpectedVersion != CoordinatorVersion {
+		t.Fatalf("ExpectedVersion = %q", status.ExpectedVersion)
+	}
+	if status.Path != filepath.Join(root, ".opencode", "agents", "aiw-coordinator.md") {
+		t.Fatalf("Path = %q", status.Path)
 	}
 }
 
@@ -70,17 +124,21 @@ func TestInstallDoesNotOverwriteCustomAgentWithoutForce(t *testing.T) {
 	if err := os.WriteFile(path, []byte("custom"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(InstallOptions{Root: root, Binary: "aiw"}); err == nil {
+	_, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"})
+	if err == nil {
 		t.Fatal("instalação deveria falhar sem --force")
 	}
-	if _, err := Install(InstallOptions{Root: root, Binary: "aiw", Force: true}); err != nil {
+	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("erro sem path/--force: %v", err)
+	}
+	if _, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw", Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) == "custom" {
+	if !bytes.Equal(data, coordinatorTemplate) {
 		t.Fatal("agente customizado não foi substituído com --force")
 	}
 }
@@ -91,12 +149,19 @@ func TestInstallPreservesExistingConfigWithoutForce(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(`{"custom":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Install(InstallOptions{Root: root, Binary: "aiw"})
+	result, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.ConfigSkipped || result.ConfigChanged {
+	config := mustFile(t, result, install.FileConfig)
+	if !config.Preserved || config.Changed {
 		t.Fatalf("result = %+v", result)
+	}
+	if result.AlreadyCurrent {
+		t.Fatalf("AlreadyCurrent deveria ser false: %+v", result)
+	}
+	if !strings.Contains(result.Message, "--force") {
+		t.Fatalf("Message = %q", result.Message)
 	}
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -107,32 +172,59 @@ func TestInstallPreservesExistingConfigWithoutForce(t *testing.T) {
 	}
 }
 
+func TestInstallForceReplacesExistingConfig(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "opencode.jsonc")
+	if err := os.WriteFile(configPath, []byte(`{"custom":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw", Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := mustFile(t, result, install.FileConfig)
+	if !config.Changed || config.Preserved {
+		t.Fatalf("config = %+v", config)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) == `{"custom":true}` {
+		t.Fatal("config não foi substituída com --force")
+	}
+}
+
 func TestInstallGlobalUsesHomeConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	result, err := Install(InstallOptions{Global: true, Binary: "aiw"})
+	result, err := (Target{}).Install(context.Background(), "/root/ignorado", install.Options{Global: true, Binary: "aiw"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantBase := filepath.Join(home, ".config", "opencode")
-	if result.AgentPath != filepath.Join(wantBase, "agents", "aiw-coordinator.md") {
-		t.Fatalf("agent = %s", result.AgentPath)
+	if agent := mustFile(t, result, install.FileAgent); agent.Path != filepath.Join(wantBase, "agents", "aiw-coordinator.md") {
+		t.Fatalf("agent = %s", agent.Path)
 	}
-	if result.ConfigPath != filepath.Join(wantBase, "opencode.jsonc") {
-		t.Fatalf("config = %s", result.ConfigPath)
+	config := mustFile(t, result, install.FileConfig)
+	if config.Path != filepath.Join(wantBase, "opencode.jsonc") {
+		t.Fatalf("config = %s", config.Path)
 	}
-	if result.InstructionsPath != filepath.Join(wantBase, "aiw-agents.md") {
-		t.Fatalf("instructions = %s", result.InstructionsPath)
+	if instructions := mustFile(t, result, install.FileInstructions); instructions.Path != filepath.Join(wantBase, "aiw-agents.md") {
+		t.Fatalf("instructions = %s", instructions.Path)
 	}
-	config, err := os.ReadFile(result.ConfigPath)
+	if result.Hint != "" {
+		t.Fatalf("Hint global deveria ser vazio: %q", result.Hint)
+	}
+	configData, err := os.ReadFile(config.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(config), `"aiw-agents.md"`) {
-		t.Fatalf("config global sem referência relativa: %s", config)
+	if !strings.Contains(string(configData), `"aiw-agents.md"`) {
+		t.Fatalf("config global sem referência relativa: %s", configData)
 	}
-	if strings.Contains(string(config), ".opencode/aiw-agents.md") {
-		t.Fatalf("config global não deveria usar .opencode: %s", config)
+	if strings.Contains(string(configData), ".opencode/aiw-agents.md") {
+		t.Fatalf("config global não deveria usar .opencode: %s", configData)
 	}
 }
 
@@ -145,10 +237,10 @@ func TestInstallPreservesExistingInstructionsWithoutForce(t *testing.T) {
 	if err := os.WriteFile(path, []byte("custom"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(InstallOptions{Root: root, Binary: "aiw"}); err == nil {
+	if _, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"}); err == nil {
 		t.Fatal("instalação deveria falhar sem --force")
 	}
-	if _, err := Install(InstallOptions{Root: root, Binary: "aiw", Force: true}); err != nil {
+	if _, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw", Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -162,7 +254,7 @@ func TestInstallPreservesExistingInstructionsWithoutForce(t *testing.T) {
 
 func TestInstallOnlyCreatesCoordinatorAgent(t *testing.T) {
 	root := t.TempDir()
-	if _, err := Install(InstallOptions{Root: root, Binary: "aiw"}); err != nil {
+	if _, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, ".opencode", "agents"))
@@ -175,5 +267,40 @@ func TestInstallOnlyCreatesCoordinatorAgent(t *testing.T) {
 	instructions := filepath.Join(root, ".opencode", "aiw-agents.md")
 	if _, err := os.Stat(instructions); err != nil {
 		t.Fatalf("aiw-agents.md ausente fora de agents/: %v", err)
+	}
+}
+
+func TestInstallIdempotent(t *testing.T) {
+	root := t.TempDir()
+	first, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, kind := range []install.FileKind{install.FileAgent, install.FileInstructions, install.FileConfig} {
+		file := mustFile(t, first, kind)
+		if err := os.Chtimes(file.Path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.AlreadyCurrent {
+		t.Fatalf("AlreadyCurrent = false: %+v", second)
+	}
+	for _, kind := range []install.FileKind{install.FileAgent, install.FileInstructions, install.FileConfig} {
+		file := mustFile(t, second, kind)
+		if file.Changed || file.Preserved {
+			t.Fatalf("%s reescrito: %+v", kind, file)
+		}
+		info, err := os.Stat(file.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(old) {
+			t.Fatalf("%s foi reescrito (mtime %v)", kind, info.ModTime())
+		}
 	}
 }
