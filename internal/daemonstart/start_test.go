@@ -308,3 +308,41 @@ func TestBuildSpecControlWorkersValidates(t *testing.T) {
 		t.Fatalf("args sem control-workers: %v", spec.Args)
 	}
 }
+
+func TestStartRejectsInvalidCustomPrompt(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{
+		Root:          root,
+		DefaultSource: "folder",
+		Defaults: config.Defaults{
+			Workers:        1,
+			ControlWorkers: 1,
+			Interval:       config.Duration(time.Minute),
+		},
+		Sources: map[string]config.SourceConfig{
+			"folder": {Driver: "folder", Path: "./tasks"},
+		},
+	}
+	promptsDir := filepath.Join(root, ".aiw", "prompts")
+	if err := os.MkdirAll(promptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(promptsDir, "implement.md")
+	if err := os.WriteFile(promptPath, []byte("{{ .NaoExiste }}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Start(context.Background(), cfg, Options{Source: "folder"})
+	if err == nil {
+		t.Fatal("start com prompt inválido deveria falhar")
+	}
+	if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+		t.Fatalf("erro sem caminho/motivo: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cfg.DataDir(), "daemon.log")); !os.IsNotExist(statErr) {
+		t.Fatalf("log não deveria ser criado: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(cfg.DataDir(), "control", "daemon.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("daemon.json não deveria ser criado: %v", statErr)
+	}
+}

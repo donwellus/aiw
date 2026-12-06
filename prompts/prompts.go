@@ -9,6 +9,15 @@ import (
 //go:embed *.md
 var FS embed.FS
 
+// JudgeData é o dado de renderização do prompt eval-judge.
+type JudgeData struct {
+	TaskTitle       string
+	TaskDescription string
+	Rubric          string
+	Spec            string
+	Diff            string
+}
+
 type Data struct {
 	Task             source.Task
 	Repo             string

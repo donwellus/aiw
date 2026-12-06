@@ -73,6 +73,13 @@ func Run(ctx context.Context, suite *Suite, options Options) ([]Result, Summary,
 	if options.Base == nil {
 		return nil, Summary{}, fmt.Errorf("config base ausente")
 	}
+	// O conjunto de prompts é carregado e validado uma única vez por comando e
+	// usado por todos os casos e pelo eval-judge.
+	set, warnings, err := prompts.Load(options.Base.PromptDirectory("", ""))
+	prompts.LogWarnings(nil, warnings)
+	if err != nil {
+		return nil, Summary{}, err
+	}
 	outDir := options.OutDir
 	if outDir == "" {
 		outDir = filepath.Join(options.Base.DataDir(), "evals", time.Now().UTC().Format("20060102-150405"))
@@ -99,7 +106,7 @@ func Run(ctx context.Context, suite *Suite, options Options) ([]Result, Summary,
 	startAll := time.Now()
 	results := make([]Result, 0, len(suite.Cases))
 	for _, testCase := range suite.Cases {
-		result := runCase(ctx, suite, testCase, options, workRoot, absOut)
+		result := runCase(ctx, suite, testCase, options, workRoot, absOut, set)
 		if result.Status == "passed" {
 			summary.Passed++
 		} else {
@@ -132,7 +139,7 @@ func Run(ctx context.Context, suite *Suite, options Options) ([]Result, Summary,
 	return results, summary, nil
 }
 
-func runCase(ctx context.Context, suite *Suite, testCase Case, options Options, workRoot, outDir string) Result {
+func runCase(ctx context.Context, suite *Suite, testCase Case, options Options, workRoot, outDir string, set *prompts.Set) Result {
 	result := Result{CaseID: testCase.ID}
 	start := time.Now()
 	caseRoot := filepath.Join(workRoot, safeID(testCase.ID))
@@ -207,7 +214,7 @@ func runCase(ctx context.Context, suite *Suite, testCase Case, options Options, 
 		result.DurationMS = time.Since(start).Milliseconds()
 		return result
 	}
-	pipe := pipeline.New(cfg)
+	pipe := pipeline.NewWithPrompts(cfg, set)
 	run := runner.New(cfg, store, pipe)
 	engine := options.Engine
 	if testCase.Engine != "" {
@@ -470,30 +477,30 @@ func truncate(value string, max int) string {
 
 var judgeScorePattern = regexp.MustCompile(`(?im)^\s*SCORE:\s*([0-9]+(?:\.[0-9]+)?)\s*$`)
 
-type judgePromptData struct {
-	TaskTitle       string
-	TaskDescription string
-	Rubric          string
-	Spec            string
-	Diff            string
-}
-
 func runJudge(ctx context.Context, cfg *config.Config, pipe *pipeline.Pipeline, judge *JudgeConfig, task *source.Task, outcome runner.Outcome) (float64, string, float64, error) {
 	if outcome.Worktree == "" {
 		return 0, "", 0, errors.New("worktree ausente para o judge")
 	}
+	sel, ok := pipe.Prompts().Selected("eval-judge")
+	if !ok {
+		return 0, "", 0, errors.New("prompt eval-judge não encontrado")
+	}
+	if strings.TrimSpace(outcome.RunDir) != "" {
+		pipeline.AppendEventDir(outcome.RunDir, "prompt.selected", map[string]any{
+			"prompt": "eval-judge",
+			"source": string(sel.Source),
+			"path":   sel.Path,
+			"sha256": sel.SHA256,
+		})
+	}
 	spec, _ := os.ReadFile(filepath.Join(outcome.RunDir, "spec.md"))
 	diff, _ := os.ReadFile(filepath.Join(outcome.RunDir, "diff.patch"))
-	raw, err := prompts.FS.ReadFile("eval-judge.md")
-	if err != nil {
-		return 0, "", 0, err
-	}
-	tmpl, err := template.New("eval-judge").Option("missingkey=zero").Parse(string(raw))
+	tmpl, err := template.New("eval-judge").Option("missingkey=zero").Parse(sel.Body)
 	if err != nil {
 		return 0, "", 0, err
 	}
 	var promptBuffer bytes.Buffer
-	if err := tmpl.Execute(&promptBuffer, judgePromptData{
+	if err := tmpl.Execute(&promptBuffer, prompts.JudgeData{
 		TaskTitle:       task.Title,
 		TaskDescription: task.Description,
 		Rubric:          judge.Rubric,

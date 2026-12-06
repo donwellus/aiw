@@ -49,7 +49,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "status",
 			"title":       "Status do aiw",
-			"description": "Resumo do estado atual: pausa global, contagem por status, tarefas ativas, claims e alertas.",
+			"description": "Resumo do estado atual: pausa global, contagem por status, tarefas ativas (inclui failed/blocked), claims e alertas.",
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": readOnly,
 		},
@@ -1734,7 +1734,7 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 	active := make([]report.Task, 0)
 	for _, task := range built.Tasks {
 		switch task.Status {
-		case "running", "queued", "waiting_network", "pr_open", "paused", "needs_approval", "needs_input":
+		case "running", "queued", "waiting_network", "pr_open", "paused", "needs_approval", "needs_input", "failed", "blocked":
 			active = append(active, task)
 		}
 	}

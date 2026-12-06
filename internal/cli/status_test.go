@@ -280,3 +280,133 @@ func TestShowActiveIncludesWaitingNetwork(t *testing.T) {
 		t.Fatalf("saída sem waiting_network:\n%s", out.String())
 	}
 }
+
+func TestShowActiveIncludesFailed(t *testing.T) {
+	cfg := &config.Config{Root: t.TempDir()}
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pipeline.SaveRun(cfg, &pipeline.RunState{
+		ID:     "run-failed",
+		Status: "failed",
+		Stage:  "implement",
+		Error:  "falha simulada",
+		Task:   source.Task{Source: "folder", ExternalID: "101", Title: "Falhou"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "101", Status: "failed", RunID: "run-failed", Title: "Falhou"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := showActive(cmd, cfg, store, 300); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"101", "failed", "implement", "falha simulada", "run-failed", "ERRO"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("status não exibiu %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestStatusRowsShowRunError(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "101",
+		Source: "folder",
+		Status: "failed",
+		RunID:  "run-failed",
+	}}, map[string]*pipeline.RunState{
+		"run-failed": {ID: "run-failed", Status: "failed", Stage: "implement", Error: "falha simulada"},
+	})
+	if len(rows) != 1 || rows[0].Error != "falha simulada" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	var out strings.Builder
+	renderStatusTable(&out, rows, 300)
+	if !strings.Contains(out.String(), "ERRO") || !strings.Contains(out.String(), "falha simulada") {
+		t.Fatalf("tabela sem coluna/erro:\n%s", out.String())
+	}
+
+	withoutError := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "102",
+		Source: "folder",
+		Status: "failed",
+		RunID:  "run-failed",
+	}}, map[string]*pipeline.RunState{
+		"run-failed": {ID: "run-failed", Status: "failed", Stage: "implement"},
+	})
+	var control strings.Builder
+	renderStatusTable(&control, withoutError, 300)
+	if strings.Contains(control.String(), "ERRO") {
+		t.Fatalf("coluna ERRO apareceu sem erro:\n%s", control.String())
+	}
+}
+
+func TestShowActiveIncludesBlocked(t *testing.T) {
+	cfg := &config.Config{Root: t.TempDir()}
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "102", Status: "blocked", DependsOn: []string{"101"}, Title: "Bloqueada"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := showActive(cmd, cfg, store, 300); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "blocked") {
+		t.Fatalf("saída sem blocked:\n%s", out.String())
+	}
+}
+
+func TestShowActiveFailedDisappearsAfterTerminal(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string
+	}{
+		{name: "succeeded", status: "succeeded"},
+		{name: "canceled", status: "canceled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Root: t.TempDir()}
+			store, err := state.Open(cfg.StateDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Put(state.TaskRecord{Source: "folder", ID: "103", Status: "failed", Title: "Falhou"}); err != nil {
+				t.Fatal(err)
+			}
+			cmd := &cobra.Command{}
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			if err := showActive(cmd, cfg, store, 300); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "103") {
+				t.Fatalf("failed ausente da lista ativa:\n%s", out.String())
+			}
+
+			if err := store.Put(state.TaskRecord{Source: "folder", ID: "103", Status: tc.status, Title: "Falhou"}); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			if err := showActive(cmd, cfg, store, 300); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), "103") {
+				t.Fatalf("%s ainda aparece na lista ativa:\n%s", tc.status, out.String())
+			}
+			if !strings.Contains(out.String(), "nenhuma tarefa em andamento") {
+				t.Fatalf("mensagem de lista vazia ausente:\n%s", out.String())
+			}
+		})
+	}
+}

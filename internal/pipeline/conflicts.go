@@ -138,7 +138,7 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	data.ConflictFiles = strings.Join(conflicts, "\n")
 	data.ConflictPath = p.workArtifact(run, fmt.Sprintf("conflict-round-%d.md", round))
 	data.ConflictRound = round
-	prompt, err := p.render("conflict-correct", data)
+	prompt, err := p.renderPrompt(run, "conflict-correct", data)
 	if err != nil {
 		p.abortMerge(ctx, wt)
 		return onFail(err)

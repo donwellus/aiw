@@ -98,6 +98,35 @@ flowchart TB
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
+## Prompts customizados por repositório
+
+Cada repositório de atuação pode sobrescrever os 12 prompts embutidos em
+`<repo>/.aiw/prompts/<nome>.md`. O conjunto é carregado e validado no início do
+processo e é imutável; alterações exigem restart do processo.
+
+- Precedência: `--repo` > `repo_path` da source ativa > raiz do projeto.
+- Precedência de conteúdo: `custom > embedded`; arquivo ausente cai no
+  embedded; arquivo custom inválido ou vazio falha sem fallback silencioso.
+- Nomes aceitos: `intake`, `requirements`, `spec-validator`, `architect`,
+  `plan-validator`, `implement`, `review`, `correct`, `ci-correct`,
+  `conflict-correct`, `external-correct`, `eval-judge`.
+- Prompts de estágio usam `prompts.Data`; `eval-judge` usa `prompts.JudgeData`.
+- `.md` fora da allowlist é ignorado com warning; não há varredura recursiva.
+- Cada render grava `prompt.selected` em `events.jsonl` apenas com `prompt`,
+  `source`, `path` e `sha256` (sem o conteúdo renderizado).
+
+Exemplo:
+
+```bash
+aiw --root . init           # cria .aiw/prompts/README.md
+printf 'Implemente com testes.\n\nTarefa: {{.Task.Title}}\n' > .aiw/prompts/implement.md
+aiw --root . run --task tasks/001-exemplo.md --engine fake
+```
+
+Referência completa: [`docs/prompts/README.md`](docs/prompts/README.md).
+Como `.aiw/` é ignorado pelo `.gitignore`, prompts customizados são locais nesta
+entrega; a documentação canônica é versionada em `docs/prompts/README.md`.
+
 ## Requisitos
 
 - Go 1.26.11+ (toolchain baixado automaticamente por versões recentes do Go)
@@ -155,7 +184,7 @@ aiw resume <run-id>
 | `aiw pause <run-id>` | pausa uma execução |
 | `aiw release <run-id>` | libera claim/estado de uma execução morta |
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
-| `aiw status [run-id]` | sem id: tarefas em andamento; com id: estado, estágios e custo |
+| `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>]` | relatório read-only de todas as tarefas, custos, claims e alertas |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
 | `aiw merge <run-id>` | mergeia PR existente ou faz entrega local |
@@ -175,13 +204,13 @@ aiw list --all                # inbox + doing + done + failed
 aiw list --all --status succeeded
 aiw list --all --status needs_input
 aiw list --all --json
-aiw status                    # apenas o que está em andamento
+aiw status                    # tarefas em andamento/abertas (inclui failed e blocked)
 ```
 
 - `aiw list` sem `--all` é a fila de entrada; `doing/`, `done/` e `failed/` ficam fora.
 - `--all` (fonte `folder`) mostra tudo com colunas `STATUS` e `LOCAL`.
 - Status vem do estado por tarefa; localização (`inbox/doing/done/failed`) serve de fallback para tarefas antigas sem registro.
-- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `aiw status <run-id>` detalha uma execução. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`.
+- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input/blocked/failed; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `failed` permanece visível até resume/rerun, cancel ou `close_issue`, **sem auto-retry**. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados; quando há `run.Error`, a coluna opcional `ERRO` mostra o erro da run se a largura permitir. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`. `aiw status <run-id>` detalha uma execução.
 - Tarefas na fila do `work`/daemon aparecem como `queued` e sobrevivem a um restart: o próximo ciclo as reencontra e processa.
 - `aiw runs` mostra só a run atual de cada tarefa; tarefas queued/todo não exibem a run cancelada antiga como atual. `aiw runs --all` inclui tentativas antigas e marca `SUPERSEDIDA POR`.
 - Aliases `folder`/`wave-*` apontando para a mesma pasta compartilham o claim canônico `folder:<pasta>:<id>`, evitando runs duplicadas.
@@ -253,7 +282,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - Configuração: `aiw_config_get`/`aiw_config_preview` são leitura;
   `aiw_config_apply` exige `preview_id`, `confirm=true`, motivo e confirmação no
   OpenCode. O restart do daemon é uma etapa separada via `aiw_daemon_restart`.
-- `aiw_status` inclui `needs_approval` na lista ativa, com autor e motivo.
+- `aiw_status` inclui `needs_approval`, `failed` e `blocked` na lista ativa; itens
+  `failed` trazem `stage`, `error` e `run_id` e não são retomados
+  automaticamente.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   `needs_approval` (autor/motivo) e demais buckets,
   operações de controle e capacidade real (`worker_slots` × runs ativas).

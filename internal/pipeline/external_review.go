@@ -100,7 +100,7 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	data.ExternalPath = p.workArtifact(run, fmt.Sprintf("external-review-round-%d.md", round))
 	data.ExternalRound = round
 	p.writeWork(run, fmt.Sprintf("external-review-feedback-round-%d.md", round), externalFeedbackText(pending))
-	prompt, err := p.render("external-correct", data)
+	prompt, err := p.renderPrompt(run, "external-correct", data)
 	if err != nil {
 		return externalReviewOutcome{Handled: true}, err
 	}
