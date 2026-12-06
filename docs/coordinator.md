@@ -93,8 +93,8 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
-| `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
+| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
@@ -142,6 +142,7 @@ Controle:
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
+| `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual — confirmação no OpenCode |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source — confirmação no OpenCode |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun — confirmação no OpenCode |
@@ -250,7 +251,7 @@ Coordenador:
 ## Segurança
 
 - O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `sync_branch`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
+- `refine`, `close_issue`, `approve_issue`, `ci_decision`, `unpause`, `merge`, `sync_branch`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.
@@ -285,6 +286,11 @@ Coordenador:
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
   `closed=false`, aguarde o cancelamento e tente novamente; não feche issue com
   PR aberto.
+- Com política de coleta `manual`, a issue aparece em `needs_approval` (autor e
+  motivo no `aiw_situation`/`aiw_status`). Após confirmação humana, use
+  `aiw_approve_issue` com `issue_id` e `confirm=true`; ele adiciona
+  `aiw:approved` e os labels base, e o próximo ciclo coleta a issue. `deny`
+  prevalece mesmo com o label.
 - Em falha de CI, o worker de delivery pode corrigir código/testes dentro dos
   guardrails. Se a run pausar, use `aiw_ci_status` para mostrar o blocker e
   `aiw_ci_decision` só após confirmação humana; o coordinator não edita nem

@@ -43,6 +43,7 @@ func (r *Runner) MarkQueued(candidates []Candidate) error {
 			DependsOn:   source.NormalizeDependencies(candidate.Task.DependsOn),
 			Status:      "queued",
 			ContentHash: candidate.Task.ContentHash,
+			Author:      candidate.Task.Author,
 		}); err != nil {
 			return err
 		}
@@ -140,6 +141,38 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 				continue
 			}
 		}
+		if authorizer, ok := src.(source.Authorizer); ok && authorizer.CollectionPolicyEnabled() {
+			decision, authErr := authorizer.Authorize(ctx, task)
+			if authErr != nil {
+				r.warn("falha na política de coleta", "task", task.ExternalID, "error", authErr)
+			}
+			decision = normalizeCollectionDecision(decision)
+			applyCollectionMeta(task, decision)
+			switch decision.Decision {
+			case "manual":
+				if err := r.recordCollectionDecision(task, decision, "needs_approval"); err != nil {
+					r.warn("falha ao registrar needs_approval", "task", task.ExternalID, "error", err)
+				}
+				skips = append(skips, Outcome{
+					TaskID: task.ExternalID,
+					Title:  task.Title,
+					Status: "needs_approval",
+					Reason: decision.Reason,
+				})
+				continue
+			case "deny":
+				if err := r.recordCollectionDecision(task, decision, "denied"); err != nil {
+					r.warn("falha ao registrar denied", "task", task.ExternalID, "error", err)
+				}
+				skips = append(skips, Outcome{
+					TaskID: task.ExternalID,
+					Title:  task.Title,
+					Status: "denied",
+					Reason: decision.Reason,
+				})
+				continue
+			}
+		}
 		if pr, ok := prByTask[task.ExternalID]; ok {
 			if err := r.markPROpen(task, pr); err != nil {
 				r.pipe.Log.Warn("falha ao registrar PR aberto", "task", task.ExternalID, "error", err)
@@ -225,6 +258,61 @@ func (r *Runner) clearBlocked(task *source.Task) error {
 	record.Status = "todo"
 	record.BlockedBy = nil
 	record.BlockedReason = ""
+	return r.store.Put(record)
+}
+
+func (r *Runner) warn(message string, args ...any) {
+	if r.pipe == nil || r.pipe.Log == nil {
+		return
+	}
+	r.pipe.Log.Warn(message, args...)
+}
+
+func normalizeCollectionDecision(decision source.CollectionDecision) source.CollectionDecision {
+	if strings.TrimSpace(decision.Decision) == "" {
+		decision.Decision = "manual"
+	}
+	if strings.TrimSpace(decision.Reason) == "" {
+		decision.Reason = "coleta exige aprovação manual"
+	}
+	return decision
+}
+
+func applyCollectionMeta(task *source.Task, decision source.CollectionDecision) {
+	if task == nil {
+		return
+	}
+	if task.ProviderMeta == nil {
+		task.ProviderMeta = map[string]string{}
+	}
+	task.ProviderMeta[source.MetaAuthorPermission] = decision.Permission
+	task.ProviderMeta[source.MetaCollectionLevel] = decision.Level
+	task.ProviderMeta[source.MetaCollectionDecision] = decision.Decision
+	task.ProviderMeta[source.MetaCollectionReason] = decision.Reason
+}
+
+func (r *Runner) recordCollectionDecision(task *source.Task, decision source.CollectionDecision, status string) error {
+	record := state.TaskRecord{
+		Key:            task.ClaimKey,
+		Source:         task.Source,
+		ID:             task.ExternalID,
+		Title:          task.Title,
+		DependsOn:      source.NormalizeDependencies(task.DependsOn),
+		Status:         status,
+		ContentHash:    task.ContentHash,
+		Author:         task.Author,
+		ApprovalReason: decision.Reason,
+	}
+	if current, found := r.lookupRecord(task); found {
+		record.Key = firstNonEmpty(record.Key, current.Key)
+		record.Title = firstNonEmpty(record.Title, current.Title)
+		if len(record.DependsOn) == 0 {
+			record.DependsOn = append([]string(nil), current.DependsOn...)
+		}
+		if record.ContentHash == "" {
+			record.ContentHash = current.ContentHash
+		}
+	}
 	return r.store.Put(record)
 }
 
