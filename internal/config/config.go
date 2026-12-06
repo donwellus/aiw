@@ -70,6 +70,7 @@ type Defaults struct {
 	MaxReviewRounds int      `yaml:"max_review_rounds"`
 	MaxGateRounds   int      `yaml:"max_gate_rounds"`
 	Workers         int      `yaml:"workers"`
+	ControlWorkers  int      `yaml:"control_workers"`
 	ClaimTTL        Duration `yaml:"claim_ttl"`
 }
 
@@ -130,6 +131,7 @@ type DeliveryConfig struct {
 	MaxFixRounds      int      `yaml:"max_fix_rounds"`
 	CIFix             *bool    `yaml:"ci_fix"`
 	CIFixChecks       []string `yaml:"ci_fix_checks"`
+	CIFixTestFiles    []string `yaml:"ci_fix_test_files"`
 	MaxCIFixRounds    int      `yaml:"max_ci_fix_rounds"`
 	MergeConcurrency  int      `yaml:"merge_concurrency"`
 	ExternalReview    string   `yaml:"external_review"`
@@ -157,6 +159,10 @@ func (d DeliveryConfig) CIFixEnabled() bool {
 		return false
 	}
 	return *d.CIFix
+}
+
+type SelfUpdateConfig struct {
+	Repo string `yaml:"repo"`
 }
 
 type IntakeConfig struct {
@@ -289,6 +295,7 @@ type Config struct {
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
+	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 
 	Path string `yaml:"-"`
 	Root string `yaml:"-"`
@@ -383,6 +390,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Defaults.Workers == 0 {
 		c.Defaults.Workers = 2
+	}
+	if c.Defaults.ControlWorkers <= 0 {
+		c.Defaults.ControlWorkers = 1
 	}
 	if c.Defaults.ClaimTTL == 0 {
 		c.Defaults.ClaimTTL = Duration(2 * time.Hour)
@@ -511,6 +521,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("delivery.resolve_conflicts inválido %q (use auto ou off)", c.Delivery.ResolveConflicts)
 	}
 	if err := validateCheckPatterns(c.Delivery.CIFixChecks); err != nil {
+		return err
+	}
+	if err := validateCIFixTestPatterns(c.Delivery.CIFixTestFiles); err != nil {
 		return err
 	}
 	return nil
