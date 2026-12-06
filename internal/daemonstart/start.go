@@ -16,6 +16,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/worktree"
+	"github.com/donwellus/aiw/prompts"
 )
 
 const DefaultTimeout = 60 * time.Second
@@ -60,6 +61,17 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 	}
 	if stale, ok := control.ReadDaemonInfo(cfg); ok && stale.PID > 0 && processAlive(stale.PID) {
 		return nil, fmt.Errorf("processo %d está registrado como daemon, mas o heartbeat está expirado; use aiw daemon restart", stale.PID)
+	}
+	// Valida o conjunto de prompts antes de qualquer efeito colateral do start
+	// (limpar drain, criar log ou spawnar o processo filho).
+	resolved, err := ResolveOptions(cfg, options)
+	if err != nil {
+		return nil, err
+	}
+	_, warnings, err := prompts.Load(cfg.PromptDirectory(resolved.Source, resolved.Repo))
+	prompts.LogWarnings(nil, warnings)
+	if err != nil {
+		return nil, err
 	}
 	// Sem daemon ativo, qualquer drain é resíduo de crash/stop abortado.
 	_ = draining.Clear(cfg.DataDir())

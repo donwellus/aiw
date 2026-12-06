@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -17,6 +18,7 @@ import (
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/worktree"
+	"github.com/donwellus/aiw/prompts"
 )
 
 var Version = "dev"
@@ -234,6 +236,16 @@ func writeJSONFile(path string, value any) error {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// loadPromptSet carrega e valida o conjunto de prompts do repositório de
+// atuação, logando warnings de nomes desconhecidos. Em erro, nenhum trabalho
+// deve ser iniciado.
+func loadPromptSet(cmd *cobra.Command, cfg *config.Config, source, repo string) (*prompts.Set, error) {
+	set, warnings, err := prompts.Load(cfg.PromptDirectory(source, repo))
+	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
+	prompts.LogWarnings(logger, warnings)
+	return set, err
 }
 
 func closeTelemetry(p *pipeline.Pipeline) {

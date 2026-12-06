@@ -36,7 +36,7 @@ func TestCICorrectPromptIncludesHumanFeedback(t *testing.T) {
 	}
 	ciCorrectDeliveryFeedback(t, cfg.RunsDir(), run.ID)
 
-	prompt, err := p.render("ci-correct", p.promptData(run))
+	prompt, err := p.renderPrompt(run, "ci-correct", p.promptData(run))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestCICorrectPromptWithoutHumanFeedback(t *testing.T) {
 		Worktree: t.TempDir(),
 	}
 
-	prompt, err := p.render("ci-correct", p.promptData(run))
+	prompt, err := p.renderPrompt(run, "ci-correct", p.promptData(run))
 	if err != nil {
 		t.Fatal(err)
 	}

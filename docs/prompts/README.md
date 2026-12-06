@@ -1,0 +1,171 @@
+# Prompts customizados por repositório
+
+Este diretório permite sobrescrever os prompts embutidos do AIW por
+repositório. O conjunto é carregado e validado no início do processo do daemon
+ou do comando, é imutável durante toda a vida do processo e é usado tanto pelos
+estágios quanto pelo eval-judge.
+
+## Caminho
+
+O AIW procura os prompts em:
+
+    <repositório-de-atuação>/.aiw/prompts/<nome>.md
+
+A precedência do repositório de atuação é única para todos os entrypoints:
+
+1. --repo explícito;
+2. repo_path da source ativa;
+3. a raiz do projeto (Root).
+
+Sem --repo, vale repo_path da source; sem repo_path, vale a raiz do projeto. O
+repo da tarefa (frontmatter repo:, label repo:<nome> ou workspace.default_repo)
+não participa desta resolução nesta entrega.
+
+## Precedência
+
+- arquivo custom presente e válido: substitui o prompt embutido;
+- arquivo ausente: usa o prompt embutido;
+- arquivo custom inválido ou vazio: o processo falha, sem fallback silencioso.
+
+## Nomes permitidos
+
+Somente estes 12 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
+
+| Nome | Arquivo |
+|---|---|
+| intake | intake.md |
+| requirements | requirements.md |
+| spec-validator | spec-validator.md |
+| architect | architect.md |
+| plan-validator | plan-validator.md |
+| implement | implement.md |
+| review | review.md |
+| correct | correct.md |
+| ci-correct | ci-correct.md |
+| conflict-correct | conflict-correct.md |
+| external-correct | external-correct.md |
+| eval-judge | eval-judge.md |
+
+Qualquer .md fora desta lista (por exemplo README.md ou foo.md) é ignorado com
+um warning e não impede o carregamento. Arquivos que não terminam em .md são
+ignorados silenciosamente. Subdiretórios não são varridos recursivamente.
+
+## Validação
+
+Todo prompt selecionado (custom ou embutido) é validado no carregamento:
+
+1. o template precisa ser sintaticamente válido;
+2. a execução com o dado zero da estrutura correspondente não pode referenciar
+   campos inexistentes.
+
+Prompts de estágio usam prompts.Data. Somente eval-judge usa
+prompts.JudgeData. Conteúdo vazio ou apenas whitespace é rejeitado. A mensagem
+de erro contém o caminho absoluto do arquivo e o motivo.
+
+## Campos de prompts.Data
+
+Os 11 prompts de estágio recebem prompts.Data. Campos disponíveis:
+
+| Campo |
+|---|
+| prompts.Data.Task |
+| prompts.Data.Repo |
+| prompts.Data.Worktree |
+| prompts.Data.RunDir |
+| prompts.Data.Stage |
+| prompts.Data.IntakePath |
+| prompts.Data.QuestionsPath |
+| prompts.Data.SpecPath |
+| prompts.Data.SpecReviewPath |
+| prompts.Data.PlanPath |
+| prompts.Data.PlanReviewPath |
+| prompts.Data.ImplementPath |
+| prompts.Data.ReviewPath |
+| prompts.Data.CorrectionPath |
+| prompts.Data.DiffPath |
+| prompts.Data.TestLogPath |
+| prompts.Data.TestLog |
+| prompts.Data.Diff |
+| prompts.Data.Feedback |
+| prompts.Data.HumanFeedback |
+| prompts.Data.ReviewRound |
+| prompts.Data.ExternalFeedback |
+| prompts.Data.ExternalPath |
+| prompts.Data.ExternalRound |
+| prompts.Data.ConflictFiles |
+| prompts.Data.ConflictPath |
+| prompts.Data.ConflictRound |
+| prompts.Data.CICheck |
+| prompts.Data.CIFailure |
+| prompts.Data.CIFailurePath |
+| prompts.Data.CIFixPath |
+| prompts.Data.CIFixRound |
+| prompts.Data.Attachments |
+| prompts.Data.TestCommands |
+
+Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
+.Task.Description e .Task.ExternalID.
+
+## Campos de prompts.JudgeData
+
+O prompt eval-judge recebe prompts.JudgeData. Campos disponíveis:
+
+| Campo |
+|---|
+| prompts.JudgeData.TaskTitle |
+| prompts.JudgeData.TaskDescription |
+| prompts.JudgeData.Rubric |
+| prompts.JudgeData.Spec |
+| prompts.JudgeData.Diff |
+
+Campos de prompts.Data não valem para eval-judge e vice-versa.
+
+## Exemplo de implement.md
+
+    Implemente a tarefa abaixo seguindo a especificação e o plano.
+
+    Tarefa: {{.Task.Title}}
+    Descrição:
+    {{.Task.Description}}
+
+    Repositório: {{.Repo}}
+    Especificação: {{.SpecPath}}
+    Plano: {{.PlanPath}}
+
+## Exemplo de eval-judge.md
+
+    Avalie a mudança com ceticismo.
+
+    Tarefa: {{.TaskTitle}}
+    Descrição:
+    {{.TaskDescription}}
+
+    Rubrica:
+    {{.Rubric}}
+
+    Especificação:
+    {{.Spec}}
+
+    Diff:
+    {{.Diff}}
+
+    Termine com uma única linha: SCORE: <número de 0 a 10>
+
+## Auditoria
+
+Cada renderização grava um evento prompt.selected em events.jsonl com apenas
+metadados: prompt (nome), source (embedded ou custom), path e sha256 dos bytes
+crus do template. O corpo renderizado não é gravado.
+
+## Restart
+
+O conjunto é imutável desde o início do processo. Alterações nos arquivos deste
+diretório só passam a valer após restart do processo (aiw daemon restart para um
+daemon em background, ou uma nova execução para aiw run/work/eval).
+
+## Versionamento
+
+O diretório .aiw/ é ignorado pelo .gitignore do projeto. Nesta entrega, prompts
+customizados são locais e não versionados. Para repositórios já inicializados,
+copie docs/prompts/README.md de um checkout do AIW para .aiw/prompts/README.md
+em vez de rodar aiw init --force, que também sobrescreve a config.

@@ -158,6 +158,10 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			set, err := loadPromptSet(cmd, cfg, sourceName, repoFlag)
+			if err != nil {
+				return err
+			}
 			_ = draining.Reconcile(cfg.DataDir(), os.Getpid())
 			if workers == 0 {
 				workers = cfg.Defaults.Workers
@@ -174,7 +178,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if interval <= 0 {
 				return fmt.Errorf("--interval precisa ser > 0")
 			}
-			p := pipeline.New(cfg)
+			p := pipeline.NewWithPrompts(cfg, set)
 			defer closeTelemetry(p)
 			if engineName != "" {
 				if _, err := p.Engines.Get(engineName); err != nil {

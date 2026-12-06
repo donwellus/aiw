@@ -37,10 +37,14 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			set, err := loadPromptSet(cmd, cfg, sourceName, repoFlag)
+			if err != nil {
+				return err
+			}
 			if pause.Active(cfg.DataDir()) {
 				return errors.New("pausa global ativa; use aiw resume --all")
 			}
-			p := pipeline.New(cfg)
+			p := pipeline.NewWithPrompts(cfg, set)
 			defer closeTelemetry(p)
 			if engineName != "" {
 				if _, err := p.Engines.Get(engineName); err != nil {

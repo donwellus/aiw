@@ -122,7 +122,7 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	data.CIFailurePath = p.workArtifact(run, logName)
 	data.CIFixPath = fixPath
 	data.CIFixRound = state.Rounds
-	prompt, err := p.render("ci-correct", data)
+	prompt, err := p.renderPrompt(run, "ci-correct", data)
 	if err != nil {
 		return false, err
 	}

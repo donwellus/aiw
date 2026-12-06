@@ -98,6 +98,35 @@ flowchart TB
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
+## Prompts customizados por repositório
+
+Cada repositório de atuação pode sobrescrever os 12 prompts embutidos em
+`<repo>/.aiw/prompts/<nome>.md`. O conjunto é carregado e validado no início do
+processo e é imutável; alterações exigem restart do processo.
+
+- Precedência: `--repo` > `repo_path` da source ativa > raiz do projeto.
+- Precedência de conteúdo: `custom > embedded`; arquivo ausente cai no
+  embedded; arquivo custom inválido ou vazio falha sem fallback silencioso.
+- Nomes aceitos: `intake`, `requirements`, `spec-validator`, `architect`,
+  `plan-validator`, `implement`, `review`, `correct`, `ci-correct`,
+  `conflict-correct`, `external-correct`, `eval-judge`.
+- Prompts de estágio usam `prompts.Data`; `eval-judge` usa `prompts.JudgeData`.
+- `.md` fora da allowlist é ignorado com warning; não há varredura recursiva.
+- Cada render grava `prompt.selected` em `events.jsonl` apenas com `prompt`,
+  `source`, `path` e `sha256` (sem o conteúdo renderizado).
+
+Exemplo:
+
+```bash
+aiw --root . init           # cria .aiw/prompts/README.md
+printf 'Implemente com testes.\n\nTarefa: {{.Task.Title}}\n' > .aiw/prompts/implement.md
+aiw --root . run --task tasks/001-exemplo.md --engine fake
+```
+
+Referência completa: [`docs/prompts/README.md`](docs/prompts/README.md).
+Como `.aiw/` é ignorado pelo `.gitignore`, prompts customizados são locais nesta
+entrega; a documentação canônica é versionada em `docs/prompts/README.md`.
+
 ## Requisitos
 
 - Go 1.26.11+ (toolchain baixado automaticamente por versões recentes do Go)
