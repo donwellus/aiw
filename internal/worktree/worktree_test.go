@@ -462,3 +462,145 @@ func TestCommitRejectsDependencySymlink(t *testing.T) {
 		t.Fatal("commit com symlink node_modules deveria falhar")
 	}
 }
+
+func TestWorktreeRebaseCleanAndReset(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+	wtPath := filepath.Join(t.TempDir(), "wt-rebase")
+	runGit(t, repo, "worktree", "add", "-b", "feature", wtPath, base)
+	if err := os.WriteFile(filepath.Join(wtPath, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wtPath, "add", "-A")
+	runGit(t, wtPath, "commit", "-m", "feature")
+	if err := os.WriteFile(filepath.Join(repo, "main.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main")
+
+	wt := &Worktree{Repo: repo, Path: wtPath, Branch: "feature"}
+	conflicts, err := wt.Rebase(ctx, "main")
+	if err != nil {
+		t.Fatalf("rebase: %v", err)
+	}
+	if len(conflicts) != 0 {
+		t.Fatalf("conflicts = %+v", conflicts)
+	}
+	head, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains, err := wt.Contains(ctx, strings.TrimSpace(runGit(t, repo, "rev-parse", "main")))
+	if err != nil || !contains {
+		t.Fatalf("rebase não incluiu main: contains=%v err=%v", contains, err)
+	}
+	if err := wt.ResetHard(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	resetHead, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resetHead != base || resetHead == head {
+		t.Fatalf("reset head = %s, base = %s, rebased = %s", resetHead, base, head)
+	}
+}
+
+func TestWorktreeRebaseConflictAbort(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "base conflict file")
+	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+	wtPath := filepath.Join(t.TempDir(), "wt-rebase-conflict")
+	runGit(t, repo, "worktree", "add", "-b", "feature", wtPath, base)
+	if err := os.WriteFile(filepath.Join(wtPath, "conflict.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wtPath, "add", "-A")
+	runGit(t, wtPath, "commit", "-m", "feature change")
+	if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main change")
+
+	wt := &Worktree{Repo: repo, Path: wtPath, Branch: "feature"}
+	conflicts, err := wt.Rebase(ctx, "main")
+	if err != nil {
+		t.Fatalf("rebase com conflito não deve retornar erro: %v", err)
+	}
+	if len(conflicts) == 0 || conflicts[0] != "conflict.txt" {
+		t.Fatalf("conflicts = %+v", conflicts)
+	}
+	if err := wt.AbortRebase(ctx); err != nil {
+		t.Fatalf("abort rebase: %v", err)
+	}
+	if err := wt.ResetHard(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if head, err := wt.Head(ctx); err != nil || head != base {
+		t.Fatalf("head = %s err=%v, esperado %s", head, err, base)
+	}
+}
+
+func TestWorktreePushForceWithLeaseAndLogOneline(t *testing.T) {
+	ctx := context.Background()
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	runGit(t, t.TempDir(), "init", "--bare", origin)
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", origin)
+	runGit(t, repo, "push", "-u", "origin", "main")
+	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+
+	wtPath := filepath.Join(t.TempDir(), "wt-push")
+	runGit(t, repo, "worktree", "add", "-b", "feature", wtPath, base)
+	wt := &Worktree{Repo: repo, Path: wtPath, Branch: "feature"}
+	if err := wt.Push(ctx); err != nil {
+		t.Fatalf("push inicial: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "one.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wtPath, "add", "-A")
+	runGit(t, wtPath, "commit", "-m", "one")
+	first, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "one.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wtPath, "add", "-A")
+	runGit(t, wtPath, "commit", "--amend", "-m", "two")
+	second, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("amend não reescreveu o commit")
+	}
+	if err := wt.PushForceWithLease(ctx); err != nil {
+		t.Fatalf("force-with-lease: %v", err)
+	}
+	remote := strings.TrimSpace(runGit(t, repo, "ls-remote", "origin", "refs/heads/feature"))
+	if fields := strings.Fields(remote); len(fields) == 0 || fields[0] != second {
+		t.Fatalf("remote = %q, esperado %s", remote, second)
+	}
+	commits, err := wt.LogOneline(ctx, base, second, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 1 || !strings.Contains(commits[0], "two") {
+		t.Fatalf("commits = %+v", commits)
+	}
+	limited, err := wt.LogOneline(ctx, base, second, 0)
+	if err != nil || len(limited) != 1 {
+		t.Fatalf("limited = %+v err=%v", limited, err)
+	}
+}
