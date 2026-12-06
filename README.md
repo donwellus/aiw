@@ -371,13 +371,15 @@ Limitações atuais do pool: `tasks/` é local ao clone; conectores remotos e ev
 
 ```bash
 aiw daemon --workers 2 --interval 60s
-aiw daemon start --workers 2 --interval 60s   # inicia em background
+aiw daemon --workers 2 --control-workers 3 --interval 60s
+aiw daemon start --workers 2 --control-workers 3 --interval 60s   # inicia em background
 aiw daemon start --status-addr 127.0.0.1:8788
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
 
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
+- `--control-workers` (default `defaults.control_workers`, `1`) define quantas operações de controle (`resume`/`refine`/`merge`) rodam em paralelo. Operações da mesma run são serializadas por lease; `resume_all` serializa com todas. O teto efetivo é `workers + control_workers`; `max_concurrency` por engine continua valendo para o pool e o executor.
 - Sem resumo global fixo: imprime uma linha por tarefa concluída e uma linha por ciclo quando há trabalho.
 - `/status` traz um resumo vivo (ciclos, totais por status, runs em andamento, claims); `/healthz` responde `ok`.
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
@@ -497,6 +499,7 @@ defaults:
   max_review_rounds: 2
   max_gate_rounds: 2
   workers: 2
+  control_workers: 1
   claim_ttl: 2h
 
 stages:

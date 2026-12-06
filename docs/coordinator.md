@@ -32,7 +32,13 @@ O daemon:
 - executa workers;
 - publica heartbeat em `.aiw/daemon.json`;
 - processa a fila de controle a cada ~1s, inclusive em pausa global;
+- executa até `control_workers` operações de controle em paralelo
+  (`defaults.control_workers`, default `1`; ajustável por `--control-workers`);
+- serializa operações da mesma run por lease e `resume_all` com todas as runs;
 - é obrigatório para `resume` assíncrono.
+
+O teto efetivo de execução é `workers + control_workers` (pools separados); o
+limite `max_concurrency` por engine continua valendo para ambos.
 
 ## 2. Configure o MCP
 
@@ -261,7 +267,13 @@ Coordenador:
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.
 - Operações ficam auditáveis em `.aiw/control/operations/`.
 - `aiw_situation` separa `worker_slots` de operações de controle; não interprete
-  `workers` como número total de runs.
+  `workers` como número total de runs. Expõe `control_workers` em `daemon` e
+  `capacity` e lista operações `running`/`queued` com `run_id`.
+- `aiw_status` inclui `control_operations` (running/queued, até 20, com
+  `run_id`) e `control_summary` (`active_control_operations`,
+  `queued_control_operations`, `control_workers`).
+- Operações da mesma run nunca rodam ao mesmo tempo; `resume_all` bloqueia
+  operações por run enquanto detém o lease global.
 - `aiw_runs` esconde tentativas superadas por padrão; use `all=true` apenas para
   histórico.
 

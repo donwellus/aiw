@@ -35,6 +35,7 @@ type situationDaemon struct {
 	Active              bool      `json:"active"`
 	PID                 int       `json:"pid,omitempty"`
 	WorkerSlots         int       `json:"worker_slots"`
+	ControlWorkers      int       `json:"control_workers"`
 	Interval            string    `json:"interval,omitempty"`
 	Source              string    `json:"source,omitempty"`
 	Root                string    `json:"root,omitempty"`
@@ -46,6 +47,7 @@ type situationDaemon struct {
 
 type situationCapacity struct {
 	WorkerSlots             int    `json:"worker_slots"`
+	ControlWorkers          int    `json:"control_workers"`
 	ActiveRuns              int    `json:"active_runs"`
 	QueuedTasks             int    `json:"queued_tasks"`
 	ActiveControlOperations int    `json:"active_control_operations"`
@@ -89,7 +91,8 @@ func (s *Server) toolSituation() (any, *rpcError) {
 	if daemonActive && daemonInfo.Workers > 0 {
 		workerSlots = daemonInfo.Workers
 	}
-	daemon := situationDaemon{Active: daemonActive, WorkerSlots: workerSlots}
+	controlWorkers := s.controlWorkers(daemonInfo, daemonActive)
+	daemon := situationDaemon{Active: daemonActive, WorkerSlots: workerSlots, ControlWorkers: controlWorkers}
 	if daemonInfo.PID != 0 {
 		daemon.PID = daemonInfo.PID
 		daemon.Interval = daemonInfo.Interval
@@ -151,6 +154,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 	}
 	snapshot.Capacity = situationCapacity{
 		WorkerSlots:             workerSlots,
+		ControlWorkers:          controlWorkers,
 		ActiveRuns:              activeRuns,
 		QueuedTasks:             len(snapshot.Queued),
 		ActiveControlOperations: activeOps,
@@ -163,6 +167,17 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		return toolError(err.Error()), nil
 	}
 	return result, nil
+}
+
+func (s *Server) controlWorkers(info control.DaemonInfo, active bool) int {
+	workers := s.cfg.Defaults.ControlWorkers
+	if active && info.ControlWorkers > 0 {
+		workers = info.ControlWorkers
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	return workers
 }
 
 func (s *Server) situationOperations() ([]control.Operation, int, int) {

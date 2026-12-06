@@ -111,6 +111,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do start"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
+				"control_workers":  map[string]any{"type": "integer", "minimum": 1, "description": "Operações de controle em paralelo; default do config"},
 				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "default": 60},
 				"source":           map[string]any{"type": "string", "description": "Fonte; default do config"},
 				"repo":             map[string]any{"type": "string", "description": "Repositório alvo da execução; não altera o root/config do estado"},
@@ -786,6 +787,7 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
 		Confirm         bool    `json:"confirm"`
 		Workers         int     `json:"workers"`
+		ControlWorkers  int     `json:"control_workers"`
 		IntervalSeconds int     `json:"interval_seconds"`
 		Source          string  `json:"source"`
 		Repo            string  `json:"repo"`
@@ -814,19 +816,20 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 		timeout = daemonstart.DefaultTimeout
 	}
 	result, err := daemonstart.Start(context.Background(), s.cfg, daemonstart.Options{
-		Workers:     args.Workers,
-		Interval:    interval,
-		Source:      args.Source,
-		Repo:        args.Repo,
-		Engine:      args.Engine,
-		BudgetUSD:   args.BudgetUSD,
-		MaxTasks:    args.MaxTasks,
-		AutoApprove: args.Auto,
-		NoWriteBack: args.NoWriteBack,
-		Force:       args.Force,
-		StatusAddr:  args.StatusAddr,
-		WebhookAddr: args.WebhookAddr,
-		Timeout:     timeout,
+		Workers:        args.Workers,
+		ControlWorkers: args.ControlWorkers,
+		Interval:       interval,
+		Source:         args.Source,
+		Repo:           args.Repo,
+		Engine:         args.Engine,
+		BudgetUSD:      args.BudgetUSD,
+		MaxTasks:       args.MaxTasks,
+		AutoApprove:    args.Auto,
+		NoWriteBack:    args.NoWriteBack,
+		Force:          args.Force,
+		StatusAddr:     args.StatusAddr,
+		WebhookAddr:    args.WebhookAddr,
+		Timeout:        timeout,
 	})
 	if err != nil {
 		return toolError(err.Error()), nil
@@ -1397,14 +1400,39 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 			active = append(active, task)
 		}
 	}
+	operations, activeOps, queuedOps := s.situationOperations()
+	controlOperations := make([]map[string]any, 0, len(operations))
+	for _, operation := range operations {
+		if operation.Status != control.StatusRunning && operation.Status != control.StatusQueued {
+			continue
+		}
+		controlOperations = append(controlOperations, map[string]any{
+			"id":           operation.ID,
+			"action":       operation.Action,
+			"status":       operation.Status,
+			"run_id":       operation.RunID,
+			"requested_at": operation.RequestedAt,
+			"started_at":   operation.StartedAt,
+		})
+	}
+	daemonInfo, daemonActive := control.DaemonActive(s.cfg, 15*time.Second)
+	if !daemonActive {
+		daemonInfo, _ = control.ReadDaemonInfo(s.cfg)
+	}
 	result, err := toolResult(map[string]any{
-		"generated_at": built.GeneratedAt,
-		"root":         built.Root,
-		"paused":       built.Paused,
-		"summary":      built.Summary,
-		"active":       active,
-		"claims":       built.Claims,
-		"alerts":       built.Alerts,
+		"generated_at":       built.GeneratedAt,
+		"root":               built.Root,
+		"paused":             built.Paused,
+		"summary":            built.Summary,
+		"active":             active,
+		"claims":             built.Claims,
+		"alerts":             built.Alerts,
+		"control_operations": controlOperations,
+		"control_summary": map[string]any{
+			"active_control_operations": activeOps,
+			"queued_control_operations": queuedOps,
+			"control_workers":           s.controlWorkers(daemonInfo, daemonActive),
+		},
 	})
 	if err != nil {
 		return toolError(err.Error()), nil

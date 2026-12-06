@@ -521,7 +521,7 @@ func TestSituationIncludesQueuePauseAndCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Path = filepath.Join(cfg.Root, ".aiw", "config.yaml")
-	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 2, Interval: "1m", Source: "folder", Root: cfg.Root, ConfigPath: cfg.Path, StartedAt: now}); err != nil {
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 2, ControlWorkers: 3, Interval: "1m", Source: "folder", Root: cfg.Root, ConfigPath: cfg.Path, StartedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	ops, err := control.OpenOperationStore(cfg)
@@ -547,6 +547,16 @@ func TestSituationIncludesQueuePauseAndCapacity(t *testing.T) {
 	capacity := situation["capacity"].(map[string]any)
 	if int(capacity["active_control_operations"].(float64)) != 1 || int(capacity["queued_tasks"].(float64)) != 1 {
 		t.Fatalf("capacity = %+v", capacity)
+	}
+	if int(daemon["control_workers"].(float64)) != 3 || int(capacity["control_workers"].(float64)) != 3 {
+		t.Fatalf("control_workers daemon/capacity inesperado: daemon=%+v capacity=%+v", daemon, capacity)
+	}
+	operations := situation["operations"].([]any)
+	if len(operations) != 1 {
+		t.Fatalf("operations = %+v", operations)
+	}
+	if operations[0].(map[string]any)["run_id"] != paused.ID {
+		t.Fatalf("operation run_id = %+v", operations[0])
 	}
 	queued := situation["queued"].([]any)
 	if len(queued) != 1 {
@@ -713,5 +723,63 @@ func TestCreateIssueRequiresIncompleteAcknowledgement(t *testing.T) {
 	allowed := toolStructured(t, serve(t, server, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_issue","arguments":`+string(allowedPayload)+`}}`+"\n")[0])
 	if allowed["external_id"] == "" {
 		t.Fatalf("allowed = %+v", allowed)
+	}
+}
+
+func TestStatusIncludesControlOperations(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := ops.Enqueue(control.ActionResume, "run-running", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := ops.ClaimNext(); err != nil || claimed == nil {
+		t.Fatalf("claim: %+v %v", claimed, err)
+	}
+	queued, err := ops.Enqueue(control.ActionResume, "run-queued", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responses := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}`+"\n")
+	status := toolStructured(t, responses[0])
+	controlOperations := status["control_operations"].([]any)
+	if len(controlOperations) != 2 {
+		t.Fatalf("control_operations = %+v", controlOperations)
+	}
+	seen := map[string]string{}
+	for _, raw := range controlOperations {
+		entry := raw.(map[string]any)
+		seen[entry["id"].(string)] = entry["status"].(string)
+		if _, ok := entry["action"]; !ok {
+			t.Fatalf("operação sem action: %+v", entry)
+		}
+		if _, ok := entry["run_id"]; !ok {
+			t.Fatalf("operação sem run_id: %+v", entry)
+		}
+		if _, ok := entry["requested_at"]; !ok {
+			t.Fatalf("operação sem requested_at: %+v", entry)
+		}
+		if _, ok := entry["started_at"]; !ok {
+			t.Fatalf("operação sem started_at: %+v", entry)
+		}
+	}
+	if seen[running.ID] != control.StatusRunning {
+		t.Fatalf("operação running = %+v", seen)
+	}
+	if seen[queued.ID] != control.StatusQueued {
+		t.Fatalf("operação queued = %+v", seen)
+	}
+	summary := status["control_summary"].(map[string]any)
+	if int(summary["active_control_operations"].(float64)) != 1 {
+		t.Fatalf("control_summary = %+v", summary)
+	}
+	if int(summary["queued_control_operations"].(float64)) != 1 {
+		t.Fatalf("control_summary = %+v", summary)
+	}
+	if int(summary["control_workers"].(float64)) < 1 {
+		t.Fatalf("control_workers = %+v", summary)
 	}
 }
