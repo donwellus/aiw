@@ -20,31 +20,33 @@ import (
 const DefaultTimeout = 60 * time.Second
 
 type Options struct {
-	Workers     int
-	Interval    time.Duration
-	Source      string
-	Repo        string
-	Engine      string
-	BudgetUSD   float64
-	MaxTasks    int
-	AutoApprove bool
-	NoWriteBack bool
-	Force       bool
-	StatusAddr  string
-	WebhookAddr string
-	Timeout     time.Duration
+	Workers        int
+	ControlWorkers int
+	Interval       time.Duration
+	Source         string
+	Repo           string
+	Engine         string
+	BudgetUSD      float64
+	MaxTasks       int
+	AutoApprove    bool
+	NoWriteBack    bool
+	Force          bool
+	StatusAddr     string
+	WebhookAddr    string
+	Timeout        time.Duration
 }
 
 type Result struct {
-	PID        int    `json:"pid"`
-	Version    string `json:"version,omitempty"`
-	Source     string `json:"source,omitempty"`
-	Root       string `json:"root,omitempty"`
-	ConfigPath string `json:"config_path,omitempty"`
-	Workers    int    `json:"workers"`
-	Interval   string `json:"interval"`
-	StatusAddr string `json:"status_addr,omitempty"`
-	LogPath    string `json:"log_path"`
+	PID            int    `json:"pid"`
+	Version        string `json:"version,omitempty"`
+	Source         string `json:"source,omitempty"`
+	Root           string `json:"root,omitempty"`
+	ConfigPath     string `json:"config_path,omitempty"`
+	Workers        int    `json:"workers"`
+	ControlWorkers int    `json:"control_workers"`
+	Interval       string `json:"interval"`
+	StatusAddr     string `json:"status_addr,omitempty"`
+	LogPath        string `json:"log_path"`
 }
 
 func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, error) {
@@ -100,15 +102,16 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 		current, currentActive := control.DaemonActive(cfg, 5*time.Second)
 		if currentActive && current.PID == pid {
 			return &Result{
-				PID:        pid,
-				Version:    current.Version,
-				Source:     current.Source,
-				Root:       current.Root,
-				ConfigPath: current.ConfigPath,
-				Workers:    current.Workers,
-				Interval:   current.Interval,
-				StatusAddr: current.StatusAddr,
-				LogPath:    spec.LogPath,
+				PID:            pid,
+				Version:        current.Version,
+				Source:         current.Source,
+				Root:           current.Root,
+				ConfigPath:     current.ConfigPath,
+				Workers:        current.Workers,
+				ControlWorkers: current.ControlWorkers,
+				Interval:       current.Interval,
+				StatusAddr:     current.StatusAddr,
+				LogPath:        spec.LogPath,
 			}, nil
 		}
 		if !processAlive(pid) {
@@ -139,6 +142,13 @@ func buildSpec(cfg *config.Config, options Options) (spec, error) {
 	}
 	if workers < 1 {
 		return spec{}, errors.New("workers precisa ser >= 1")
+	}
+	controlWorkers := options.ControlWorkers
+	if controlWorkers <= 0 {
+		controlWorkers = cfg.Defaults.ControlWorkers
+	}
+	if controlWorkers < 1 {
+		return spec{}, errors.New("--control-workers precisa ser >= 1")
 	}
 	interval := options.Interval
 	if interval <= 0 {
@@ -171,6 +181,7 @@ func buildSpec(cfg *config.Config, options Options) (spec, error) {
 	args = append(args,
 		"daemon",
 		"--workers", strconv.Itoa(workers),
+		"--control-workers", strconv.Itoa(controlWorkers),
 		"--interval", interval.String(),
 		"--source", sourceName,
 	)

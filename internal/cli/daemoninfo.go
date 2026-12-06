@@ -9,18 +9,19 @@ import (
 )
 
 type daemonInfoParams struct {
-	PID        int
-	Workers    int
-	Interval   string
-	Source     string
-	Root       string
-	ConfigPath string
-	StatusAddr string
-	CreatePR   bool
-	Binary     string
-	Args       []string
-	WorkDir    string
-	LogPath    string
+	PID            int
+	Workers        int
+	ControlWorkers int
+	Interval       string
+	Source         string
+	Root           string
+	ConfigPath     string
+	StatusAddr     string
+	CreatePR       bool
+	Binary         string
+	Args           []string
+	WorkDir        string
+	LogPath        string
 }
 
 // buildDaemonInfo monta o DaemonInfo do start do daemon. O hash do config é
@@ -36,21 +37,22 @@ func buildDaemonInfo(cfg *config.Config, p daemonInfoParams) control.DaemonInfo 
 		configHash = ""
 	}
 	return control.DaemonInfo{
-		PID:        p.PID,
-		StartedAt:  time.Now().UTC(),
-		Workers:    p.Workers,
-		Interval:   p.Interval,
-		Source:     p.Source,
-		Root:       p.Root,
-		ConfigPath: p.ConfigPath,
-		StatusAddr: p.StatusAddr,
-		Version:    version,
-		Commit:     commit,
-		ConfigHash: configHash,
-		CreatePR:   p.CreatePR,
-		Binary:     p.Binary,
-		Args:       append([]string(nil), p.Args...),
-		WorkDir:    p.WorkDir,
-		LogPath:    p.LogPath,
+		PID:            p.PID,
+		StartedAt:      time.Now().UTC(),
+		Workers:        p.Workers,
+		ControlWorkers: p.ControlWorkers,
+		Interval:       p.Interval,
+		Source:         p.Source,
+		Root:           p.Root,
+		ConfigPath:     p.ConfigPath,
+		StatusAddr:     p.StatusAddr,
+		Version:        version,
+		Commit:         commit,
+		ConfigHash:     configHash,
+		CreatePR:       p.CreatePR,
+		Binary:         p.Binary,
+		Args:           append([]string(nil), p.Args...),
+		WorkDir:        p.WorkDir,
+		LogPath:        p.LogPath,
 	}
 }

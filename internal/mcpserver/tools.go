@@ -17,7 +17,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
-	"github.com/donwellus/aiw/internal/pause"
+	"github.com/donwellus/aiw/internal/daemonstop"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
 	"github.com/donwellus/aiw/internal/runview"
@@ -118,6 +118,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do start"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
+				"control_workers":  map[string]any{"type": "integer", "minimum": 1, "description": "Operações de controle em paralelo; default do config"},
 				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "default": 60},
 				"source":           map[string]any{"type": "string", "description": "Fonte; default do config"},
 				"repo":             map[string]any{"type": "string", "description": "Repositório alvo da execução; não altera o root/config do estado"},
@@ -143,6 +144,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"timeout_seconds": map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
+		},
+		{
+			"name":        "daemon_stop",
+			"title":       "Parar daemon",
+			"description": "Encerra o daemon com drain por padrão, após confirmação. Use force para não aguardar runs e timeout_seconds para limitar a espera do drain.",
+			"inputSchema": objectSchema(map[string]any{
+				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
+				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "default": 300, "description": "Espera máxima do drain"},
+			}, "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true},
 		},
 		{
 			"name":        "operations",
@@ -478,6 +490,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolDaemonStart(params.Arguments)
 	case "daemon_restart":
 		return s.toolDaemonRestart(params.Arguments)
+	case "daemon_stop":
+		return s.toolDaemonStop(params.Arguments)
 	case "questions":
 		return s.toolQuestions(params.Arguments)
 	case "diff":
@@ -535,7 +549,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
+	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
 		return true
 	default:
 		return false
@@ -795,6 +809,7 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
 		Confirm         bool    `json:"confirm"`
 		Workers         int     `json:"workers"`
+		ControlWorkers  int     `json:"control_workers"`
 		IntervalSeconds int     `json:"interval_seconds"`
 		Source          string  `json:"source"`
 		Repo            string  `json:"repo"`
@@ -823,19 +838,20 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 		timeout = daemonstart.DefaultTimeout
 	}
 	result, err := daemonstart.Start(context.Background(), s.cfg, daemonstart.Options{
-		Workers:     args.Workers,
-		Interval:    interval,
-		Source:      args.Source,
-		Repo:        args.Repo,
-		Engine:      args.Engine,
-		BudgetUSD:   args.BudgetUSD,
-		MaxTasks:    args.MaxTasks,
-		AutoApprove: args.Auto,
-		NoWriteBack: args.NoWriteBack,
-		Force:       args.Force,
-		StatusAddr:  args.StatusAddr,
-		WebhookAddr: args.WebhookAddr,
-		Timeout:     timeout,
+		Workers:        args.Workers,
+		ControlWorkers: args.ControlWorkers,
+		Interval:       interval,
+		Source:         args.Source,
+		Repo:           args.Repo,
+		Engine:         args.Engine,
+		BudgetUSD:      args.BudgetUSD,
+		MaxTasks:       args.MaxTasks,
+		AutoApprove:    args.Auto,
+		NoWriteBack:    args.NoWriteBack,
+		Force:          args.Force,
+		StatusAddr:     args.StatusAddr,
+		WebhookAddr:    args.WebhookAddr,
+		Timeout:        timeout,
 	})
 	if err != nil {
 		return toolError(err.Error()), nil
@@ -928,6 +944,36 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		"state_path": daemonrestart.StatePath(s.cfg, id),
 		"status":     "running",
 	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolDaemonStop(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		Confirm        bool `json:"confirm"`
+		Force          bool `json:"force"`
+		TimeoutSeconds int  `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("stop exige confirm=true"), nil
+	}
+	if args.TimeoutSeconds > 3600 {
+		return toolError("timeout_seconds inválido"), nil
+	}
+	timeout := time.Duration(args.TimeoutSeconds) * time.Second
+	if args.TimeoutSeconds <= 0 {
+		timeout = daemonstop.DefaultTimeout
+	}
+	result, err := daemonstop.Stop(context.Background(), s.cfg, daemonstop.Options{Force: args.Force, Timeout: timeout})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(result)
 	if err != nil {
 		return nil, invalidParams(err)
 	}
@@ -1273,9 +1319,6 @@ func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 			return nil, invalidParams(err)
 		}
 	}
-	if !args.All && pause.Active(s.cfg.DataDir()) {
-		return toolError("pausa global ativa; use resume com all=true"), nil
-	}
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
 		return toolError("daemon não está ativo; inicie aiw daemon para processar operações assíncronas"), nil
@@ -1416,14 +1459,40 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 			active = append(active, task)
 		}
 	}
+	operations, activeOps, queuedOps := s.situationOperations()
+	controlOperations := make([]map[string]any, 0, len(operations))
+	for _, operation := range operations {
+		if operation.Status != control.StatusRunning && operation.Status != control.StatusQueued {
+			continue
+		}
+		controlOperations = append(controlOperations, map[string]any{
+			"id":           operation.ID,
+			"action":       operation.Action,
+			"status":       operation.Status,
+			"run_id":       operation.RunID,
+			"requested_at": operation.RequestedAt,
+			"started_at":   operation.StartedAt,
+		})
+	}
+	daemonInfo, daemonActive := control.DaemonActive(s.cfg, 15*time.Second)
+	if !daemonActive {
+		daemonInfo, _ = control.ReadDaemonInfo(s.cfg)
+	}
 	result, err := toolResult(map[string]any{
-		"generated_at": built.GeneratedAt,
-		"root":         built.Root,
-		"paused":       built.Paused,
-		"summary":      built.Summary,
-		"active":       active,
-		"claims":       built.Claims,
-		"alerts":       built.Alerts,
+		"generated_at":       built.GeneratedAt,
+		"root":               built.Root,
+		"paused":             built.Paused,
+		"control":            s.controlSnapshot(built.Paused),
+		"summary":            built.Summary,
+		"active":             active,
+		"claims":             built.Claims,
+		"alerts":             built.Alerts,
+		"control_operations": controlOperations,
+		"control_summary": map[string]any{
+			"active_control_operations": activeOps,
+			"queued_control_operations": queuedOps,
+			"control_workers":           s.controlWorkers(daemonInfo, daemonActive),
+		},
 	})
 	if err != nil {
 		return toolError(err.Error()), nil

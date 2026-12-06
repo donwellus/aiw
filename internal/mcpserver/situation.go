@@ -16,28 +16,30 @@ import (
 )
 
 type situationSummary struct {
-	GeneratedAt time.Time           `json:"generated_at"`
-	Root        string              `json:"root"`
-	Daemon      situationDaemon     `json:"daemon"`
-	Capacity    situationCapacity   `json:"capacity"`
-	Summary     report.Summary      `json:"summary"`
-	Queued      []situationTask     `json:"queued"`
-	Running     []situationTask     `json:"running"`
-	PROpen      []situationTask     `json:"pr_open"`
-	Paused      []situationTask     `json:"paused"`
-	NeedsInput  []situationTask     `json:"needs_input"`
-	Blocked     []situationTask     `json:"blocked"`
-	Failed      []situationTask     `json:"failed"`
-	Operations  []control.Operation `json:"operations"`
-	Claims      []report.Claim      `json:"claims"`
-	Alerts      []report.Alert      `json:"alerts"`
-	Update      selfupdate.Status   `json:"update"`
+	GeneratedAt time.Time               `json:"generated_at"`
+	Root        string                  `json:"root"`
+	Daemon      situationDaemon         `json:"daemon"`
+	Capacity    situationCapacity       `json:"capacity"`
+	Summary     report.Summary          `json:"summary"`
+	Queued      []situationTask         `json:"queued"`
+	Running     []situationTask         `json:"running"`
+	PROpen      []situationTask         `json:"pr_open"`
+	Paused      []situationTask         `json:"paused"`
+	NeedsInput  []situationTask         `json:"needs_input"`
+	Blocked     []situationTask         `json:"blocked"`
+	Failed      []situationTask         `json:"failed"`
+	Operations  []control.Operation     `json:"operations"`
+	Control     control.ControlSnapshot `json:"control"`
+	Claims      []report.Claim          `json:"claims"`
+	Alerts      []report.Alert          `json:"alerts"`
+	Update      selfupdate.Status       `json:"update"`
 }
 
 type situationDaemon struct {
 	Active              bool      `json:"active"`
 	PID                 int       `json:"pid,omitempty"`
 	WorkerSlots         int       `json:"worker_slots"`
+	ControlWorkers      int       `json:"control_workers"`
 	Interval            string    `json:"interval,omitempty"`
 	Source              string    `json:"source,omitempty"`
 	Root                string    `json:"root,omitempty"`
@@ -49,6 +51,7 @@ type situationDaemon struct {
 
 type situationCapacity struct {
 	WorkerSlots             int    `json:"worker_slots"`
+	ControlWorkers          int    `json:"control_workers"`
 	ActiveRuns              int    `json:"active_runs"`
 	QueuedTasks             int    `json:"queued_tasks"`
 	ActiveControlOperations int    `json:"active_control_operations"`
@@ -92,7 +95,8 @@ func (s *Server) toolSituation() (any, *rpcError) {
 	if daemonActive && daemonInfo.Workers > 0 {
 		workerSlots = daemonInfo.Workers
 	}
-	daemon := situationDaemon{Active: daemonActive, WorkerSlots: workerSlots}
+	controlWorkers := s.controlWorkers(daemonInfo, daemonActive)
+	daemon := situationDaemon{Active: daemonActive, WorkerSlots: workerSlots, ControlWorkers: controlWorkers}
 	if daemonInfo.PID != 0 {
 		daemon.PID = daemonInfo.PID
 		daemon.Interval = daemonInfo.Interval
@@ -119,6 +123,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		Blocked:     []situationTask{},
 		Failed:      []situationTask{},
 		Operations:  operations,
+		Control:     s.controlSnapshot(built.Paused),
 		Claims:      built.Claims,
 		Alerts:      built.Alerts,
 		Update:      s.probeUpdate(daemonInfo, daemonActive),
@@ -155,6 +160,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 	}
 	snapshot.Capacity = situationCapacity{
 		WorkerSlots:             workerSlots,
+		ControlWorkers:          controlWorkers,
 		ActiveRuns:              activeRuns,
 		QueuedTasks:             len(snapshot.Queued),
 		ActiveControlOperations: activeOps,
@@ -199,6 +205,24 @@ func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfu
 	})
 }
 
+func (s *Server) controlSnapshot(paused bool) control.ControlSnapshot {
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return control.BuildControlSnapshot(nil, paused)
+	}
+	return control.BuildControlSnapshot(store, paused)
+}
+
+func (s *Server) controlWorkers(info control.DaemonInfo, active bool) int {
+	workers := s.cfg.Defaults.ControlWorkers
+	if active && info.ControlWorkers > 0 {
+		workers = info.ControlWorkers
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	return workers
+}
 func (s *Server) situationOperations() ([]control.Operation, int, int) {
 	store, err := control.OpenOperationStore(s.cfg)
 	if err != nil {
