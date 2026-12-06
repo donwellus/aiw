@@ -109,6 +109,14 @@ Regras:
   workers, intervalo, endereço de status e webhook se aplicável. O PR é definido
   por `delivery.pr` no config, não por argumento do daemon. Nunca inicie daemon
   por shell.
+- Leia o bloco `update` de `aiw_situation`, `aiw_daemon_status` e
+  `aiw_update_status` para avisar o humano sobre o AIW/config. Apenas
+  informe/recomende: build/install do AIW é sempre manual e humano-triggered
+  (`make install` ou `make build`, fora do AIW); reinício só via
+  `aiw_daemon_restart` após confirmação explícita. Nunca execute
+  build/restart/pull automaticamente. `origin_main_advanced` é apenas
+  informativo porque worktrees e `base_sync` já usam `origin/main`; nunca
+  sugira `pull`/rebuild do repositório do projeto.
 - `resume`, `pause`, `approve`, `cancel` e `operation_cancel` podem ser usados
   diretamente. `refine`, `unpause`, `merge`, `daemon_restart`, `release` e
   `clean_apply` exigem confirmação do humano.

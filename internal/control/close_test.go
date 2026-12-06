@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,6 +204,16 @@ func TestSetDeliveryFeedbackResetsCIFixRounds(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "DECISION: FIX_TEST") {
+		t.Fatalf("delivery.md não contém a decisão: %q", content)
+	}
+	if !strings.Contains(string(content), "O teste está desatualizado.") {
+		t.Fatalf("delivery.md não contém o texto humano: %q", content)
 	}
 	loaded, err := pipeline.LoadRun(cfg, run.ID)
 	if err != nil {

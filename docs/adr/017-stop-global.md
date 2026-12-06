@@ -50,3 +50,8 @@ Negativas e riscos:
 - Runs `failed`/`needs_input` exigem ação explícita e não são retomadas pelo
   `--all`.
 - O marker global não substitui pausa cirúrgica por run.
+
+> Nota de supersessão (pausa global): a partir da mudança de namespace do CLI, a
+> pausa global passou a ser `aiw daemon pause` / `aiw daemon unpause`; `aiw unpause`
+> foi removido e `aiw pause` exige um run-id. O mecanismo do marcador `.aiw/PAUSE`
+> permanece o mesmo.

@@ -13,17 +13,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/clean"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
-	"github.com/donwellus/aiw/internal/pause"
+	"github.com/donwellus/aiw/internal/daemonstop"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
 	"github.com/donwellus/aiw/internal/runview"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/taskcreate"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 func toolDefinitions(allowWrite bool) []map[string]any {
@@ -67,6 +69,18 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": readOnly,
 		},
 		{
+			"name":        "ci_log",
+			"title":       "Log de falha de CI",
+			"description": "Expõe somente leitura o log de falha de CI de uma run, com metadados de check/run/job/URL. Lê o log persistido e, se ausente, pode buscar sob demanda (fetch=true) sem alterar o estado.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":    map[string]any{"type": "string", "description": "ID da run"},
+				"check":     map[string]any{"type": "string", "description": "Nome do check; default CIFix.LastCheck ou o único check persistido"},
+				"fetch":     map[string]any{"type": "boolean", "description": "Busca sob demanda quando não há log persistido", "default": true},
+				"max_bytes": map[string]any{"type": "integer", "minimum": 1024, "maximum": ci.HardMaxLogBytes, "default": ci.DefaultMaxLogBytes},
+			}, "run_id"),
+			"annotations": readOnly,
+		},
+		{
 			"name":        "runs",
 			"title":       "Listar runs",
 			"description": "Lista runs registradas, mais recentes primeiro.",
@@ -105,12 +119,20 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": readOnly,
 		},
 		{
+			"name":        "update_status",
+			"title":       "Diagnóstico de atualização do AIW",
+			"description": "Diagnóstico read-only do binário, daemon, config e origin/main do AIW. Apenas informa; não executa build, reinício nem atualização.",
+			"inputSchema": objectSchema(map[string]any{}),
+			"annotations": readOnly,
+		},
+		{
 			"name":        "daemon_start",
 			"title":       "Iniciar daemon",
 			"description": "Inicia um daemon em background usando o root/config do repositório principal, após confirmação. Sessões em worktree AIW usam o repo principal. Falha se já houver daemon ativo e espera o heartbeat antes de retornar.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do start"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
+				"control_workers":  map[string]any{"type": "integer", "minimum": 1, "description": "Operações de controle em paralelo; default do config"},
 				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "default": 60},
 				"source":           map[string]any{"type": "string", "description": "Fonte; default do config"},
 				"repo":             map[string]any{"type": "string", "description": "Repositório alvo da execução; não altera o root/config do estado"},
@@ -136,6 +158,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"timeout_seconds": map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
+		},
+		{
+			"name":        "daemon_stop",
+			"title":       "Parar daemon",
+			"description": "Encerra o daemon com drain por padrão, após confirmação. Use force para não aguardar runs e timeout_seconds para limitar a espera do drain.",
+			"inputSchema": objectSchema(map[string]any{
+				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
+				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "default": 300, "description": "Espera máxima do drain"},
+			}, "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true},
 		},
 		{
 			"name":        "operations",
@@ -255,6 +288,19 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
+			"name":        "sync_branch",
+			"title":       "Sincronizar branch da run",
+			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":     map[string]any{"type": "string", "description": "ID da run"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirma a sincronização"},
+				"strategy":   map[string]any{"type": "string", "enum": []string{"merge", "rebase"}, "default": "merge", "description": "Estratégia de sincronização"},
+				"force":      map[string]any{"type": "boolean", "default": false, "description": "Necessário e válido apenas com strategy=rebase"},
+				"budget_usd": map[string]any{"type": "number", "minimum": 0, "default": 0, "description": "Orçamento da resolução automática de conflito; 0 = sem limite"},
+			}, "run_id", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
+		},
+		map[string]any{
 			"name":        "resume",
 			"title":       "Retomar",
 			"description": "Enfileira resume de uma run ou de todas as paused/canceled. Requer daemon ativo.",
@@ -309,9 +355,10 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"run_id":     map[string]any{"type": "string"},
 				"target":     map[string]any{"type": "string", "enum": []string{"intake", "spec", "plan"}, "description": "Artefato mais antigo invalidado"},
 				"feedback":   map[string]any{"type": "string", "description": "Refinamento humano"},
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por refine_preview"},
 				"auto":       map[string]any{"type": "boolean", "description": "Aprova gates automáticos após regenerar"},
 				"budget_usd": map[string]any{"type": "number", "minimum": 0},
-			}, "run_id", "target", "feedback"),
+			}, "run_id", "target", "feedback", "preview_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
@@ -482,6 +529,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolReport(ctx, params.Arguments)
 	case "ci_status":
 		return s.toolCIStatus(params.Arguments)
+	case "ci_log":
+		return s.toolCILog(ctx, params.Arguments)
 	case "ci_decision":
 		return s.toolCIDecision(params.Arguments)
 	case "runs":
@@ -492,10 +541,14 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolEvents(ctx, params.Arguments)
 	case "daemon_status":
 		return s.toolDaemonStatus()
+	case "update_status":
+		return s.toolUpdateStatus()
 	case "daemon_start":
 		return s.toolDaemonStart(params.Arguments)
 	case "daemon_restart":
 		return s.toolDaemonRestart(params.Arguments)
+	case "daemon_stop":
+		return s.toolDaemonStop(params.Arguments)
 	case "questions":
 		return s.toolQuestions(params.Arguments)
 	case "diff":
@@ -516,6 +569,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolUnpause()
 	case "merge":
 		return s.toolMerge(params.Arguments)
+	case "sync_branch":
+		return s.toolSyncBranch(ctx, params.Arguments)
 	case "cancel":
 		return s.toolCancel(ctx, params.Arguments)
 	case "resume":
@@ -559,7 +614,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
 		return true
 	default:
 		return false
@@ -819,6 +874,7 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
 		Confirm         bool    `json:"confirm"`
 		Workers         int     `json:"workers"`
+		ControlWorkers  int     `json:"control_workers"`
 		IntervalSeconds int     `json:"interval_seconds"`
 		Source          string  `json:"source"`
 		Repo            string  `json:"repo"`
@@ -847,19 +903,20 @@ func (s *Server) toolDaemonStart(raw json.RawMessage) (any, *rpcError) {
 		timeout = daemonstart.DefaultTimeout
 	}
 	result, err := daemonstart.Start(context.Background(), s.cfg, daemonstart.Options{
-		Workers:     args.Workers,
-		Interval:    interval,
-		Source:      args.Source,
-		Repo:        args.Repo,
-		Engine:      args.Engine,
-		BudgetUSD:   args.BudgetUSD,
-		MaxTasks:    args.MaxTasks,
-		AutoApprove: args.Auto,
-		NoWriteBack: args.NoWriteBack,
-		Force:       args.Force,
-		StatusAddr:  args.StatusAddr,
-		WebhookAddr: args.WebhookAddr,
-		Timeout:     timeout,
+		Workers:        args.Workers,
+		ControlWorkers: args.ControlWorkers,
+		Interval:       interval,
+		Source:         args.Source,
+		Repo:           args.Repo,
+		Engine:         args.Engine,
+		BudgetUSD:      args.BudgetUSD,
+		MaxTasks:       args.MaxTasks,
+		AutoApprove:    args.Auto,
+		NoWriteBack:    args.NoWriteBack,
+		Force:          args.Force,
+		StatusAddr:     args.StatusAddr,
+		WebhookAddr:    args.WebhookAddr,
+		Timeout:        timeout,
 	})
 	if err != nil {
 		return toolError(err.Error()), nil
@@ -880,11 +937,21 @@ func (s *Server) toolDaemonStatus() (any, *rpcError) {
 	if restart, ok := daemonrestart.Latest(s.cfg); ok {
 		value["restart"] = restart
 	}
+	value["update"] = s.probeUpdate(info, active)
 	result, err := toolResult(value)
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
 	return result, nil
+}
+
+func (s *Server) toolUpdateStatus() (any, *rpcError) {
+	info, active := control.DaemonActive(s.cfg, 15*time.Second)
+	value, err := toolResult(s.probeUpdate(info, active))
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
 }
 
 func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
@@ -942,6 +1009,36 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		"state_path": daemonrestart.StatePath(s.cfg, id),
 		"status":     "running",
 	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolDaemonStop(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		Confirm        bool `json:"confirm"`
+		Force          bool `json:"force"`
+		TimeoutSeconds int  `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("stop exige confirm=true"), nil
+	}
+	if args.TimeoutSeconds > 3600 {
+		return toolError("timeout_seconds inválido"), nil
+	}
+	timeout := time.Duration(args.TimeoutSeconds) * time.Second
+	if args.TimeoutSeconds <= 0 {
+		timeout = daemonstop.DefaultTimeout
+	}
+	result, err := daemonstop.Stop(context.Background(), s.cfg, daemonstop.Options{Force: args.Force, Timeout: timeout})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(result)
 	if err != nil {
 		return nil, invalidParams(err)
 	}
@@ -1267,6 +1364,59 @@ func (s *Server) toolMerge(raw json.RawMessage) (any, *rpcError) {
 	return value, nil
 }
 
+func (s *Server) toolSyncBranch(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID     string  `json:"run_id"`
+		Confirm   bool    `json:"confirm"`
+		Strategy  string  `json:"strategy"`
+		Force     bool    `json:"force"`
+		BudgetUSD float64 `json:"budget_usd"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("sync_branch exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	strategy, err := pipeline.NormalizeSyncBranchStrategy(args.Strategy)
+	if err != nil {
+		return nil, invalidParams(errors.New("strategy inválido (use merge ou rebase)"))
+	}
+	if err := pipeline.ValidateSyncBranchOptions(strategy, args.Force); err != nil {
+		return nil, invalidParams(err)
+	}
+	info, active := control.DaemonActive(s.cfg, 15*time.Second)
+	if !active {
+		return toolError("daemon não está ativo; inicie aiw daemon para processar o sync_branch"), nil
+	}
+	if main, err := worktree.CanonicalProjectRoot(ctx, s.cfg.Root); err == nil && main != "" && main != s.cfg.Root {
+		return toolError(fmt.Sprintf("root %s é uma worktree AIW; use o repositório principal %s", s.cfg.Root, main)), nil
+	}
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if store.HasActive(control.ActionSyncBranch, args.RunID) {
+		return toolError("busy: já existe sync_branch em andamento para a run"), nil
+	}
+	operation, err := store.Enqueue(control.ActionSyncBranch, args.RunID, map[string]any{
+		"strategy":   string(strategy),
+		"force":      args.Force,
+		"budget_usd": args.BudgetUSD,
+	})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(map[string]any{"operation": operation, "daemon": info})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
 func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
 		RunID     string  `json:"run_id"`
@@ -1286,9 +1436,6 @@ func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 		if err := control.ValidateRunID(args.RunID); err != nil {
 			return nil, invalidParams(err)
 		}
-	}
-	if !args.All && pause.Active(s.cfg.DataDir()) {
-		return toolError("pausa global ativa; use resume com all=true"), nil
 	}
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
@@ -1430,14 +1577,40 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 			active = append(active, task)
 		}
 	}
+	operations, activeOps, queuedOps := s.situationOperations()
+	controlOperations := make([]map[string]any, 0, len(operations))
+	for _, operation := range operations {
+		if operation.Status != control.StatusRunning && operation.Status != control.StatusQueued {
+			continue
+		}
+		controlOperations = append(controlOperations, map[string]any{
+			"id":           operation.ID,
+			"action":       operation.Action,
+			"status":       operation.Status,
+			"run_id":       operation.RunID,
+			"requested_at": operation.RequestedAt,
+			"started_at":   operation.StartedAt,
+		})
+	}
+	daemonInfo, daemonActive := control.DaemonActive(s.cfg, 15*time.Second)
+	if !daemonActive {
+		daemonInfo, _ = control.ReadDaemonInfo(s.cfg)
+	}
 	result, err := toolResult(map[string]any{
-		"generated_at": built.GeneratedAt,
-		"root":         built.Root,
-		"paused":       built.Paused,
-		"summary":      built.Summary,
-		"active":       active,
-		"claims":       built.Claims,
-		"alerts":       built.Alerts,
+		"generated_at":       built.GeneratedAt,
+		"root":               built.Root,
+		"paused":             built.Paused,
+		"control":            s.controlSnapshot(built.Paused),
+		"summary":            built.Summary,
+		"active":             active,
+		"claims":             built.Claims,
+		"alerts":             built.Alerts,
+		"control_operations": controlOperations,
+		"control_summary": map[string]any{
+			"active_control_operations": activeOps,
+			"queued_control_operations": queuedOps,
+			"control_workers":           s.controlWorkers(daemonInfo, daemonActive),
+		},
 	})
 	if err != nil {
 		return toolError(err.Error()), nil
@@ -1717,6 +1890,7 @@ func (s *Server) toolCIStatus(raw json.RawMessage) (any, *rpcError) {
 		"stage":          run.Stage,
 		"pr_url":         run.PRURL,
 		"ci_fix":         run.CIFix,
+		"ci_logs":        ciLogsMetadata(run.CIFix),
 		"blockers":       blockers,
 		"human_feedback": humanFeedback,
 	})
@@ -1724,6 +1898,233 @@ func (s *Server) toolCIStatus(raw json.RawMessage) (any, *rpcError) {
 		return nil, invalidParams(err)
 	}
 	return value, nil
+}
+
+func ciLogsMetadata(state *pipeline.CIFixState) map[string]pipeline.CILogState {
+	if state == nil {
+		return nil
+	}
+	return state.CILogs
+}
+
+type ciLogResponse struct {
+	RunID             string `json:"run_id"`
+	Check             string `json:"check"`
+	Provider          string `json:"provider,omitempty"`
+	ProviderRunID     string `json:"provider_run_id,omitempty"`
+	ProviderJobID     string `json:"provider_job_id,omitempty"`
+	URL               string `json:"url,omitempty"`
+	Conclusion        string `json:"conclusion,omitempty"`
+	LogPath           string `json:"log_path,omitempty"`
+	Log               string `json:"log,omitempty"`
+	Truncated         bool   `json:"truncated"`
+	OriginalBytes     int    `json:"original_bytes,omitempty"`
+	Source            string `json:"source,omitempty"`
+	Transient         bool   `json:"transient"`
+	Status            string `json:"status,omitempty"`
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	Error             string `json:"error,omitempty"`
+}
+
+func (s *Server) toolCILog(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID    string `json:"run_id"`
+		Check    string `json:"check"`
+		Fetch    *bool  `json:"fetch"`
+		MaxBytes int    `json:"max_bytes"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	run, err := pipeline.LoadRun(s.cfg, args.RunID)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+
+	check := strings.TrimSpace(args.Check)
+	if check == "" && run.CIFix != nil {
+		check = strings.TrimSpace(run.CIFix.LastCheck)
+		if check == "" && len(run.CIFix.CILogs) == 1 {
+			for name := range run.CIFix.CILogs {
+				check = name
+			}
+		}
+	}
+
+	maxBytes := args.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = ci.DefaultMaxLogBytes
+	}
+	if maxBytes < 1024 {
+		maxBytes = 1024
+	}
+	if maxBytes > ci.HardMaxLogBytes {
+		maxBytes = ci.HardMaxLogBytes
+	}
+
+	resp := ciLogResponse{RunID: run.ID, Check: check}
+	if check == "" {
+		resp.Error = "check não informado e não foi possível inferir da run"
+		return ciLogToolResult(resp)
+	}
+
+	var entry pipeline.CILogState
+	hasEntry := false
+	if run.CIFix != nil {
+		entry, hasEntry = run.CIFix.CILogs[check]
+	}
+	if hasEntry {
+		resp.Provider = entry.Provider
+		resp.ProviderRunID = entry.ProviderRunID
+		resp.ProviderJobID = entry.ProviderJobID
+		resp.URL = entry.URL
+		resp.Conclusion = entry.Conclusion
+		resp.LogPath = entry.Path
+		resp.Truncated = entry.Truncated
+		resp.OriginalBytes = entry.OriginalBytes
+	}
+	if run.CIFix != nil {
+		if resp.ProviderRunID == "" {
+			resp.ProviderRunID = strings.TrimSpace(run.CIFix.LastRunID)
+		}
+		if resp.ProviderJobID == "" {
+			resp.ProviderJobID = strings.TrimSpace(run.CIFix.LastJobID)
+		}
+	}
+	if resp.Provider == "" {
+		resp.Provider = "github"
+	}
+
+	if content, path, ok := s.readPersistedCILog(run, check, entry); ok {
+		logText, truncated, originalBytes := ci.TruncateLog(ci.RedactSecrets(content), maxBytes)
+		resp.Log = logText
+		resp.Truncated = truncated || entry.Truncated
+		if entry.Truncated && entry.OriginalBytes > 0 && !truncated {
+			resp.OriginalBytes = entry.OriginalBytes
+		} else {
+			resp.OriginalBytes = originalBytes
+		}
+		resp.LogPath = path
+		resp.Source = "persisted"
+		return ciLogToolResult(resp)
+	}
+
+	fetch := true
+	if args.Fetch != nil {
+		fetch = *args.Fetch
+	}
+	if !fetch {
+		resp.Error = "log de CI não persistido; use fetch=true para buscar sob demanda"
+		return ciLogToolResult(resp)
+	}
+
+	req := ci.LogRequest{
+		Provider:   resp.Provider,
+		Workdir:    run.Worktree,
+		Repository: pipeline.RepositoryFromPRURL(run.PRURL),
+		CheckName:  check,
+		CheckURL:   entry.URL,
+		Conclusion: entry.Conclusion,
+		RunID:      entry.ProviderRunID,
+		JobID:      entry.ProviderJobID,
+	}
+	if run.CIFix != nil {
+		if req.RunID == "" {
+			req.RunID = strings.TrimSpace(run.CIFix.LastRunID)
+		}
+		if req.JobID == "" {
+			req.JobID = strings.TrimSpace(run.CIFix.LastJobID)
+		}
+	}
+	if strings.TrimSpace(req.CheckURL) == "" && req.RunID == "" {
+		resp.Error = "sem log persistido e sem URL de check ou run id para buscar o log do CI"
+		return ciLogToolResult(resp)
+	}
+
+	result, fetchErr := s.ciLogProvider().FetchFailureLog(ctx, req)
+	if result.Metadata.Provider != "" {
+		resp.Provider = result.Metadata.Provider
+	}
+	if result.Metadata.ProviderRunID != "" {
+		resp.ProviderRunID = result.Metadata.ProviderRunID
+	}
+	if result.Metadata.ProviderJobID != "" {
+		resp.ProviderJobID = result.Metadata.ProviderJobID
+	}
+	if result.Metadata.URL != "" {
+		resp.URL = result.Metadata.URL
+	}
+	if result.Metadata.Conclusion != "" {
+		resp.Conclusion = result.Metadata.Conclusion
+	}
+	if fetchErr != nil {
+		if errors.Is(fetchErr, ci.ErrTransient) {
+			resp.Transient = true
+			resp.Status = firstNonEmpty(result.Status, "in_progress")
+			resp.RetryAfterSeconds = s.ciRetryAfterSeconds()
+			resp.Error = fetchErr.Error()
+			return ciLogToolResult(resp)
+		}
+		resp.Error = fetchErr.Error()
+		return ciLogToolResult(resp)
+	}
+
+	logText, truncated, originalBytes := ci.TruncateLog(ci.RedactSecrets(result.Log), maxBytes)
+	resp.Log = logText
+	resp.Truncated = truncated || result.Truncated
+	if result.Truncated && result.OriginalBytes > 0 && !truncated {
+		resp.OriginalBytes = result.OriginalBytes
+	} else {
+		resp.OriginalBytes = originalBytes
+	}
+	resp.Source = "on_demand"
+	resp.Status = firstNonEmpty(result.Status, "completed")
+	return ciLogToolResult(resp)
+}
+
+func ciLogToolResult(resp ciLogResponse) (any, *rpcError) {
+	value, err := toolResult(resp)
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) readPersistedCILog(run *pipeline.RunState, check string, entry pipeline.CILogState) (string, string, bool) {
+	safe := pipeline.SanitizeCheckName(check)
+	candidates := []string{
+		entry.Path,
+		filepath.Join(s.cfg.RunsDir(), run.ID, "ci-failure-"+safe+".log"),
+		filepath.Join(run.Worktree, ".aiw-run", "ci-failure-"+safe+".log"),
+	}
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		data, err := os.ReadFile(candidate)
+		if err == nil {
+			return string(data), candidate, true
+		}
+	}
+	return "", "", false
+}
+
+func (s *Server) ciRetryAfterSeconds() int {
+	poll := s.cfg.Delivery.CIPollInterval.Std()
+	if poll <= 0 {
+		poll = 10 * time.Second
+	}
+	seconds := int(poll / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	return seconds
 }
 
 func (s *Server) toolCIDecision(raw json.RawMessage) (any, *rpcError) {
