@@ -27,3 +27,10 @@ projeto novo era necessário abrir shell e iniciar o processo manualmente.
 - O coordinator consegue iniciar o AIW para o repositório em que está rodando.
 - Múltiplos projetos continuam exigindo um daemon por root, mas cada
   coordinator pode iniciar o seu.
+
+## Atualização
+
+Desde o ADR 045, `start` e `restart` compartilham o builder de
+`internal/daemonstart` (`ResolveOptions` + `BuildArgs`), garantindo a mesma
+precedência `override > config > default`. Ver
+`docs/adr/045-daemon-restart-config.md`.

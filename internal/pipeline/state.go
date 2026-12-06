@@ -47,16 +47,24 @@ type CILogState struct {
 }
 
 type CIFixState struct {
-	Rounds       int                   `json:"rounds,omitempty"`
-	LastCheck    string                `json:"last_check,omitempty"`
-	LastHead     string                `json:"last_head,omitempty"`
-	LastDecision string                `json:"last_decision,omitempty"`
-	LastError    string                `json:"last_error,omitempty"`
-	BlockersPath string                `json:"blockers_path,omitempty"`
-	LastRunID    string                `json:"last_run_id,omitempty"`
-	LastJobID    string                `json:"last_job_id,omitempty"`
-	CILogs       map[string]CILogState `json:"ci_logs,omitempty"`
-	UpdatedAt    time.Time             `json:"updated_at,omitempty"`
+	Rounds          int                   `json:"rounds,omitempty"`
+	LastCheck       string                `json:"last_check,omitempty"`
+	LastHead        string                `json:"last_head,omitempty"`
+	LastHeadSource  string                `json:"last_head_source,omitempty"`
+	LastDecision    string                `json:"last_decision,omitempty"`
+	LastError       string                `json:"last_error,omitempty"`
+	BlockersPath    string                `json:"blockers_path,omitempty"`
+	Provider        string                `json:"provider,omitempty"`
+	LastRunID       string                `json:"last_run_id,omitempty"`
+	LastJobID       string                `json:"last_job_id,omitempty"`
+	LastRefreshSHA  string                `json:"last_refresh_sha,omitempty"`
+	LastRefreshAt   time.Time             `json:"last_refresh_at,omitempty"`
+	LastRefreshKind string                `json:"last_refresh_kind,omitempty"`
+	LastRerunSHA    string                `json:"last_rerun_sha,omitempty"`
+	LastRerunAt     time.Time             `json:"last_rerun_at,omitempty"`
+	LastRerunRunID  string                `json:"last_rerun_run_id,omitempty"`
+	CILogs          map[string]CILogState `json:"ci_logs,omitempty"`
+	UpdatedAt       time.Time             `json:"updated_at,omitempty"`
 }
 
 type ConflictState struct {
@@ -76,6 +84,19 @@ type BaseSyncState struct {
 	FromCommit    string    `json:"from_commit,omitempty"`
 	ToCommit      string    `json:"to_commit,omitempty"`
 	Attempts      int       `json:"attempts,omitempty"`
+	ConflictFiles []string  `json:"conflict_files,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+}
+
+type BranchSyncState struct {
+	Status        string    `json:"status,omitempty"`
+	Strategy      string    `json:"strategy,omitempty"`
+	BaseRef       string    `json:"base_ref,omitempty"`
+	FromHead      string    `json:"from_head,omitempty"`
+	ToHead        string    `json:"to_head,omitempty"`
+	FromCommit    string    `json:"from_commit,omitempty"`
+	ToCommit      string    `json:"to_commit,omitempty"`
 	ConflictFiles []string  `json:"conflict_files,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
@@ -114,6 +135,7 @@ type RunState struct {
 	PRMerged       bool                 `json:"pr_merged,omitempty"`
 	MergedAt       time.Time            `json:"merged_at,omitempty"`
 	BaseSync       *BaseSyncState       `json:"base_sync,omitempty"`
+	BranchSync     *BranchSyncState     `json:"branch_sync,omitempty"`
 	Delivery       *DeliveryState       `json:"delivery,omitempty"`
 	ExternalReview *ExternalReviewState `json:"external_review,omitempty"`
 	CIFix          *CIFixState          `json:"ci_fix,omitempty"`

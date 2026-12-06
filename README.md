@@ -147,9 +147,11 @@ aiw resume <run-id>
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
 | `aiw daemon stop [--force] [--timeout 5m]` | encerra o daemon (drain por padrão) |
+| `aiw daemon pause` | pausa global: daemon fica **idle** (processo vivo) |
+| `aiw daemon unpause` | remove a pausa global sem retomar runs |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
 | `aiw intake <run-id>` | mostra intake e perguntas de uma execução |
-| `aiw pause [run-id]` | sem id: pausa global (`.aiw/PAUSE`); com id: pausa uma execução |
+| `aiw pause <run-id>` | pausa uma execução |
 | `aiw release <run-id>` | libera claim/estado de uma execução morta |
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
 | `aiw status [run-id]` | sem id: tarefas em andamento; com id: estado, estágios e custo |
@@ -178,7 +180,7 @@ aiw status                    # apenas o que está em andamento
 - `aiw list` sem `--all` é a fila de entrada; `doing/`, `done/` e `failed/` ficam fora.
 - `--all` (fonte `folder`) mostra tudo com colunas `STATUS` e `LOCAL`.
 - Status vem do estado por tarefa; localização (`inbox/doing/done/failed`) serve de fallback para tarefas antigas sem registro.
-- `aiw status` é o resumo vivo de running/queued/paused/needs_input; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `aiw status <run-id>` detalha uma execução. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`.
+- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `aiw status <run-id>` detalha uma execução. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`.
 - Tarefas na fila do `work`/daemon aparecem como `queued` e sobrevivem a um restart: o próximo ciclo as reencontra e processa.
 - `aiw runs` mostra só a run atual de cada tarefa; tarefas queued/todo não exibem a run cancelada antiga como atual. `aiw runs --all` inclui tentativas antigas e marca `SUPERSEDIDA POR`.
 - Aliases `folder`/`wave-*` apontando para a mesma pasta compartilham o claim canônico `folder:<pasta>:<id>`, evitando runs duplicadas.
@@ -200,7 +202,7 @@ aiw report --source folder --md         # inclui inbox/doing/done/failed do fold
 - Custo: o resumo soma **todas as runs** (custo real acumulado, incluindo retries); a coluna por tarefa usa a **última run**.
 - `--source <nome>` é opcional e faz chamadas à fonte: no folder inclui inbox+doing+done+failed (tarefas nunca executadas aparecem como `todo`); em fontes remotas inclui o inbox atual. Sem a flag, o relatório funciona offline.
 - `--json`, `--yaml`, `--md` e `--html` são mutuamente exclusivos; a tabela é o padrão.
-- Alertas incluem failed, needs_input, paused, pausa global, claims vencidos e estado apontando para run ausente.
+- Alertas incluem failed, needs_input, needs_approval, paused, pausa global, claims vencidos e estado apontando para run ausente.
 - `aiw status` continua sendo o resumo operacional curto; use `aiw report` para visão histórica/completa.
 
 ### Limpeza (`aiw clean`)
@@ -239,8 +241,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `shell` e `subagent`.
 - Leitura: `aiw_situation`, `aiw_status`, `aiw_report`, `aiw_runs`,
   `aiw_run_show`, `aiw_events`, `aiw_diff`, `aiw_daemon_status`, `aiw_operations`,
-  `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`.
+  `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`,
+  `aiw_config_get`, `aiw_config_preview`.
+- Configuração: `aiw_config_get`/`aiw_config_preview` são leitura;
+  `aiw_config_apply` exige `preview_id`, `confirm=true`, motivo e confirmação no
+  OpenCode. O restart do daemon é uma etapa separada via `aiw_daemon_restart`.
+- `aiw_status` inclui `needs_approval` na lista ativa, com autor e motivo.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
+  `needs_approval` (autor/motivo) e demais buckets,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
 - `aiw_situation`, `aiw_daemon_status` e `aiw_update_status` expõem um bloco
   `update` read-only sobre binário, daemon, `origin/main` do AIW e hash do
@@ -251,7 +259,7 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `pull` do projeto. Nenhuma ação de build, reinício ou atualização é
   automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
-  clean, create_issue, close_issue, hold/unhold, set_dependencies, merge,
+  clean, create_issue, close_issue, approve_issue, hold/unhold, set_dependencies, merge,
   daemon_start e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
   `set_dependencies`, `ignore_visual_reference`, `daemon_start` e
   `daemon_restart` pedem confirmação no OpenCode; `clean_apply` também exige
@@ -267,6 +275,10 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - `aiw_close_issue` fecha a issue/tarefa com motivo. Se houver run ativa, exige
   `cancel_run=true`, cancela primeiro e só fecha quando o cancelamento estiver
   confirmado; `closed=false` significa que ainda há cancelamento pendente.
+- `aiw_approve_issue` exige `confirm=true`, adiciona o label de aprovação
+  (`aiw:approved` por default) e os labels base na fonte ativa. É idempotente e
+  libera uma issue `manual` no próximo ciclo; uma política `deny` continua
+  negando mesmo com o label.
 - `aiw_set_dependencies` define dependências na mesma source. GitHub usa
   `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
   Tasks bloqueadas aparecem em `blocked` no `aiw_situation` e são liberadas
@@ -356,11 +368,14 @@ implement → test → review
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. Respostas do aiw levam um marcador oculto e não são reinjetadas.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
 - Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL) e marca o feedback como processado.
+- No resume/MergePR, o CI é classificado por freshness (`fresh`, `in_progress`, `stale`, `transient`, `real_failure`) usando o SHA efetivamente testado por check e a base da branch. `delivery.resume_policy` (`off`, `wait`, `rerun`, `refresh`; default `refresh`) decide a ação: `rerun` reexecuta falhas transitórias e `refresh` empurra a branch ou usa `gh pr update-branch`; ambos no máximo uma vez por SHA. `real_failure` nunca dispara refresh/rerun. A entrega inicial ignora a matriz.
+- Head do PR que muda por push externo ou `update-branch` é reconciliado (`ci.head.external`) e reavaliado, sem esperar até o timeout; pushes do próprio AIW são tratados como lag até o PR convergir.
+- PR já `MERGED` conclui o resume mesmo sem worktree (`reason=worktree_missing_pr_merged`), com write-back; PR `OPEN`/`CLOSED` sem worktree retorna erro claro, sem tentar merge.
+- Após implementação, a base é sincronizada também em `implement/test/review/deliver`; em `deliver` o resultado é refletido no PR via push ou `update-branch`, gerando novo CI. Worktree sujo apenas registra `base.sync.skipped` e o `deliver` sincroniza após o commit.
 
 Limitações desta versão:
 
 - O worker fica ocupado enquanto aguarda CI/merge.
-- Falha de CI pós-PR pausa a run; correção automática pós-CI ainda não está implementada.
 - Conflitos de merge pausam; não há rebase automático nem merge queue avançada.
 - Review externo é síncrono no worker e respeita `ci_timeout`; esperar aprovação humana ocupa o slot de delivery.
 - Conflito de review externo com requisitos/spec/plano pausa a run; não há merge nem resposta automática nesse caso.
@@ -395,21 +410,27 @@ aiw daemon --workers 2 --interval 60s
 aiw daemon --workers 2 --control-workers 3 --interval 60s
 aiw daemon start --workers 2 --control-workers 3 --interval 60s   # inicia em background
 aiw daemon start --status-addr 127.0.0.1:8788
+aiw daemon restart                            # aplica a config atual
+aiw daemon restart --workers 3 --interval 30s # overrides explícitos
 aiw daemon stop                               # drain (SIGINT) e encerra o processo
 aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
 aiw daemon stop --timeout 30s                 # limita a espera do drain
+aiw daemon pause                              # pausa global; daemon fica idle
+aiw daemon unpause                            # remove a pausa global sem retomar runs
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
 
+- `aiw daemon restart` reconstrói as flags gerenciadas (`--workers`, `--interval`, `--source`, `--engine`, `--budget`, `--max-tasks`, `--force`) com precedência `override > config > default`, preservando as demais flags do processo antigo (`--repo`, `--auto`, `--no-write-back`, `--status-addr`, `--webhook-addr`, `--drain-timeout`, `--pause-poll`). `--engine` só é emitido quando informado como override; sem ele, o pipeline resolve `defaults.engine`/`stages.<stage>.engine`.
+- A saída do restart e `.aiw/control/restarts/<id>.log` mostram `old_args`, `new_args` e `workers`; o mesmo estado fica em `latest.json` e em `aiw_daemon_status`/`aiw_daemon_restart`.
 - `aiw daemon stop` encerra o processo com drain; `--force` encerra sem aguardar os runs (carência de 5s antes do `SIGKILL`) e `--timeout` limita a espera do drain.
-- `pause` apenas deixa o daemon idle; `stop` encerra o processo. Para aplicar uma nova configuração, use `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`). `restart` reutiliza os args antigos gravados em `daemon.json`.
+- `aiw daemon pause` apenas deixa o daemon idle; `aiw daemon stop` encerra o processo. Para aplicar uma nova configuração, use `aiw daemon restart` (aplica o config atual) ou `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`).
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
 - `--control-workers` (default `defaults.control_workers`, `1`) define quantas operações de controle (`resume`/`refine`/`merge`) rodam em paralelo. Operações da mesma run são serializadas por lease; `resume_all` serializa com todas. O teto efetivo é `workers + control_workers`; `max_concurrency` por engine continua valendo para o pool e o executor.
 - Sem resumo global fixo: imprime uma linha por tarefa concluída e uma linha por ciclo quando há trabalho.
 - `/status` traz um resumo vivo (ciclos, totais por status, runs em andamento, claims); `/healthz` responde `ok`.
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
-- `aiw pause` sem run-id ativa o **modo idle**: o daemon para de coletar, mantém `/status`, `/healthz` e webhooks vivos e volta sozinho quando `aiw resume --all` remove `.aiw/PAUSE`.
+- `aiw daemon pause` ativa o **modo idle**: o daemon para de coletar, mantém `/status`, `/healthz` e webhooks vivos e volta sozinho quando `aiw daemon unpause` (ou `aiw resume --all`) remove `.aiw/PAUSE`. `aiw daemon pause` não encerra o processo; para encerrar use `aiw daemon stop`.
 - Tarefas `paused`/`needs_input` ficam fora da fila até `resume` ou mudança de conteúdo.
 - SIGINT/SIGTERM para de coletar e pausa cada run no próximo boundary de estágio; o run fica `paused`, o claim é liberado e o daemon encerra. `--drain-timeout` limita estágios longos e o segundo SIGINT força o cancelamento.
 - `--pause-poll` (default 10s) controla a checagem da pausa global no `work` e no idle do daemon.
@@ -467,7 +488,8 @@ cases:
 ### Pausar e continuar
 
 ```bash
-aiw pause                    # pausa global: para de agendar novas tarefas
+aiw daemon pause             # pausa global: daemon fica idle (processo vivo)
+aiw daemon unpause           # remove a pausa global sem retomar runs
 aiw resume --all             # remove a pausa global e retoma paused/canceladas
 aiw pause <run-id>           # pausa apenas uma execução
 aiw resume <run-id>          # retoma pausa/gate/cancelamento
@@ -477,15 +499,16 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 - Claim é liberado e a tarefa permanece em `doing` (folder) ou com label/estado de running (remotos).
 - `resume` reivindica de novo, reaplica `MarkRunning`, remove o marker e continua do próximo estágio.
 - Não há retomada no meio de um estágio: se o estágio falhou/cancelou, ele recomeça.
-- **Pausa global** (`aiw pause` sem id) grava `.aiw/PAUSE`:
+- **Pausa global** (`aiw daemon pause` sem id) grava `.aiw/PAUSE`:
   - runs em andamento pausam no próximo boundary;
   - `work` e `run` recusam iniciar novas tarefas;
   - `daemon` fica **idle** (não coleta), mantendo status/webhooks, e volta quando o marker some;
   - operações de controle retidas: `resume`, `resume_all`, `refine` e `merge` ficam `queued`, sem perda nem falha, e são liberadas automaticamente quando a pausa some;
-  - `aiw unpause` remove a pausa global e libera as operações enfileiradas; `aiw_situation`/`aiw_status` mostram `control.retained_operations`;
+  - `aiw daemon unpause` remove a pausa global e libera as operações enfileiradas; `aiw_situation`/`aiw_status` mostram `control.retained_operations`;
   - MCP `aiw_resume` (run único ou `all=true`) enfileira e fica retido até `aiw_unpause`;
-  - CLI `aiw resume <run-id>` continua bloqueado e síncrono: use `aiw unpause` (ou `aiw resume --all`, que é síncrono e explícito);
+  - CLI `aiw resume <run-id>` continua bloqueado e síncrono: use `aiw daemon unpause` (ou `aiw resume --all`, que é síncrono e explícito);
   - `aiw resume --all` remove a pausa global e retoma no CLI; a operação assíncrona `resume_all` não limpa mais a pausa.
+- `aiw daemon pause` → processo vivo, idle; `aiw daemon stop` → encerra o processo com drain. São comandos diferentes (o `stop` foi introduzido pela issue #23/#29).
 - Em `work`/`daemon`, o **primeiro SIGINT** drena: para de enfileirar, termina o estágio atual e pausa a run antes do próximo; `--drain-timeout` (default 5m) limita estágios longos.
 - **Segundo SIGINT** ou timeout força o cancelamento; runs canceladas podem ser retomadas com `aiw resume`.
 - Tarefas ainda não iniciadas permanecem no inbox/fila.
@@ -575,6 +598,7 @@ delivery:
   external_reply: auto_unless_conflict
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
+  resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
 
 default_source: folder
 
@@ -593,6 +617,37 @@ intake:
 ```
 
 Precedência de engine: `--engine` > `stages.<estágio>.engine` > `defaults.engine`.
+
+### Alteração de config validada (`aiw config`)
+
+O coordinator pode alterar apenas campos operacionais do `.aiw/config.yaml` por
+uma API tipada, validada e auditável. O config de uma worktree AIW é sempre
+redirecionado para a raiz principal; editar o config de uma worktree é proibido.
+
+```bash
+aiw config get                     # YAML redigido + path/hash/daemon/restart
+aiw config get --json
+aiw config preview --set delivery.pr=true --set defaults.workers=3
+aiw config preview --patch - < patch.json
+aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta workers"
+```
+
+- `preview` mostra diff, hashes, `preview_id`, `restart_required`, runs ativas e
+  avisos, sem alterar o arquivo. O preview expira em 30 minutos e é de uso único.
+- `apply` exige `preview_id`, `confirm` e motivo; grava backup em
+  `.aiw/control/config/backups/` e auditoria em `.aiw/control/config/changes/`,
+  usa lock em `.aiw/control/config/apply.lock` e escrita atômica. Comentários do
+  YAML são preservados.
+- O apply **não** reinicia o daemon. Use `aiw daemon restart` ou
+  `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
+  em execução ainda usa o hash antigo.
+- Allowlist resumida: `delivery.*` operacional, `defaults.workers/budget_usd/
+  timeout/max_*`/`claim_ttl`, `workspace.gates.<intake|spec|plan|review>` e
+  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`, `sources.*`,
+  `intake.*`, `default_source`, `defaults.engine`, `workspace.default_repo/
+  test_commands/max_test_concurrency/repo_map` e segredos são rejeitados.
+- No MCP, use `aiw_config_get`, `aiw_config_preview` e `aiw_config_apply`.
+  Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
 
 ### MCP para agentes
 
@@ -644,6 +699,14 @@ sources:
     exclude_labels: [aiw:running, aiw:done, aiw:failed]
     comment: true
     webhook_secret_env: GITHUB_WEBHOOK_SECRET
+    # Política de coleta por autor (opcional; sem o bloco coleta tudo que
+    # casa com labels/estado). Níveis: auto | manual | deny.
+    collection:
+      owner: auto          # autor == login autenticado
+      groups: auto         # colaborador com push/maintain/admin
+      others: manual       # demais autores (recomendado manual)
+      approval_label: aiw:approved
+      cache_ttl: 5m        # cache de login/permissão
 ```
 
 ```bash
@@ -660,6 +723,20 @@ aiw daemon --source github --interval 60s
 - `needs_input`/cancelamento removem `aiw:running` e liberam o claim.
 - `aiw release` remove `aiw:running` e devolve estado local para `todo`.
 - O repositório local é resolvido por `repo_path`, `repo:`/label `repo:*` ou `workspace.default_repo`.
+- **Política de coleta por autor** (`collection`): classifica o autor em `owner`
+  (login autenticado), `groups` (permissão efetiva `push`/`maintain`/`admin`) ou
+  `others` (demais, incluindo `triage`/`pull`/`read`/`none` e autor ausente).
+  Cada nível é `auto`, `manual` ou `deny`. `manual` registra `needs_approval` e
+  não cria run até receber o label `aiw:approved`; `deny` registra `denied` e o
+  label não sobrescreve a decisão. Sem o bloco `collection` o comportamento
+  legado é preservado.
+- Falhas de API do GitHub na política são **fail-closed** (`manual` + aviso);
+  colaborador inexistente (404) é tratado como `none`/`others`, não como falha.
+- A aprovação é feita via MCP `aiw_approve_issue` (exige `confirm=true`) e
+  adiciona o label de aprovação e os labels base; o próximo ciclo coleta a issue.
+- `aiw work`/`aiw daemon` aplicam a política. `aiw run --task` é uma ação humana
+  explícita, não passa por `Collect`, e portanto ignora a política. `--force` é
+  apenas bypass de deduplicação; **não** libera `manual`/`deny`.
 
 #### Linear
 

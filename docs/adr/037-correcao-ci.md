@@ -94,3 +94,18 @@ Negativas e riscos:
 - A correção automática de testes ainda depende de evidência de spec; mudanças
   amplas pausam.
 - Cada rodada consome budget e aumenta o tempo até o merge.
+
+## Compatibilidade da auditoria e eventos genéricos (ADR 047)
+
+O modelo de auditoria de CI passou a ser provider-agnostic. Eventos novos
+(`ci.freshness`, `ci.refresh`, `ci.refresh.skipped`, `ci.rerun`,
+`ci.rerun.skipped`, `ci.head.observed`, `ci.head.external`, `ci.head.pushed`)
+usam apenas as chaves genéricas `provider`, `provider_run_id` e
+`provider_job_id` (esta omitida quando o job não é resolvível, por exemplo em
+`StatusContext` sem run ou quando o run não é identificável).
+
+Durante uma janela mínima de uma release, `ci.fix.blocked` continua emitindo
+também as chaves legadas `gh_run_id`/`gh_job_id` com os mesmos valores de
+`provider_run_id`/`provider_job_id`, para não quebrar consumidores existentes.
+A remoção das chaves legadas fica para uma issue futura. Ver
+[ADR 047](047-delivery-resume-ci-refresh.md).

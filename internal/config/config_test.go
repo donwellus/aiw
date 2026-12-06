@@ -28,6 +28,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Defaults.Workers != 2 {
 		t.Fatalf("workers = %d", cfg.Defaults.Workers)
 	}
+	if cfg.Defaults.Interval.Std() != time.Minute {
+		t.Fatalf("interval = %v", cfg.Defaults.Interval.Std())
+	}
 	if cfg.Defaults.ClaimTTL.Std() != 2*time.Hour {
 		t.Fatalf("claim_ttl = %v", cfg.Defaults.ClaimTTL.Std())
 	}
@@ -100,6 +103,35 @@ workspace:
 	}
 	if cfg.Workspace.GateModeFor("plan") != GateAuto {
 		t.Fatal("gate plan ausente deveria ser auto")
+	}
+}
+
+func TestLoadExplicitInterval(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+  interval: 30s
+sources:
+  folder:
+    driver: folder
+default_source: folder
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Defaults.Interval.Std() != 30*time.Second {
+		t.Fatalf("interval = %v", cfg.Defaults.Interval.Std())
 	}
 }
 
@@ -265,6 +297,50 @@ delivery:
 	}
 	if _, err := Load(root, ""); err == nil {
 		t.Fatal("auto_after_approval deveria ser rejeitado")
+	}
+}
+
+func TestResumePolicyConfigValidation(t *testing.T) {
+	load := func(value string) (*Config, error) {
+		root := t.TempDir()
+		path := filepath.Join(root, DefaultConfigPath)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  resume_policy: ` + value + "\n"
+		if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load(root, "")
+	}
+
+	cfg, err := load("")
+	if err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	if got := cfg.Delivery.ResumePolicyValue(); got != "refresh" {
+		t.Fatalf("default resume_policy = %q, esperado refresh", got)
+	}
+	for _, value := range []string{"off", "wait", "rerun", "refresh", " REFRESH "} {
+		cfg, err := load(strings.TrimSpace(value))
+		if err != nil {
+			t.Fatalf("resume_policy %q deveria ser válido: %v", value, err)
+		}
+		want := strings.ToLower(strings.TrimSpace(value))
+		if got := cfg.Delivery.ResumePolicyValue(); got != want {
+			t.Fatalf("resume_policy %q -> %q", value, got)
+		}
+	}
+	if _, err := load("invalid"); err == nil || !strings.Contains(err.Error(), "delivery.resume_policy inválido") {
+		t.Fatalf("esperava erro de validação, obtive %v", err)
 	}
 }
 
@@ -447,6 +523,162 @@ func TestDeliveryPRDefault(t *testing.T) {
 	cfg.Delivery.PR = &enabled
 	if !cfg.Delivery.PREnabled() {
 		t.Fatal("delivery.pr true não foi respeitado")
+	}
+}
+
+func TestParseBytesExpandsEnvAndValidates(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIW_PARSE_ENGINE", "fake")
+	data := []byte(`engines:
+  fake: {driver: fake}
+defaults:
+  engine: ${AIW_PARSE_ENGINE}
+  timeout: 5m
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+	cfg, err := ParseBytes(root, data)
+	if err != nil {
+		t.Fatalf("ParseBytes: %v", err)
+	}
+	if cfg.Defaults.Engine != "fake" || cfg.Defaults.Timeout.Std() != 5*time.Minute {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if cfg.Root != root {
+		t.Fatalf("root = %q", cfg.Root)
+	}
+	if _, err := os.Stat(filepath.Join(root, DefaultConfigPath)); !os.IsNotExist(err) {
+		t.Fatal("ParseBytes não deveria criar arquivo")
+	}
+}
+
+func TestParseBytesRejectsInvalid(t *testing.T) {
+	data := []byte(`engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+stages:
+  review:
+    engine: inexistente
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+	if _, err := ParseBytes(t.TempDir(), data); err == nil {
+		t.Fatal("esperava erro de validação")
+	}
+}
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestCollectionConfigParsing(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+    collection:
+      owner: manual
+      groups: deny
+      others: auto
+      approval_label: custom:ok
+      cache_ttl: 2m
+default_source: github
+`)
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection := cfg.Sources["github"].Collection
+	if collection == nil {
+		t.Fatal("collection ausente")
+	}
+	if collection.Owner != "manual" || collection.Groups != "deny" || collection.Others != "auto" {
+		t.Fatalf("collection = %+v", collection)
+	}
+	if collection.ApprovalLabel != "custom:ok" || collection.CacheTTL.Std() != 2*time.Minute {
+		t.Fatalf("collection = %+v", collection)
+	}
+}
+
+func TestCollectionDefaults(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+    collection: {}
+default_source: github
+`)
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection := cfg.Sources["github"].Collection
+	if collection == nil {
+		t.Fatal("collection ausente")
+	}
+	if collection.Owner != "auto" || collection.Groups != "auto" || collection.Others != "auto" {
+		t.Fatalf("níveis default = %+v", collection)
+	}
+	if collection.ApprovalLabel != "aiw:approved" {
+		t.Fatalf("approval_label default = %q", collection.ApprovalLabel)
+	}
+	if collection.CacheTTL.Std() != 5*time.Minute {
+		t.Fatalf("cache_ttl default = %v", collection.CacheTTL.Std())
+	}
+}
+
+func TestCollectionInvalidLevel(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+    collection:
+      others: moderated
+default_source: github
+`)
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("nível inválido deveria falhar")
+	}
+}
+
+func TestCollectionRejectsNonGitHubDriver(t *testing.T) {
+	root := writeConfig(t, `sources:
+  folder:
+    driver: folder
+    collection:
+      others: manual
+default_source: folder
+`)
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("collection em driver não-github deveria falhar")
+	}
+}
+
+func TestCollectionAbsentPreservesLegacy(t *testing.T) {
+	root := writeConfig(t, `sources:
+  github:
+    driver: github
+    repo: owner/repo
+default_source: github
+`)
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sources["github"].Collection != nil {
+		t.Fatalf("collection deveria ser nil: %+v", cfg.Sources["github"].Collection)
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 )
 
-func newUnpauseCommand(opts *rootOptions) *cobra.Command {
+func newDaemonUnpauseCommand(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "unpause",
 		Short: "Remove a pausa global sem retomar runs",

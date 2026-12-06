@@ -461,6 +461,8 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	cmd.AddCommand(newDaemonStartCommand(opts))
 	cmd.AddCommand(newDaemonRestartCommand(opts))
 	cmd.AddCommand(newDaemonStopCommand(opts))
+	cmd.AddCommand(newDaemonPauseCommand(opts))
+	cmd.AddCommand(newDaemonUnpauseCommand(opts))
 	return cmd
 }
 

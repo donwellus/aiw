@@ -55,25 +55,27 @@ type StatusCount struct {
 }
 
 type Task struct {
-	ID            string                         `json:"id" yaml:"id"`
-	Title         string                         `json:"title" yaml:"title"`
-	Source        string                         `json:"source" yaml:"source"`
-	Status        string                         `json:"status" yaml:"status"`
-	Stage         string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
-	Delivery      string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
-	BaseSync      *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
-	RunID         string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
-	Location      string                         `json:"location,omitempty" yaml:"location,omitempty"`
-	DependsOn     []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
-	BlockedBy     []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
-	BlockedReason string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
-	CostUSD       float64                        `json:"cost_usd" yaml:"cost_usd"`
-	InputTokens   int                            `json:"input_tokens" yaml:"input_tokens"`
-	OutputTokens  int                            `json:"output_tokens" yaml:"output_tokens"`
-	UpdatedAt     time.Time                      `json:"updated_at" yaml:"updated_at"`
-	PRURL         string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
-	CILogs        map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
-	Error         string                         `json:"error,omitempty" yaml:"error,omitempty"`
+	ID             string                         `json:"id" yaml:"id"`
+	Title          string                         `json:"title" yaml:"title"`
+	Source         string                         `json:"source" yaml:"source"`
+	Status         string                         `json:"status" yaml:"status"`
+	Stage          string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
+	Delivery       string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
+	DependsOn      []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	BlockedBy      []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
+	BlockedReason  string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
+	Author         string                         `json:"author,omitempty" yaml:"author,omitempty"`
+	ApprovalReason string                         `json:"approval_reason,omitempty" yaml:"approval_reason,omitempty"`
+	CostUSD        float64                        `json:"cost_usd" yaml:"cost_usd"`
+	InputTokens    int                            `json:"input_tokens" yaml:"input_tokens"`
+	OutputTokens   int                            `json:"output_tokens" yaml:"output_tokens"`
+	UpdatedAt      time.Time                      `json:"updated_at" yaml:"updated_at"`
+	PRURL          string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
+	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
+	Error          string                         `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
 type Claim struct {
@@ -93,16 +95,18 @@ type Alert struct {
 }
 
 var statusOrder = map[string]int{
-	"running":     0,
-	"queued":      1,
-	"blocked":     2,
-	"pr_open":     3,
-	"paused":      4,
-	"needs_input": 5,
-	"failed":      6,
-	"todo":        7,
-	"canceled":    8,
-	"succeeded":   9,
+	"running":        0,
+	"queued":         1,
+	"blocked":        2,
+	"pr_open":        3,
+	"paused":         4,
+	"needs_approval": 5,
+	"needs_input":    6,
+	"failed":         7,
+	"todo":           8,
+	"canceled":       9,
+	"denied":         10,
+	"succeeded":      11,
 }
 
 func (s Summary) OrderedStatuses() []StatusCount {
@@ -163,14 +167,16 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 	var missing []Alert
 	for key, record := range records {
 		row := Task{
-			ID:            record.ID,
-			Title:         record.Title,
-			Source:        record.Source,
-			DependsOn:     append([]string(nil), record.DependsOn...),
-			Status:        record.Status,
-			BlockedBy:     append([]string(nil), record.BlockedBy...),
-			BlockedReason: record.BlockedReason,
-			UpdatedAt:     record.UpdatedAt,
+			ID:             record.ID,
+			Title:          record.Title,
+			Source:         record.Source,
+			DependsOn:      append([]string(nil), record.DependsOn...),
+			Status:         record.Status,
+			BlockedBy:      append([]string(nil), record.BlockedBy...),
+			BlockedReason:  record.BlockedReason,
+			Author:         record.Author,
+			ApprovalReason: record.ApprovalReason,
+			UpdatedAt:      record.UpdatedAt,
 		}
 		var run *pipeline.RunState
 		if record.RunID != "" {
@@ -184,7 +190,7 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 					Message: "run.json não encontrado para o estado atual",
 				})
 			}
-		} else {
+		} else if record.Status != "needs_approval" && record.Status != "denied" {
 			run = latestByKey[key]
 		}
 		applyRun(&row, run)
@@ -221,6 +227,9 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 		}
 		if row.Title == "" {
 			row.Title = snapshot.Task.Title
+		}
+		if row.Author == "" {
+			row.Author = snapshot.Task.Author
 		}
 		if len(row.DependsOn) == 0 {
 			row.DependsOn = append([]string(nil), snapshot.Task.DependsOn...)
@@ -333,6 +342,9 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	if row.Source == "" {
 		row.Source = firstNonEmpty(run.Task.Source, run.Source)
 	}
+	if row.Author == "" {
+		row.Author = run.Task.Author
+	}
 	row.CostUSD = run.Usage.CostUSD
 	row.InputTokens = run.Usage.InputTokens
 	row.OutputTokens = run.Usage.OutputTokens
@@ -412,6 +424,21 @@ func buildAlerts(report *Report, tasks []Task) []Alert {
 				TaskID:  task.ID,
 				RunID:   task.RunID,
 				Message: "tarefa aguarda input",
+			})
+		case "needs_approval":
+			message := "tarefa aguarda aprovação de coleta"
+			if task.Author != "" {
+				message += fmt.Sprintf(" (autor: %s)", task.Author)
+			}
+			if task.ApprovalReason != "" {
+				message += ": " + task.ApprovalReason
+			}
+			alerts = append(alerts, Alert{
+				Level:   "warn",
+				Kind:    "needs_approval",
+				TaskID:  task.ID,
+				RunID:   task.RunID,
+				Message: message,
 			})
 		case "paused":
 			alerts = append(alerts, Alert{
