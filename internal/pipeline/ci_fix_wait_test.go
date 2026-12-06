@@ -488,7 +488,7 @@ func TestPauseNonAllowlistedCheckWaitsTransientUntilTimeout(t *testing.T) {
 	cfg := &config.Config{Root: root, Delivery: config.DeliveryConfig{
 		CIFix:          &no,
 		RequiredChecks: []string{"verify"},
-		CITimeout:      config.Duration(30 * time.Millisecond),
+		CITimeout:      config.Duration(2 * time.Second),
 		CIPollInterval: config.Duration(time.Millisecond),
 	}}
 	p := &Pipeline{Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), CI: provider}
