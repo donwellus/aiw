@@ -63,8 +63,11 @@ func TestDaemonStopCommandExitNonZeroOnDrainTimeout(t *testing.T) {
 		t.Fatalf("erro deveria citar o timeout: %v", err)
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- proc.Wait() }()
+	done := make(chan struct{}, 1)
+	go func() {
+		_ = proc.Wait()
+		done <- struct{}{}
+	}()
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
