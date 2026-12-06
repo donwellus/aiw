@@ -69,6 +69,10 @@ func TestFakeDaemonHelper(t *testing.T) {
 		Root:       cfg.Root,
 		ConfigPath: cfg.Path,
 		ConfigHash: hex.EncodeToString(sum[:]),
+		Binary:     os.Args[0],
+		Args:       []string{"-test.run=TestFakeDaemonHelper"},
+		WorkDir:    cfg.Root,
+		LogPath:    filepath.Join(cfg.DataDir(), "daemon.log"),
 	}
 	if err := control.WriteDaemonInfo(cfg, info); err != nil {
 		os.Exit(1)
