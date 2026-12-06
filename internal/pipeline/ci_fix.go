@@ -148,8 +148,12 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		if len(files) == 0 {
 			return false, p.pauseCIFix(run, checkLabel, "agente decidiu "+verdict.Decision+" mas não alterou arquivos", logText)
 		}
-		if err := validateCIFixFiles(verdict.Decision, files); err != nil {
+		allowlisted, err := validateCIFixFiles(verdict.Decision, files, p.Cfg.Delivery.CIFixTestFiles)
+		if err != nil {
 			return false, p.pauseCIFix(run, checkLabel, err.Error(), logText)
+		}
+		if verdict.Decision == "FIX_TEST" && len(allowlisted) > 0 {
+			appendCIFixTestAllowlistEvent(p.runDir(run), allowlisted, state.Rounds, checkLabel)
 		}
 		ok, localLog, err := p.runTests(ctx, run, trace)
 		if err != nil {
@@ -517,23 +521,43 @@ func parseCIVerdict(text string) ciVerdict {
 	return verdict
 }
 
-func validateCIFixFiles(decision string, files []string) error {
+func validateCIFixFiles(decision string, files, allowlist []string) ([]string, error) {
+	var allowlisted []string
 	for _, file := range files {
 		clean := filepath.ToSlash(strings.TrimSpace(file))
 		if clean == "" {
 			continue
 		}
 		if strings.HasPrefix(clean, ".github/workflows/") || strings.HasPrefix(clean, ".aiw-run/") {
-			return fmt.Errorf("correção de CI não pode alterar %s", clean)
+			return nil, fmt.Errorf("correção de CI não pode alterar %s", clean)
 		}
 		if decision != "FIX_TEST" {
 			continue
 		}
-		if !isTestFile(clean) {
-			return fmt.Errorf("FIX_TEST só pode alterar testes/fixtures; arquivo rejeitado: %s", clean)
+		if isTestFile(clean) {
+			continue
 		}
+		matched := false
+		for _, pattern := range allowlist {
+			if config.MatchCIFixTestFile(pattern, clean) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("FIX_TEST só pode alterar testes/fixtures; arquivo rejeitado: %s", clean)
+		}
+		allowlisted = append(allowlisted, clean)
 	}
-	return nil
+	return allowlisted, nil
+}
+
+func appendCIFixTestAllowlistEvent(dir string, files []string, round int, check string) {
+	appendEvent(dir, "ci.fix.test_allowlist", map[string]any{
+		"files": files,
+		"round": round,
+		"check": check,
+	})
 }
 
 func isTestFile(file string) bool {
