@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/telemetry"
 	"github.com/donwellus/aiw/internal/worktree"
 )
@@ -31,9 +32,8 @@ func (p *Pipeline) ciFixState(run *RunState) *CIFixState {
 }
 
 func (p *Pipeline) ciFixCheckAllowed(name string) bool {
-	name = strings.TrimSpace(name)
-	for _, allowed := range p.Cfg.Delivery.CIFixChecks {
-		if strings.EqualFold(strings.TrimSpace(allowed), name) {
+	for _, pattern := range p.Cfg.Delivery.CIFixChecks {
+		if config.MatchCheckPattern(pattern, name) {
 			return true
 		}
 	}
