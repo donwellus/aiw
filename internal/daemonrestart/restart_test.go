@@ -15,6 +15,8 @@ import (
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonstart"
+	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/pause"
 )
 
 func restartTestConfig(t *testing.T) *config.Config {
@@ -350,14 +352,26 @@ func TestFakeDaemonHelper(t *testing.T) {
 		os.Exit(1)
 	}
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(signals, syscall.SIGTERM)
+	if os.Getenv("AIW_FAKE_IGNORE_SIGINT") == "1" {
+		// Simula um daemon que ignora o sinal gracioso e só sai por SIGTERM.
+		signal.Ignore(syscall.SIGINT)
+	} else {
+		signal.Notify(signals, syscall.SIGINT)
+	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	// Daemons de teste que só devem sair por sinal (ex.: restart --force)
+	// desativam a observação do arquivo de drain.
+	watchDrain := os.Getenv("AIW_FAKE_IGNORE_DRAIN") != "1"
 	for {
 		select {
 		case <-signals:
 			os.Exit(0)
 		case <-ticker.C:
+			if watchDrain && draining.Active(cfg.DataDir()) {
+				os.Exit(0)
+			}
 			_ = control.WriteDaemonInfo(cfg, info)
 		}
 	}
@@ -474,5 +488,122 @@ func TestRestartInvalidConfigFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.DataDir(), "control", "restart.lock")); !os.IsNotExist(err) {
 		t.Fatalf("lock deveria ter sido liberado: %v", err)
+	}
+}
+
+func TestRestartGracefulNoResidual(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".aiw", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fakeDaemonConfigYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	startFakeDaemon(t, cfg)
+	oldInfo, ok := control.ReadDaemonInfo(cfg)
+	if !ok {
+		t.Fatal("daemon antigo sem info")
+	}
+	if err := pause.Set(cfg.DataDir(), "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunWithOptions(cfg, RunOptions{RequestID: "graceful", Timeout: 20 * time.Second}); err != nil {
+		t.Fatalf("restart gracioso falhou: %v", err)
+	}
+	info, active := control.DaemonActive(cfg, 5*time.Second)
+	if !active || info.PID == oldInfo.PID {
+		t.Fatalf("novo daemon inesperado: %+v ativo=%v", info, active)
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining.json residual após restart")
+	}
+	if !pause.Active(cfg.DataDir()) {
+		t.Fatal("PAUSE pré-existente deveria ser preservado")
+	}
+	_ = syscall.Kill(info.PID, syscall.SIGTERM)
+}
+
+func TestRestartForce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".aiw", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fakeDaemonConfigYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// O daemon antigo ignora SIGINT e não observa o arquivo de drain: só sai
+	// por SIGTERM/SIGKILL. Restart --force deve encerrá-lo sem aguardar drain
+	// (o caminho gracioso estouraria o timeout).
+	t.Setenv("AIW_FAKE_IGNORE_SIGINT", "1")
+	t.Setenv("AIW_FAKE_IGNORE_DRAIN", "1")
+	startFakeDaemon(t, cfg)
+	oldInfo, ok := control.ReadDaemonInfo(cfg)
+	if !ok {
+		t.Fatal("daemon antigo sem info")
+	}
+	started := time.Now()
+	if err := RunWithOptions(cfg, RunOptions{RequestID: "force", Force: true, Timeout: 20 * time.Second}); err != nil {
+		t.Fatalf("restart --force falhou: %v", err)
+	}
+	elapsed := time.Since(started)
+	if elapsed > 15*time.Second {
+		t.Fatalf("restart --force aguardou drenagem: %s", elapsed)
+	}
+	info, active := control.DaemonActive(cfg, 5*time.Second)
+	if !active || info.PID == oldInfo.PID {
+		t.Fatalf("novo daemon inesperado: %+v ativo=%v", info, active)
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining.json residual após restart --force")
+	}
+	_ = syscall.Kill(info.PID, syscall.SIGTERM)
+}
+
+func TestRestartTimeoutKeepsOldDaemon(t *testing.T) {
+	cfg := restartTestConfig(t)
+	proc := exec.Command("sleep", "60")
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = proc.Process.Kill()
+		_, _ = proc.Process.Wait()
+	}()
+	info := control.DaemonInfo{
+		PID:       proc.Process.Pid,
+		StartedAt: time.Now().UTC(),
+		Workers:   1,
+		Binary:    "/usr/local/bin/aiw",
+		Args:      []string{"daemon", "--workers", "1"},
+		WorkDir:   cfg.Root,
+	}
+	if err := control.WriteDaemonInfo(cfg, info); err != nil {
+		t.Fatal(err)
+	}
+	err := RunWithOptions(cfg, RunOptions{RequestID: "timeout", Timeout: 200 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "200ms") {
+		t.Fatalf("erro = %v", err)
+	}
+	if !processAlive(proc.Process.Pid) {
+		t.Fatal("daemon antigo deveria continuar vivo")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining deveria ser removido no timeout")
+	}
+	if state, ok := Latest(cfg); !ok || state.Status != "failed" {
+		t.Fatalf("state = %+v ok=%v", state, ok)
+	}
+	if _, statErr := os.Stat(control.DaemonPath(cfg)); statErr != nil {
+		t.Fatalf("daemon.json deveria ser preservado: %v", statErr)
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/pause"
@@ -48,6 +49,7 @@ type Options struct {
 	CreatePR         bool
 	DisableWriteBack bool
 	Drain            <-chan struct{}
+	DrainFile        bool
 	OnDelivery       func(*RunState) error
 	SyncBase         bool
 	AllowNeedsInput  bool
@@ -2176,6 +2178,9 @@ func (p *Pipeline) setDeliveryStatus(run *RunState, status string) {
 
 func (p *Pipeline) pauseRequested(runDir string, opts Options) bool {
 	if pause.Active(p.Cfg.DataDir()) {
+		return true
+	}
+	if opts.DrainFile && draining.Active(p.Cfg.DataDir()) {
 		return true
 	}
 	if opts.Drain != nil {

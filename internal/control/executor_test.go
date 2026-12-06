@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/runner"
@@ -539,4 +540,140 @@ func TestExecutorFIFOWithBlockedRun(t *testing.T) {
 	}
 	cancel()
 	waitClosed(t, done, "executor não retornou")
+}
+
+func TestExecutorDoesNotClaimWhileDraining(t *testing.T) {
+	executor, cfg, ops, _ := newTestExecutor(t)
+	executor.operationRunner = func(ctx context.Context, operation *Operation) (map[string]any, error) {
+		return map[string]any{}, nil
+	}
+	operation, err := ops.Enqueue(ActionResume, "run-drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	executor.tick(context.Background())
+	stored, err := ops.Get(operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != StatusQueued {
+		t.Fatalf("operação não deveria ser claimada durante draining: %+v", stored)
+	}
+	if err := draining.Clear(cfg.DataDir()); err != nil {
+		t.Fatal(err)
+	}
+	executor.tick(context.Background())
+	stored, err = ops.Get(operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status == StatusQueued {
+		t.Fatalf("operação deveria ser claimada após limpar draining: %+v", stored)
+	}
+}
+
+func TestExecutorBeginDrainBlocksNewClaims(t *testing.T) {
+	executor, _, ops, _ := newTestExecutor(t)
+	executor.operationRunner = func(ctx context.Context, operation *Operation) (map[string]any, error) {
+		return map[string]any{}, nil
+	}
+	if !executor.BeginDrain() {
+		t.Fatal("BeginDrain deveria confirmar drain sem operações ativas")
+	}
+	operation, err := ops.Enqueue(ActionResume, "run-begin-drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor.tick(context.Background())
+	stored, err := ops.Get(operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != StatusQueued {
+		t.Fatalf("operação não deveria ser claimada após BeginDrain: %+v", stored)
+	}
+	executor.AbortDrain()
+	executor.tick(context.Background())
+	stored, err = ops.Get(operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status == StatusQueued {
+		t.Fatalf("operação deveria ser claimada após AbortDrain: %+v", stored)
+	}
+}
+
+func TestExecutorBeginDrainWaitsActive(t *testing.T) {
+	executor, _, ops, _ := newTestExecutor(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	executor.operationRunner = func(ctx context.Context, operation *Operation) (map[string]any, error) {
+		started <- struct{}{}
+		<-release
+		return map[string]any{}, nil
+	}
+	if _, err := ops.Enqueue(ActionResume, "run-begin-active", nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		executor.tick(context.Background())
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("operação não iniciou")
+	}
+	if executor.BeginDrain() {
+		t.Fatal("BeginDrain não deveria confirmar drain com operação ativa")
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("tick não retornou")
+	}
+	if !executor.BeginDrain() {
+		t.Fatal("BeginDrain deveria confirmar drain após operação concluir")
+	}
+}
+
+func TestExecutorActiveTracksRunning(t *testing.T) {
+	executor, _, ops, _ := newTestExecutor(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	executor.operationRunner = func(ctx context.Context, operation *Operation) (map[string]any, error) {
+		started <- struct{}{}
+		<-release
+		return map[string]any{}, nil
+	}
+	if _, err := ops.Enqueue(ActionResume, "run-active", nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		executor.tick(context.Background())
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("operação não iniciou")
+	}
+	if got := executor.Active(); got != 1 {
+		t.Fatalf("Active = %d, quer 1", got)
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("tick não retornou")
+	}
+	if got := executor.Active(); got != 0 {
+		t.Fatalf("Active = %d, quer 0", got)
+	}
 }

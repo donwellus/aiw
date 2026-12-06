@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -63,13 +64,24 @@ func TestConfigHashNotRecalculatedOnHeartbeat(t *testing.T) {
 	runner := func(ctx context.Context, dir string, args ...string) (string, error) {
 		return "", errors.New("sem rede no teste")
 	}
+	diskBinary := filepath.Join(root, "bin", "aiw")
+	if err := os.MkdirAll(filepath.Dir(diskBinary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(diskBinary, []byte("#!/bin/sh\necho dev\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	diskCommit := strings.Repeat("a", 40)
 	status := selfupdate.Probe(context.Background(), selfupdate.Input{
-		Config:        cfg,
-		Daemon:        read,
-		DaemonActive:  true,
-		BinaryVersion: versionString(),
-		BinaryCommit:  selfupdate.CurrentCommit(),
-		Runner:        runner,
+		Config:             cfg,
+		Daemon:             read,
+		DaemonActive:       true,
+		CoordinatorVersion: versionString(),
+		CoordinatorCommit:  selfupdate.CurrentCommit(),
+		BinaryRunner: func(ctx context.Context, dir, binary string, args ...string) (string, error) {
+			return "dev (" + diskCommit + ")", nil
+		},
+		Runner: runner,
 	})
 	if status.ConfigChanged == nil || !*status.ConfigChanged {
 		t.Fatalf("config_changed esperado true: %+v", status)

@@ -22,7 +22,7 @@ func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "restart",
-		Short: "Reinicia o daemon aguardando o drain e validando o novo heartbeat",
+		Short: "Reinicia o daemon drenando; --force encerra o antigo imediatamente",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := opts.load()
@@ -40,9 +40,13 @@ func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 				Engine:    engineName,
 				BudgetUSD: budget,
 				MaxTasks:  maxTasks,
-				Force:     force,
 			}
-			if err := daemonrestart.Run(cfg, id, timeout, overrides); err != nil {
+			if err := daemonrestart.RunWithOptions(cfg, daemonrestart.RunOptions{
+				RequestID: id,
+				Timeout:   timeout,
+				Force:     force,
+				Overrides: overrides,
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "restart %s concluído\n", id)
@@ -60,9 +64,9 @@ func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&engineName, "engine", "", "engine para todos os estágios (opcional)")
 	cmd.Flags().Float64Var(&budget, "budget", 0, "orçamento por tarefa em USD (default do config)")
 	cmd.Flags().IntVar(&maxTasks, "max-tasks", 0, "máximo de tarefas enfileiradas por ciclo")
-	cmd.Flags().BoolVar(&force, "force", false, "ignora deduplicação de tarefas concluídas/pausadas")
+	cmd.Flags().BoolVar(&force, "force", false, "encerra o daemon antigo imediatamente, sem aguardar o drain")
 	cmd.Flags().StringVar(&requestID, "request", "", "ID de uma solicitação assíncrona")
-	cmd.Flags().DurationVar(&timeout, "timeout", daemonrestart.DefaultTimeout, "tempo máximo para drenar/iniciar")
+	cmd.Flags().DurationVar(&timeout, "timeout", daemonrestart.DefaultTimeout, "tempo máximo para drenar; sem --force o timeout mantém o daemon antigo vivo")
 	_ = cmd.Flags().MarkHidden("request")
 	return cmd
 }
