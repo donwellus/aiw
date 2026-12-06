@@ -16,23 +16,24 @@ import (
 )
 
 type situationSummary struct {
-	GeneratedAt time.Time               `json:"generated_at"`
-	Root        string                  `json:"root"`
-	Daemon      situationDaemon         `json:"daemon"`
-	Capacity    situationCapacity       `json:"capacity"`
-	Summary     report.Summary          `json:"summary"`
-	Queued      []situationTask         `json:"queued"`
-	Running     []situationTask         `json:"running"`
-	PROpen      []situationTask         `json:"pr_open"`
-	Paused      []situationTask         `json:"paused"`
-	NeedsInput  []situationTask         `json:"needs_input"`
-	Blocked     []situationTask         `json:"blocked"`
-	Failed      []situationTask         `json:"failed"`
-	Operations  []control.Operation     `json:"operations"`
-	Control     control.ControlSnapshot `json:"control"`
-	Claims      []report.Claim          `json:"claims"`
-	Alerts      []report.Alert          `json:"alerts"`
-	Update      selfupdate.Status       `json:"update"`
+	GeneratedAt   time.Time               `json:"generated_at"`
+	Root          string                  `json:"root"`
+	Daemon        situationDaemon         `json:"daemon"`
+	Capacity      situationCapacity       `json:"capacity"`
+	Summary       report.Summary          `json:"summary"`
+	Queued        []situationTask         `json:"queued"`
+	Running       []situationTask         `json:"running"`
+	PROpen        []situationTask         `json:"pr_open"`
+	Paused        []situationTask         `json:"paused"`
+	NeedsApproval []situationTask         `json:"needs_approval"`
+	NeedsInput    []situationTask         `json:"needs_input"`
+	Blocked       []situationTask         `json:"blocked"`
+	Failed        []situationTask         `json:"failed"`
+	Operations    []control.Operation     `json:"operations"`
+	Control       control.ControlSnapshot `json:"control"`
+	Claims        []report.Claim          `json:"claims"`
+	Alerts        []report.Alert          `json:"alerts"`
+	Update        selfupdate.Status       `json:"update"`
 }
 
 type situationDaemon struct {
@@ -74,6 +75,8 @@ type situationTask struct {
 	DependsOn      []string                       `json:"depends_on,omitempty"`
 	BlockedBy      []string                       `json:"blocked_by,omitempty"`
 	BlockedReason  string                         `json:"blocked_reason,omitempty"`
+	Author         string                         `json:"author,omitempty"`
+	ApprovalReason string                         `json:"approval_reason,omitempty"`
 	Blockers       []string                       `json:"blockers,omitempty"`
 	PRURL          string                         `json:"pr_url,omitempty"`
 	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
@@ -113,21 +116,22 @@ func (s *Server) toolSituation() (any, *rpcError) {
 
 	operations, activeOps, queuedOps := s.situationOperations()
 	snapshot := situationSummary{
-		GeneratedAt: time.Now().UTC(),
-		Root:        s.cfg.Root,
-		Daemon:      daemon,
-		Summary:     built.Summary,
-		Queued:      []situationTask{},
-		Running:     []situationTask{},
-		Paused:      []situationTask{},
-		NeedsInput:  []situationTask{},
-		Blocked:     []situationTask{},
-		Failed:      []situationTask{},
-		Operations:  operations,
-		Control:     s.controlSnapshot(built.Paused),
-		Claims:      built.Claims,
-		Alerts:      built.Alerts,
-		Update:      s.probeUpdate(daemonInfo, daemonActive),
+		GeneratedAt:   time.Now().UTC(),
+		Root:          s.cfg.Root,
+		Daemon:        daemon,
+		Summary:       built.Summary,
+		Queued:        []situationTask{},
+		Running:       []situationTask{},
+		Paused:        []situationTask{},
+		NeedsApproval: []situationTask{},
+		NeedsInput:    []situationTask{},
+		Blocked:       []situationTask{},
+		Failed:        []situationTask{},
+		Operations:    operations,
+		Control:       s.controlSnapshot(built.Paused),
+		Claims:        built.Claims,
+		Alerts:        built.Alerts,
+		Update:        s.probeUpdate(daemonInfo, daemonActive),
 	}
 	for _, task := range built.Tasks {
 		entry := s.situationTask(task)
@@ -144,6 +148,9 @@ func (s *Server) toolSituation() (any, *rpcError) {
 			snapshot.PROpen = append(snapshot.PROpen, entry)
 		case "paused":
 			snapshot.Paused = append(snapshot.Paused, entry)
+		case "needs_approval":
+			entry.Reason = firstNonEmpty(entry.Reason, task.ApprovalReason, "aguardando aprovação humana")
+			snapshot.NeedsApproval = append(snapshot.NeedsApproval, entry)
 		case "needs_input":
 			entry.Reason = firstNonEmpty(entry.Reason, "aguardando resposta humana")
 			snapshot.NeedsInput = append(snapshot.NeedsInput, entry)
@@ -248,21 +255,23 @@ func (s *Server) situationOperations() ([]control.Operation, int, int) {
 
 func (s *Server) situationTask(task report.Task) situationTask {
 	result := situationTask{
-		ID:            task.ID,
-		Title:         task.Title,
-		Source:        task.Source,
-		Status:        task.Status,
-		Stage:         task.Stage,
-		Delivery:      task.Delivery,
-		BaseSync:      task.BaseSync,
-		RunID:         task.RunID,
-		DependsOn:     append([]string(nil), task.DependsOn...),
-		BlockedBy:     append([]string(nil), task.BlockedBy...),
-		BlockedReason: task.BlockedReason,
-		CILogs:        task.CILogs,
-		CostUSD:       task.CostUSD,
-		Reason:        task.Error,
-		UpdatedAt:     task.UpdatedAt,
+		ID:             task.ID,
+		Title:          task.Title,
+		Source:         task.Source,
+		Status:         task.Status,
+		Stage:          task.Stage,
+		Delivery:       task.Delivery,
+		BaseSync:       task.BaseSync,
+		RunID:          task.RunID,
+		DependsOn:      append([]string(nil), task.DependsOn...),
+		BlockedBy:      append([]string(nil), task.BlockedBy...),
+		BlockedReason:  task.BlockedReason,
+		Author:         task.Author,
+		ApprovalReason: task.ApprovalReason,
+		CILogs:         task.CILogs,
+		CostUSD:        task.CostUSD,
+		Reason:         task.Error,
+		UpdatedAt:      task.UpdatedAt,
 	}
 	if task.RunID != "" {
 		if run, err := pipeline.LoadRun(s.cfg, task.RunID); err == nil {

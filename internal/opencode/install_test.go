@@ -105,3 +105,34 @@ func TestInstallGlobalUsesHomeConfig(t *testing.T) {
 		t.Fatalf("config = %s", result.ConfigPath)
 	}
 }
+
+func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
+	content := string(coordinatorTemplate)
+	if !strings.Contains(content, "<!-- aiw-coordinator: v9 -->") {
+		t.Fatal("marcador v9 ausente")
+	}
+	expected := []string{
+		"action: aiw_config_get",
+		"resource: \"*\"\n    effect: allow",
+		"action: aiw_config_preview",
+		"action: aiw_config_apply",
+		"effect: ask",
+		"action: edit",
+		"action: shell",
+		"action: subagent",
+		"effect: deny",
+	}
+	for _, marker := range expected {
+		if !strings.Contains(content, marker) {
+			t.Fatalf("marcador ausente: %q", marker)
+		}
+	}
+	for _, tool := range []string{"aiw_config_get", "aiw_config_preview", "aiw_config_apply"} {
+		if !strings.Contains(content, tool) {
+			t.Fatalf("ferramenta ausente: %s", tool)
+		}
+	}
+	if CoordinatorVersion != "9" {
+		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
+	}
+}

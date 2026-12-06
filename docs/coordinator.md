@@ -37,9 +37,28 @@ O daemon:
 - serializa operações da mesma run por lease e `resume_all` com todas as runs;
 - é obrigatório para `resume` assíncrono.
 
+Para aplicar mudanças de config sem reiniciar manualmente:
+
+```bash
+aiw daemon restart                            # usa os valores atuais do config
+aiw daemon restart --workers 3 --interval 30s # overrides explícitos
+```
+
+O restart reconstrói as flags gerenciadas com precedência
+`override > config > default` e preserva as flags não gerenciadas do processo
+antigo. A exceção é `--engine`: sem override ele não é emitido, então o pipeline
+continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
+`new_args` e `workers` aparecem na saída do CLI, em
+`.aiw/control/restarts/<id>.log` e em `latest.json` (exposto por
+`aiw_daemon_status` e `aiw_daemon_restart`).
+
+- `aiw daemon pause` deixa o daemon **idle** (processo vivo; `/status`, `/healthz` e
+  webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
+  (ou `aiw resume --all`). `aiw daemon stop` encerra o processo com drain.
+  A pausa de uma run continua sendo `aiw pause <run-id>`.
+
 O teto efetivo de execução é `workers + control_workers` (pools separados); o
 limite `max_concurrency` por engine continua valendo para ambos.
-
 ## 2. Configure o MCP
 
 ```bash
@@ -88,8 +107,8 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
-| `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
+| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
@@ -103,6 +122,8 @@ Leitura:
 | `aiw_clean_preview` | prévia do clean |
 | `aiw_questions` | perguntas/intake de uma run needs_input |
 | `aiw_diff` | diff.patch da run para revisão manual |
+| `aiw_config_get` | config redigido com path, hash, daemon ativo e restart_required |
+| `aiw_config_preview` | prévia de alteração com diff, hashes, runs ativas e restart_required |
 
 O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
 `daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
@@ -124,7 +145,7 @@ Controle:
 | `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
-| `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode |
+| `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
 | `aiw_approve` | aprova gate intake/spec/plan |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |
@@ -137,10 +158,47 @@ Controle:
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
+| `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual — confirmação no OpenCode |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source — confirmação no OpenCode |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun — confirmação no OpenCode |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery |
+| `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
+
+### Alteração de config
+
+O coordinator pode alterar apenas campos operacionais do `.aiw/config.yaml`.
+O fluxo é sempre:
+
+```text
+aiw_config_get
+  → mostra config redigido (segredos como <redacted>)
+
+aiw_config_preview {set: {"delivery.pr": true}}
+  → mostra diff, base_hash/new_hash, preview_id, restart_required e runs ativas
+  → não altera o arquivo
+
+confirmação explícita do humano no OpenCode
+
+aiw_config_apply {preview_id, confirm: true, reason: "..."}
+  → lock + backup em .aiw/control/config/backups/
+  → auditoria em .aiw/control/config/changes/
+  → não reinicia o daemon
+
+aiw_daemon_restart {confirm: true}
+  → recarrega o config do disco após o drain
+```
+
+- Allowlist: `delivery.*` operacional, `defaults.workers/budget_usd/timeout/
+  max_*/claim_ttl`, `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
+- Negados: `engines.*` (incluindo MCP/headers/segredos), `telemetry.*`,
+  `sources.*`, `intake.*`, `default_source`, `defaults.engine`,
+  `workspace.default_repo/test_commands/max_test_concurrency/repo_map` e
+  qualquer path fora do config da raiz.
+- O preview expira em 30 minutos e é de uso único. Conflito de hash, preview
+  expirado e lock concorrente são erros explícitos.
+- Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
+  Config de worktree AIW é proibido; a operação sempre usa a raiz principal.
 
 `resume` não bloqueia: o daemon executa e o coordenador acompanha:
 
@@ -245,7 +303,7 @@ Coordenador:
 ## Segurança
 
 - O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `sync_branch`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
+- `refine`, `close_issue`, `approve_issue`, `ci_decision`, `unpause`, `merge`, `sync_branch`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.
@@ -280,6 +338,11 @@ Coordenador:
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
   `closed=false`, aguarde o cancelamento e tente novamente; não feche issue com
   PR aberto.
+- Com política de coleta `manual`, a issue aparece em `needs_approval` (autor e
+  motivo no `aiw_situation`/`aiw_status`). Após confirmação humana, use
+  `aiw_approve_issue` com `issue_id` e `confirm=true`; ele adiciona
+  `aiw:approved` e os labels base, e o próximo ciclo coleta a issue. `deny`
+  prevalece mesmo com o label.
 - Em falha de CI, o worker de delivery pode corrigir código/testes dentro dos
   guardrails. Se a run pausar, use `aiw_ci_status` para mostrar o blocker e
   `aiw_ci_decision` só após confirmação humana; o coordinator não edita nem

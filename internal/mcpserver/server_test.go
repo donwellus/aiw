@@ -221,7 +221,7 @@ func TestWriteTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "diff", "ci_status", "ci_decision", "questions", "situation"} {
+	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "diff", "ci_status", "ci_decision", "questions", "situation"} {
 		if !names[want] {
 			t.Fatalf("tool %q ausente", want)
 		}
@@ -444,6 +444,69 @@ func TestDaemonStartRequiresConfirmation(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatal("start sem confirm deveria falhar")
+	}
+}
+
+func TestDaemonRestartSchemaAndOverrides(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")[0]
+	var listed struct {
+		Tools []struct {
+			Name        string         `json:"name"`
+			InputSchema map[string]any `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(response.Result, &listed); err != nil {
+		t.Fatal(err)
+	}
+	var restart map[string]any
+	for _, tool := range listed.Tools {
+		if tool.Name == "daemon_restart" {
+			restart = tool.InputSchema
+		}
+	}
+	if restart == nil {
+		t.Fatal("daemon_restart ausente")
+	}
+	properties, _ := restart["properties"].(map[string]any)
+	for _, want := range []string{"workers", "interval_seconds", "engine", "budget_usd", "max_tasks", "source", "force", "confirm"} {
+		if _, ok := properties[want]; !ok {
+			t.Fatalf("propriedade %q ausente no schema: %v", want, properties)
+		}
+	}
+	required, _ := restart["required"].([]any)
+	foundConfirm := false
+	for _, item := range required {
+		if item == "confirm" {
+			foundConfirm = true
+		}
+	}
+	if !foundConfirm {
+		t.Fatalf("confirm deveria ser required: %v", required)
+	}
+
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_restart","arguments":{"confirm":true,"workers":3,"interval_seconds":30,"engine":"claude","budget_usd":2.5,"max_tasks":4,"source":"folder","force":true}}}` + "\n"
+	response = serve(t, server, call)[0]
+	if response.Error != nil {
+		t.Fatalf("overrides deveriam ser aceitos, erro de protocolo: %+v", response.Error)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("restart com daemon inativo deveria retornar erro de ferramenta")
+	}
+
+	response = serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_restart","arguments":{"workers":3}}}`+"\n")[0]
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("restart sem confirm deveria falhar")
 	}
 }
 
@@ -831,6 +894,140 @@ func TestCreateIssueRequiresIncompleteAcknowledgement(t *testing.T) {
 	allowed := toolStructured(t, serve(t, server, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_issue","arguments":`+string(allowedPayload)+`}}`+"\n")[0])
 	if allowed["external_id"] == "" {
 		t.Fatalf("allowed = %+v", allowed)
+	}
+}
+
+func setupFakeGH(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "gh.log")
+	script := "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("GH_LOG", logPath)
+	return logPath
+}
+
+func TestApproveIssueRequiresConfirm(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"approve_issue","arguments":{"issue_id":"123"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"approve_issue","arguments":{"issue_id":"123","confirm":false}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	for _, response := range responses {
+		if response.Error == nil || response.Error.Code != -32602 {
+			t.Fatalf("approve_issue sem confirmação deveria falhar: %+v", response)
+		}
+	}
+}
+
+func TestApproveIssueAddsLabels(t *testing.T) {
+	logPath := setupFakeGH(t)
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	cfg.DefaultSource = "github"
+	cfg.Sources = map[string]config.SourceConfig{
+		"github": {
+			Driver: "github",
+			Repo:   "owner/repo",
+			Labels: []string{"aiw"},
+			Collection: &config.CollectionConfig{
+				Owner: "auto", Groups: "auto", Others: "manual", ApprovalLabel: "aiw:approved",
+			},
+		},
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"approve_issue","arguments":{"issue_id":"123","confirm":true}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"approve_issue","arguments":{"issue_id":"123","confirm":true}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	for _, response := range responses {
+		result := toolStructured(t, response)
+		if result["issue_id"] != "123" || result["source"] != "github" {
+			t.Fatalf("result = %+v", result)
+		}
+		labels, ok := result["labels"].([]any)
+		if !ok || len(labels) != 2 {
+			t.Fatalf("labels = %+v", result["labels"])
+		}
+	}
+	log := ""
+	if data, err := os.ReadFile(logPath); err == nil {
+		log = string(data)
+	}
+	if !strings.Contains(log, "issue edit 123 --repo owner/repo --add-label aiw:approved") {
+		t.Fatalf("label de aprovação ausente: %s", log)
+	}
+	if !strings.Contains(log, "issue edit 123 --repo owner/repo --add-label aiw") {
+		t.Fatalf("label base ausente: %s", log)
+	}
+}
+
+func TestApprovalLabelsHelper(t *testing.T) {
+	cfg := &config.Config{Sources: map[string]config.SourceConfig{
+		"github": {
+			Driver:     "github",
+			Labels:     []string{"aiw", "aiw", ""},
+			Collection: &config.CollectionConfig{ApprovalLabel: "custom:approved"},
+		},
+	}}
+	labels, err := approvalLabels(cfg, "github")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(labels) != 2 || labels[0] != "custom:approved" || labels[1] != "aiw" {
+		t.Fatalf("labels = %+v", labels)
+	}
+	cfg.Sources["folder"] = config.SourceConfig{Driver: "folder", Labels: []string{"aiw"}}
+	labels, err = approvalLabels(cfg, "folder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(labels) != 2 || labels[0] != "aiw:approved" || labels[1] != "aiw" {
+		t.Fatalf("labels sem collection = %+v", labels)
+	}
+}
+
+func TestSituationNeedsApprovalBucket(t *testing.T) {
+	server, _, store := newTestServer(t)
+	if err := store.Put(state.TaskRecord{Source: "github", ID: "88", Title: "Externa", Status: "needs_approval", Author: "externo", ApprovalReason: "exige aprovação"}); err != nil {
+		t.Fatal(err)
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	situation := toolStructured(t, responses[0])
+	bucket, ok := situation["needs_approval"].([]any)
+	if !ok || len(bucket) != 1 {
+		t.Fatalf("bucket needs_approval = %+v", situation["needs_approval"])
+	}
+	entry := bucket[0].(map[string]any)
+	if entry["author"] != "externo" || entry["approval_reason"] != "exige aprovação" {
+		t.Fatalf("entry = %+v", entry)
+	}
+	status := toolStructured(t, responses[1])
+	active, ok := status["active"].([]any)
+	if !ok {
+		t.Fatalf("active = %+v", status["active"])
+	}
+	found := false
+	for _, item := range active {
+		if item.(map[string]any)["id"] == "88" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("needs_approval ausente de status.active: %+v", active)
 	}
 }
 

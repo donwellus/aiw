@@ -424,3 +424,150 @@ func TestResumeOptionsPreserveCreatePR(t *testing.T) {
 		t.Fatal("PRURL existente deveria ativar CreatePR")
 	}
 }
+
+type fakeAuthorizerSource struct {
+	tasks    []*source.Task
+	enabled  bool
+	decision source.CollectionDecision
+	err      error
+	calls    int
+}
+
+func (f *fakeAuthorizerSource) Name() string      { return "folder" }
+func (f *fakeAuthorizerSource) Caps() source.Caps { return source.Caps{} }
+func (f *fakeAuthorizerSource) List(context.Context, source.Filter) ([]source.Ref, error) {
+	refs := make([]source.Ref, 0, len(f.tasks))
+	for _, task := range f.tasks {
+		refs = append(refs, source.Ref{Source: "folder", ID: task.ExternalID})
+	}
+	return refs, nil
+}
+func (f *fakeAuthorizerSource) Fetch(_ context.Context, ref source.Ref) (*source.Task, error) {
+	for _, task := range f.tasks {
+		if task.ExternalID == ref.ID {
+			return task, nil
+		}
+	}
+	return nil, nil
+}
+func (f *fakeAuthorizerSource) CollectionPolicyEnabled() bool { return f.enabled }
+func (f *fakeAuthorizerSource) Authorize(_ context.Context, task *source.Task) (source.CollectionDecision, error) {
+	f.calls++
+	return f.decision, f.err
+}
+
+func authorizerTask(id string) *source.Task {
+	task := testTask(id)
+	task.Author = "externo"
+	return task
+}
+
+func TestCollectNeedsApproval(t *testing.T) {
+	run, store := newTestRunner(t)
+	task := authorizerTask("1")
+	src := &fakeAuthorizerSource{tasks: []*source.Task{task}, enabled: true, decision: source.CollectionDecision{Level: "others", Decision: "manual", Permission: "none", Reason: "exige aprovação"}}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 || len(skips) != 1 || skips[0].Status != "needs_approval" || skips[0].Reason != "exige aprovação" {
+		t.Fatalf("candidates=%+v skips=%+v", candidates, skips)
+	}
+	record, found := store.Get("folder", "1")
+	if !found || record.Status != "needs_approval" || record.Author != "externo" || record.ApprovalReason != "exige aprovação" || record.RunID != "" {
+		t.Fatalf("record = %+v found=%v", record, found)
+	}
+}
+
+func TestCollectDeniedOverwritesNeedsApproval(t *testing.T) {
+	run, store := newTestRunner(t)
+	task := authorizerTask("1")
+	src := &fakeAuthorizerSource{tasks: []*source.Task{task}, enabled: true, decision: source.CollectionDecision{Level: "others", Decision: "manual", Reason: "manual"}}
+	if _, _, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	src.decision = source.CollectionDecision{Level: "others", Decision: "deny", Reason: "negado"}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 || len(skips) != 1 || skips[0].Status != "denied" {
+		t.Fatalf("candidates=%+v skips=%+v", candidates, skips)
+	}
+	record, found := store.Get("folder", "1")
+	if !found || record.Status != "denied" || record.ApprovalReason != "negado" {
+		t.Fatalf("record = %+v found=%v", record, found)
+	}
+}
+
+func TestCollectAutoDecisionCreatesCandidate(t *testing.T) {
+	run, _ := newTestRunner(t)
+	src := &fakeAuthorizerSource{tasks: []*source.Task{authorizerTask("1")}, enabled: true, decision: source.CollectionDecision{Level: "others", Decision: "auto", Reason: "liberado"}}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || len(skips) != 0 {
+		t.Fatalf("candidates=%+v skips=%+v", candidates, skips)
+	}
+}
+
+func TestCollectPolicyDisabledDoesNotCallAuthorizer(t *testing.T) {
+	run, _ := newTestRunner(t)
+	src := &fakeAuthorizerSource{tasks: []*source.Task{authorizerTask("1")}, enabled: false, decision: source.CollectionDecision{Decision: "manual"}}
+	candidates, _, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.calls != 0 || len(candidates) != 1 {
+		t.Fatalf("calls=%d candidates=%+v", src.calls, candidates)
+	}
+}
+
+func TestCollectPolicyRespectsCheck(t *testing.T) {
+	run, store := newTestRunner(t)
+	task := authorizerTask("1")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "1", Status: "succeeded", RunID: "run-1", ContentHash: task.ContentHash}); err != nil {
+		t.Fatal(err)
+	}
+	src := &fakeAuthorizerSource{tasks: []*source.Task{task}, enabled: true, decision: source.CollectionDecision{Decision: "manual", Reason: "manual"}}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.calls != 0 || len(candidates) != 0 || len(skips) != 1 || skips[0].Status != "skipped" {
+		t.Fatalf("calls=%d candidates=%+v skips=%+v", src.calls, candidates, skips)
+	}
+	record, _ := store.Get("folder", "1")
+	if record.Status != "succeeded" {
+		t.Fatalf("política regrediu estado terminal: %+v", record)
+	}
+}
+
+func TestCollectForceStillAppliesPolicy(t *testing.T) {
+	run, _ := newTestRunner(t)
+	src := &fakeAuthorizerSource{tasks: []*source.Task{authorizerTask("1")}, enabled: true, decision: source.CollectionDecision{Decision: "manual", Reason: "manual"}}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 || len(skips) != 1 || skips[0].Status != "needs_approval" {
+		t.Fatalf("force ignorou a política: candidates=%+v skips=%+v", candidates, skips)
+	}
+}
+
+func TestCollectEmptyDecisionFailsClosed(t *testing.T) {
+	run, store := newTestRunner(t)
+	src := &fakeAuthorizerSource{tasks: []*source.Task{authorizerTask("1")}, enabled: true, err: context.DeadlineExceeded}
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 || len(skips) != 1 || skips[0].Status != "needs_approval" {
+		t.Fatalf("candidates=%+v skips=%+v", candidates, skips)
+	}
+	record, _ := store.Get("folder", "1")
+	if record.Status != "needs_approval" || record.ApprovalReason == "" {
+		t.Fatalf("record = %+v", record)
+	}
+}

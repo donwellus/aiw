@@ -110,6 +110,8 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	fixName := fmt.Sprintf("ci-fix-round-%d.md", state.Rounds)
 	fixPath := p.workArtifact(run, fixName)
 
+	// O feedback humano de aiw_ci_decision fica em feedback/delivery.md e chega
+	// ao prompt via HumanFeedback, pois a remediação de CI roda no estágio deliver.
 	data := p.promptData(run)
 	data.CICheck = checkLabel
 	data.CIFailure = truncateForPrompt(logText, 60000)

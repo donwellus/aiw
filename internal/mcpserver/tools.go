@@ -9,12 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/clean"
+	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
@@ -154,8 +156,15 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"title":       "Reiniciar daemon",
 			"description": "Solicita restart drenado do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo sair.",
 			"inputSchema": objectSchema(map[string]any{
-				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
-				"timeout_seconds": map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
+				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
+				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
+				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Intervalo; default do config"},
+				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios (opcional)"},
+				"budget_usd":       map[string]any{"type": "number", "exclusiveMinimum": 0},
+				"max_tasks":        map[string]any{"type": "integer", "minimum": 0},
+				"source":           map[string]any{"type": "string"},
+				"force":            map[string]any{"type": "boolean"},
+				"timeout_seconds":  map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
@@ -237,6 +246,22 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"title":       "Preparar issue",
 			"description": "Valida e formata um draft de issue sem criar nada; retorna campos faltantes e preview_id.",
 			"inputSchema": issueDraftSchema(false),
+			"annotations": readOnly,
+		},
+		{
+			"name":        "config_get",
+			"title":       "Ler config redigido",
+			"description": "Retorna o config atual redigido, com path, hash, estado do daemon e restart_required.",
+			"inputSchema": objectSchema(map[string]any{}),
+			"annotations": readOnly,
+		},
+		{
+			"name":        "config_preview",
+			"title":       "Prévia de alteração do config",
+			"description": "Valida um patch tipado do config e retorna diff, hashes, runs ativas e restart_required sem aplicar nada.",
+			"inputSchema": objectSchema(map[string]any{
+				"set": map[string]any{"type": "object", "additionalProperties": true, "description": "Mapa path → valor"},
+			}, "set"),
 			"annotations": readOnly,
 		},
 	}
@@ -374,6 +399,16 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 		map[string]any{
+			"name":        "approve_issue",
+			"title":       "Aprovar coleta de issue",
+			"description": "Aprova manualmente a coleta de uma issue adicionando o label de aprovação (aiw:approved) e os labels base na fonte ativa. Exige confirm=true. O próximo ciclo de coleta passa a processar a issue; a política deny não é sobrescrita.",
+			"inputSchema": objectSchema(map[string]any{
+				"issue_id": map[string]any{"type": "string", "description": "ID da issue/tarefa"},
+				"confirm":  map[string]any{"type": "boolean", "description": "Confirmação explícita da aprovação"},
+			}, "issue_id", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
+		},
+		map[string]any{
 			"name":        "hold",
 			"title":       "Colocar issue em hold",
 			"description": "Adiciona aiw:hold à issue/tarefa na fonte ativa; o daemon deixa de coletá-la.",
@@ -430,6 +465,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"operation_id": map[string]any{"type": "string"},
 			}, "operation_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "config_apply",
+			"title":       "Aplicar alteração do config",
+			"description": "Aplica um preview do config com lock, backup e auditoria. Exige preview_id, confirm=true e motivo. O restart é separado via daemon_restart.",
+			"inputSchema": objectSchema(map[string]any{
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por config_preview"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirmação explícita do apply"},
+				"reason":     map[string]any{"type": "string", "description": "Motivo da alteração"},
+			}, "preview_id", "confirm", "reason"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 	)
 }
@@ -560,6 +606,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolCreateIssue(ctx, params.Arguments)
 	case "close_issue":
 		return s.toolCloseIssue(ctx, params.Arguments)
+	case "approve_issue":
+		return s.toolApproveIssue(ctx, params.Arguments)
 	case "hold":
 		return s.toolHold(ctx, params.Arguments, true)
 	case "unhold":
@@ -574,6 +622,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolClean(ctx, params.Arguments, true)
 	case "operation_cancel":
 		return s.toolOperationCancel(params.Arguments)
+	case "config_get":
+		return s.toolConfigGet()
+	case "config_preview":
+		return s.toolConfigPreview(params.Arguments)
+	case "config_apply":
+		return s.toolConfigApply(params.Arguments)
 	default:
 		return nil, &rpcError{Code: -32602, Message: "unknown tool", Data: params.Name}
 	}
@@ -581,7 +635,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
 		return true
 	default:
 		return false
@@ -626,6 +680,79 @@ func (s *Server) toolHold(ctx context.Context, raw json.RawMessage, hold bool) (
 		return nil, invalidParams(err)
 	}
 	return value, nil
+}
+
+func (s *Server) toolApproveIssue(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		IssueID string `json:"issue_id"`
+		Confirm bool   `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return nil, invalidParams(errors.New("approve_issue exige confirm=true"))
+	}
+	args.IssueID = strings.TrimSpace(args.IssueID)
+	if args.IssueID == "" {
+		return nil, invalidParams(errors.New("issue_id vazio"))
+	}
+	sourceName := s.activeSourceName()
+	src, err := sources.NewRegistry(s.cfg).Open(sourceName)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	labeler, ok := src.(source.Labeler)
+	if !ok {
+		return toolError(fmt.Sprintf("fonte %s não suporta labels", sourceName)), nil
+	}
+	labels, err := approvalLabels(s.cfg, sourceName)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	ref := source.Ref{Source: sourceName, ID: args.IssueID}
+	if err := labeler.AddLabels(ctx, ref, labels); err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(map[string]any{
+		"issue_id": ref.ID,
+		"source":   sourceName,
+		"labels":   labels,
+	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func approvalLabels(cfg *config.Config, sourceName string) ([]string, error) {
+	sc, err := cfg.SourceConfig(sourceName)
+	if err != nil {
+		return nil, err
+	}
+	labels := make([]string, 0, len(sc.Labels)+1)
+	seen := map[string]bool{}
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		labels = append(labels, value)
+	}
+	approval := "aiw:approved"
+	if sc.Collection != nil && strings.TrimSpace(sc.Collection.ApprovalLabel) != "" {
+		approval = strings.TrimSpace(sc.Collection.ApprovalLabel)
+	}
+	add(approval)
+	for _, label := range sc.Labels {
+		add(label)
+	}
+	return labels, nil
 }
 
 func (s *Server) toolSetDependencies(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
@@ -942,8 +1069,15 @@ func (s *Server) toolUpdateStatus() (any, *rpcError) {
 
 func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
-		Confirm        bool `json:"confirm"`
-		TimeoutSeconds int  `json:"timeout_seconds"`
+		Confirm         bool    `json:"confirm"`
+		Workers         int     `json:"workers"`
+		IntervalSeconds int     `json:"interval_seconds"`
+		Engine          string  `json:"engine"`
+		BudgetUSD       float64 `json:"budget_usd"`
+		MaxTasks        int     `json:"max_tasks"`
+		Source          string  `json:"source"`
+		Force           bool    `json:"force"`
+		TimeoutSeconds  int     `json:"timeout_seconds"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, invalidParams(err)
@@ -954,6 +1088,19 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
 		return toolError("daemon não está ativo"), nil
+	}
+	overrides := daemonstart.Options{
+		Workers:   args.Workers,
+		Interval:  time.Duration(args.IntervalSeconds) * time.Second,
+		Engine:    args.Engine,
+		BudgetUSD: args.BudgetUSD,
+		MaxTasks:  args.MaxTasks,
+		Source:    args.Source,
+		Force:     args.Force,
+	}
+	plan, err := daemonrestart.BuildRestartPlan(s.cfg, info, overrides)
+	if err != nil {
+		return toolError(err.Error()), nil
 	}
 	binary, err := os.Executable()
 	if err != nil || strings.TrimSpace(binary) == "" {
@@ -978,6 +1125,27 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		argv = append(argv, "--config", s.cfg.Path)
 	}
 	argv = append(argv, "daemon", "restart", "--request", id, "--timeout", (time.Duration(timeout) * time.Second).String())
+	if args.Workers > 0 {
+		argv = append(argv, "--workers", strconv.Itoa(args.Workers))
+	}
+	if args.IntervalSeconds > 0 {
+		argv = append(argv, "--interval", (time.Duration(args.IntervalSeconds) * time.Second).String())
+	}
+	if strings.TrimSpace(args.Source) != "" {
+		argv = append(argv, "--source", args.Source)
+	}
+	if strings.TrimSpace(args.Engine) != "" {
+		argv = append(argv, "--engine", args.Engine)
+	}
+	if args.BudgetUSD > 0 {
+		argv = append(argv, "--budget", strconv.FormatFloat(args.BudgetUSD, 'f', -1, 64))
+	}
+	if args.MaxTasks > 0 {
+		argv = append(argv, "--max-tasks", strconv.Itoa(args.MaxTasks))
+	}
+	if args.Force {
+		argv = append(argv, "--force")
+	}
 	cmd := exec.Command(binary, argv...)
 	cmd.Dir = s.cfg.Root
 	cmd.Env = os.Environ()
@@ -991,6 +1159,9 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	value, err := toolResult(map[string]any{
 		"restart_id": id,
 		"old_pid":    info.PID,
+		"old_args":   plan.OldArgs,
+		"new_args":   plan.NewArgs,
+		"workers":    plan.Workers,
 		"log_path":   logPath,
 		"state_path": daemonrestart.StatePath(s.cfg, id),
 		"status":     "running",
@@ -1559,7 +1730,7 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 	active := make([]report.Task, 0)
 	for _, task := range built.Tasks {
 		switch task.Status {
-		case "running", "queued", "pr_open", "paused", "needs_input":
+		case "running", "queued", "pr_open", "paused", "needs_approval", "needs_input":
 			active = append(active, task)
 		}
 	}
