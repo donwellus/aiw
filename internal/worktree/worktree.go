@@ -22,6 +22,10 @@ type Worktree struct {
 	BaseCommit string
 }
 
+// CanonicalProjectRoot retorna a raiz física/canônica do repositório principal
+// (resolvida pelo Git) quando dir é um worktree AIW sob <main>/.aiw/worktrees.
+// Retorna "" quando dir já é o repositório principal ou não é um worktree AIW
+// sob .aiw/worktrees. O caminho retornado é o físico, sem symlinks.
 func CanonicalProjectRoot(ctx context.Context, dir string) (string, error) {
 	topOut, err := git(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {

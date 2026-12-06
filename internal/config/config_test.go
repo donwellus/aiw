@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -261,6 +263,78 @@ delivery:
 	}
 	if _, err := Load(root, ""); err == nil {
 		t.Fatal("auto_after_approval deveria ser rejeitado")
+	}
+}
+
+func baseValidConfig() *Config {
+	cfg := &Config{}
+	cfg.applyDefaults()
+	return cfg
+}
+
+func TestValidateCIFixChecksPatterns(t *testing.T) {
+	valid := [][]string{
+		{"test*"},
+		{"[abc]"},
+		{"re:^test"},
+		{"verify"},
+		{""},
+	}
+	for _, patterns := range valid {
+		cfg := baseValidConfig()
+		cfg.Delivery.CIFixChecks = patterns
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("padrões %v deveriam ser válidos: %v", patterns, err)
+		}
+	}
+
+	invalid := [][]string{{"test["}, {"re:["}}
+	for _, patterns := range invalid {
+		cfg := baseValidConfig()
+		cfg.Delivery.CIFixChecks = patterns
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatalf("padrões %v deveriam ser rejeitados", patterns)
+		}
+		if !strings.Contains(err.Error(), "delivery.ci_fix_checks") || !strings.Contains(err.Error(), patterns[0]) {
+			t.Fatalf("mensagem inesperada: %v", err)
+		}
+	}
+}
+
+func TestValidateCIFixChecksNoMutation(t *testing.T) {
+	cfg := baseValidConfig()
+	cfg.Delivery.CIFixChecks = []string{"test["}
+	before := append([]string(nil), cfg.Delivery.CIFixChecks...)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("esperava erro")
+	}
+	if !reflect.DeepEqual(cfg.Delivery.CIFixChecks, before) {
+		t.Fatalf("slice mutado: %v -> %v", before, cfg.Delivery.CIFixChecks)
+	}
+}
+
+func TestLoadRejectsInvalidCIFixCheck(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  ci_fix_checks: ["test["]
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("esperava erro para ci_fix_checks inválido")
 	}
 }
 
