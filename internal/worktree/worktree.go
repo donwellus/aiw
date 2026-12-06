@@ -507,6 +507,50 @@ func (w *Worktree) Head(ctx context.Context) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// IsAncestor informa se ancestor está contido em descendant.
+func (w *Worktree) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	return w.isAncestor(ctx, ancestor, descendant)
+}
+
+// RemoteHead resolve o SHA atual da branch no remoto via ls-remote.
+func (w *Worktree) RemoteHead(ctx context.Context, remote, branch string) (string, error) {
+	if strings.TrimSpace(remote) == "" {
+		remote = "origin"
+	}
+	out, err := git(ctx, w.Path, "ls-remote", remote, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(out)
+	if len(fields) == 0 {
+		return "", nil
+	}
+	return fields[0], nil
+}
+
+// BranchAheadOfRemote indica se a branch local tem commits que ainda não estão
+// no remoto (ou ainda não foi publicada).
+func (w *Worktree) BranchAheadOfRemote(ctx context.Context, remote, branch string) (bool, error) {
+	if strings.TrimSpace(branch) == "" {
+		return false, nil
+	}
+	remoteSHA, err := w.RemoteHead(ctx, remote, branch)
+	if err != nil {
+		return false, err
+	}
+	head, err := w.Head(ctx)
+	if err != nil {
+		return false, err
+	}
+	if remoteSHA == "" {
+		return true, nil
+	}
+	if remoteSHA == head {
+		return false, nil
+	}
+	return w.isAncestor(ctx, remoteSHA, head)
+}
+
 func (w *Worktree) Remove(ctx context.Context, force bool) error {
 	unlock := lockRepo(w.Repo)
 	fsUnlock, lockErr := lockWorktreeFS(ctx, w.Repo)

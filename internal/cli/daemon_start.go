@@ -69,7 +69,7 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 
 	cmd.Flags().IntVar(&workers, "workers", 0, "número de tarefas em paralelo (default do config)")
 	cmd.Flags().IntVar(&controlWorkers, "control-workers", 0, "número de operações de controle em paralelo (default do config)")
-	cmd.Flags().DurationVar(&interval, "interval", time.Minute, "intervalo entre varreduras da fonte")
+	cmd.Flags().DurationVar(&interval, "interval", 0, "intervalo entre varreduras da fonte (default do config)")
 	cmd.Flags().StringVar(&sourceName, "source", "", "fonte de tarefas")
 	cmd.Flags().StringVar(&repoFlag, "repo", "", "repositório alvo (sobrepõe a tarefa)")
 	cmd.Flags().StringVar(&engineName, "engine", "", "engine para todos os estágios")

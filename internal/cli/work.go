@@ -241,6 +241,10 @@ func printWorkOutcome(out io.Writer, asJSON bool, outcome runner.Outcome) {
 		fmt.Fprintf(out, "[%s] cancelada run=%s\n", outcome.TaskID, outcome.RunID)
 	case "blocked":
 		fmt.Fprintf(out, "[%s] bloqueada: %s\n", outcome.TaskID, outcome.Reason)
+	case "needs_approval":
+		fmt.Fprintf(out, "[%s] aguardando aprovação: %s\n", outcome.TaskID, outcome.Reason)
+	case "denied":
+		fmt.Fprintf(out, "[%s] coleta negada: %s\n", outcome.TaskID, outcome.Reason)
 	case "pr_open":
 		fmt.Fprintf(out, "[%s] PR aberto %s\n", outcome.TaskID, outcome.PRURL)
 	case "skipped", "busy":

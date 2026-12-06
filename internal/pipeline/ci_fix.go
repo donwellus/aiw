@@ -31,11 +31,15 @@ type ciAudit struct {
 	Provider      string
 	ProviderRunID string
 	ProviderJobID string
-	CheckURL      string
-	Conclusion    string
-	LogPath       string
-	Reason        string
-	UpdatedAt     time.Time
+	// GHRunID/GHJobID são aliases legados/depreciados de ProviderRunID/
+	// ProviderJobID mantidos apenas durante a janela de compatibilidade.
+	GHRunID    string
+	GHJobID    string
+	CheckURL   string
+	Conclusion string
+	LogPath    string
+	Reason     string
+	UpdatedAt  time.Time
 }
 
 type ciVerdict struct {
@@ -106,6 +110,8 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	fixName := fmt.Sprintf("ci-fix-round-%d.md", state.Rounds)
 	fixPath := p.workArtifact(run, fixName)
 
+	// O feedback humano de aiw_ci_decision fica em feedback/delivery.md e chega
+	// ao prompt via HumanFeedback, pois a remediação de CI roda no estágio deliver.
 	data := p.promptData(run)
 	data.CICheck = checkLabel
 	data.CIFailure = truncateForPrompt(logText, 60000)
@@ -177,15 +183,22 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		}
 		head, _ := wt.RevParse(ctx, "HEAD")
 		state.LastHead = strings.TrimSpace(head)
+		state.LastHeadSource = "pushed"
 		state.BlockersPath = ""
 		state.UpdatedAt = time.Now().UTC()
 		p.save(run, p.runDir(run))
 		p.mirror(run)
 		appendEvent(p.runDir(run), "ci.fix.pushed", map[string]any{"round": state.Rounds, "check": checkLabel, "head": state.LastHead})
+		p.emitCIAudit(run, "ci.head.pushed", map[string]any{"head": state.LastHead, "provider": "github"})
 		return true, nil
 	case "RETRY_CI":
-		if err := rerunCIFailure(ctx, run, check); err != nil {
+		sha := strings.TrimSpace(state.LastHead)
+		action, err := p.checkProvider().Rerun(ctx, run, check, sha)
+		if err != nil {
 			return false, p.pauseCIFix(run, checkLabel, "não foi possível reexecutar o CI: "+err.Error(), logText)
+		}
+		if action.Kind == "skip" {
+			return false, p.pauseCIFix(run, checkLabel, "CI já reexecutado para o SHA atual; aguardando nova execução", logText)
 		}
 		state.LastError = ""
 		state.UpdatedAt = time.Now().UTC()
@@ -393,6 +406,8 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 		Reason:        reason,
 		UpdatedAt:     time.Now().UTC(),
 	}
+	audit.GHRunID = audit.ProviderRunID
+	audit.GHJobID = audit.ProviderJobID
 	var builder strings.Builder
 	builder.WriteString("# Correção de CI bloqueada\n\n")
 	fmt.Fprintf(&builder, "Check: %s\n\n", check)
@@ -442,9 +457,11 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 	}
 	if audit.ProviderRunID != "" {
 		meta["provider_run_id"] = audit.ProviderRunID
+		meta["gh_run_id"] = audit.ProviderRunID
 	}
 	if audit.ProviderJobID != "" {
 		meta["provider_job_id"] = audit.ProviderJobID
+		meta["gh_job_id"] = audit.ProviderJobID
 	}
 	if audit.CheckURL != "" {
 		meta["check_url"] = audit.CheckURL

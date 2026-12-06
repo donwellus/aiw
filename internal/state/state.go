@@ -14,17 +14,19 @@ import (
 )
 
 type TaskRecord struct {
-	Key           string    `json:"key,omitempty"`
-	Source        string    `json:"source"`
-	ID            string    `json:"id"`
-	Title         string    `json:"title,omitempty"`
-	DependsOn     []string  `json:"depends_on,omitempty"`
-	Status        string    `json:"status"`
-	RunID         string    `json:"run_id,omitempty"`
-	ContentHash   string    `json:"content_hash,omitempty"`
-	BlockedBy     []string  `json:"blocked_by,omitempty"`
-	BlockedReason string    `json:"blocked_reason,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Key            string    `json:"key,omitempty"`
+	Source         string    `json:"source"`
+	ID             string    `json:"id"`
+	Title          string    `json:"title,omitempty"`
+	DependsOn      []string  `json:"depends_on,omitempty"`
+	Status         string    `json:"status"`
+	RunID          string    `json:"run_id,omitempty"`
+	ContentHash    string    `json:"content_hash,omitempty"`
+	BlockedBy      []string  `json:"blocked_by,omitempty"`
+	BlockedReason  string    `json:"blocked_reason,omitempty"`
+	Author         string    `json:"author,omitempty"`
+	ApprovalReason string    `json:"approval_reason,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type ClaimInfo struct {
