@@ -43,8 +43,10 @@ DETAILS:
 <diagnóstico; para FIX_CODE e FIX_TEST, citação da seção/trecho da spec/plano;
 arquivos alterados; testes executados>
 
+{{if .HumanFeedback}}
 Feedback humano desta rodada:
-{{.CIFeedback}}
+{{.HumanFeedback}}
+{{end}}
 
 Log do CI (pode estar truncado):
 {{.CIFailure}}
