@@ -172,7 +172,7 @@ func ResumeCandidates(store *state.Store) []string {
 		if record.RunID == "" {
 			continue
 		}
-		if record.Status != "paused" && record.Status != "todo" {
+		if record.Status != "paused" && record.Status != "todo" && record.Status != "waiting_network" {
 			continue
 		}
 		if seen[record.RunID] {

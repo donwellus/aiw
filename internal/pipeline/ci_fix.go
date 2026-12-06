@@ -14,6 +14,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/telemetry"
 	"github.com/donwellus/aiw/internal/worktree"
 )
@@ -92,6 +93,9 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 
 	logResult, err := p.captureCIFailureLog(ctx, run, check)
 	if err != nil {
+		if netErr := netcheck.WrapNetwork("ci.log", err); netErr != nil {
+			return false, netErr
+		}
 		if errors.Is(err, ci.ErrTransient) {
 			return false, fmt.Errorf("%w: %w", ErrCITransient, err)
 		}

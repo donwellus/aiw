@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
@@ -90,6 +91,12 @@ func (r *Runner) Check(task *source.Task, force bool) (Outcome, bool) {
 		out.RunID = record.RunID
 		out.RunDir = filepath.Join(r.cfg.RunsDir(), record.RunID)
 		out.Reason = fmt.Sprintf("pausada na run %s; use aiw resume %s", record.RunID, record.RunID)
+		return out, true
+	case "waiting_network":
+		out.Status = "waiting_network"
+		out.RunID = record.RunID
+		out.RunDir = filepath.Join(r.cfg.RunsDir(), record.RunID)
+		out.Reason = "aguardando conectividade de rede; será retomada automaticamente"
 		return out, true
 	case "needs_input":
 		if record.ContentHash == task.ContentHash {
@@ -195,6 +202,14 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 			if writer, ok := src.(source.StatusWriter); ok {
 				if err := writer.MarkRunning(runCtx, req.Ref, runID); err != nil {
 					r.pipe.Log.Warn("falha ao marcar tarefa em execução na fonte", "task", req.Task.ExternalID, "error", err)
+					if netcheck.IsNetwork(err) {
+						pipeline.AppendRunEvent(r.cfg, runID, "network.unavailable", map[string]any{
+							"operation": "writeback.mark_running",
+							"error":     err.Error(),
+							"attempt":   1,
+							"run_id":    runID,
+						})
+					}
 				}
 			}
 		} else {
@@ -236,6 +251,9 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 	switch {
 	case runErr == nil:
 		out.Status = "succeeded"
+	case errors.Is(runErr, pipeline.ErrWaitingNetwork):
+		out.Status = "waiting_network"
+		out.Reason = runErr.Error()
 	case errors.Is(runErr, pipeline.ErrPauseRequested):
 		out.Status = "paused"
 		out.Reason = "pausa solicitada; use aiw resume"
@@ -267,6 +285,8 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 		record.Status = "succeeded"
 	case "paused":
 		record.Status = "paused"
+	case "waiting_network":
+		record.Status = "waiting_network"
 	case "needs_input":
 		record.Status = "needs_input"
 	case "canceled":
@@ -371,6 +391,14 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 			if writer, ok := src.(source.StatusWriter); ok {
 				if err := writer.MarkRunning(runCtx, run.Ref, run.ID); err != nil {
 					r.pipe.Log.Warn("falha ao marcar tarefa em execução na fonte", "task", run.Task.ExternalID, "error", err)
+					if netcheck.IsNetwork(err) {
+						pipeline.AppendRunEvent(r.cfg, run.ID, "network.unavailable", map[string]any{
+							"operation": "writeback.mark_running",
+							"error":     err.Error(),
+							"attempt":   1,
+							"run_id":    run.ID,
+						})
+					}
 				}
 			}
 		}
@@ -407,6 +435,9 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 	switch {
 	case runErr == nil:
 		out.Status = "succeeded"
+	case errors.Is(runErr, pipeline.ErrWaitingNetwork):
+		out.Status = "waiting_network"
+		out.Reason = runErr.Error()
 	case errors.Is(runErr, pipeline.ErrPauseRequested):
 		out.Status = "paused"
 		out.Reason = "pausa solicitada; use aiw resume"
@@ -437,6 +468,8 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		record.Status = "succeeded"
 	case "paused":
 		record.Status = "paused"
+	case "waiting_network":
+		record.Status = "waiting_network"
 	case "needs_input":
 		record.Status = "needs_input"
 	case "canceled":

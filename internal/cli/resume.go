@@ -101,6 +101,13 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 			case "skipped":
 				fmt.Fprintf(out, "run %s ignorada: %s\n", outcome.RunID, outcome.Reason)
 				return nil
+			case "waiting_network":
+				fmt.Fprintf(out, "run %s aguardando conectividade de rede\n", outcome.RunID)
+				if outcome.Reason != "" {
+					fmt.Fprintf(out, "%s\n", outcome.Reason)
+				}
+				fmt.Fprintf(out, "será retomada automaticamente; ou use aiw resume %s\n", outcome.RunID)
+				return nil
 			case "paused":
 				fmt.Fprintf(out, "run %s pausada\n", outcome.RunID)
 				fmt.Fprintf(out, "artefatos: %s\n", outcome.RunDir)

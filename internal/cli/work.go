@@ -233,6 +233,8 @@ func printWorkOutcome(out io.Writer, asJSON bool, outcome runner.Outcome) {
 			message = oneLine(outcome.Err.Error(), 300)
 		}
 		fmt.Fprintf(out, "[%s] falhou stage=%s run=%s erro=%s\n", outcome.TaskID, outcome.Stage, outcome.RunID, message)
+	case "waiting_network":
+		fmt.Fprintf(out, "[%s] aguardando rede run=%s motivo=%s\n", outcome.TaskID, outcome.RunID, oneLine(outcome.Reason, 300))
 	case "paused":
 		fmt.Fprintf(out, "[%s] pausada run=%s artefatos=%s\n", outcome.TaskID, outcome.RunID, outcome.RunDir)
 	case "needs_input":

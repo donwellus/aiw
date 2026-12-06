@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/netcheck"
 )
 
 type Claude struct {
@@ -104,9 +105,17 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
+		classified := netcheck.ClassifyOutput("engine:"+c.name+"/"+req.Stage, msg, exitCode(err), err)
+		if netcheck.IsNetwork(classified) {
+			return result, classified
+		}
 		return result, fmt.Errorf("claude falhou no estágio %s: %w: %s", req.Stage, err, truncate(msg, 2000))
 	}
 	if parsed != nil && parsed.IsError {
+		classified := netcheck.ClassifyOutput("engine:"+c.name+"/"+req.Stage, parsed.Result, -1, nil)
+		if netcheck.IsNetwork(classified) {
+			return result, classified
+		}
 		return result, fmt.Errorf("claude retornou erro no estágio %s: %s", req.Stage, truncate(parsed.Result, 2000))
 	}
 	return result, nil

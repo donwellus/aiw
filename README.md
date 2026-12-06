@@ -608,6 +608,16 @@ delivery:
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
 
+network:
+  enabled: true                # false restaura o comportamento antigo (failed)
+  timeout: 30s                 # timeout das operações/probes de rede
+  max_retries: 5               # total de tentativas (não é retries após a primeira)
+  initial_backoff: 5s
+  max_backoff: 5m
+  jitter: 0.2                  # jitter multiplicativo em [1-jitter, 1+jitter]
+  healthcheck_interval: 30s
+  healthcheck_target: ""       # vazio = deriva do source/engine ativo
+
 default_source: folder
 
 workspace:
@@ -625,6 +635,30 @@ intake:
 ```
 
 Precedência de engine: `--engine` > `stages.<estágio>.engine` > `defaults.engine`.
+
+### Resiliência de rede (`waiting_network`)
+
+Falhas transitórias de conectividade (DNS, TLS, timeout de dial, `connection
+refused/reset`, HTTP 5xx/429, `error connecting to ...`) em coleta, write-back,
+PR/CI, fetch de logs e engine não marcam a run como `failed`. A run entra no
+estado não-terminal `waiting_network`, preservando worktree, estágio atual e
+tentativas, com backoff exponencial + jitter.
+
+- `network.max_retries` é o **total** de tentativas; `max_retries: 5` tenta até
+  5 vezes. Ao esgotar, a run vira `paused` com motivo explícito (nunca `failed`)
+  e pode ser retomada com `aiw resume`.
+- O daemon roda um healthcheck (`network.healthcheck_interval`) e, ao restaurar a
+  conectividade, enfileira `resume` das runs `waiting_network` elegíveis
+  (respeitando `NextRetryAt`). `network.healthcheck_target` aceita
+  `http(s)://`/`tcp://host:port`/`host:port`; vazio deriva do source (GitHub:
+  `gh api rate_limit`) ou do engine ativo.
+- Eventos: `network.unavailable`, `network.retry`, `network.paused` e
+  `network.restored` (com `operation`, `error`, `attempt`, `next_retry_at`).
+- Erros permanentes (401/403/404, validação, `unknown flag`, conflito de base)
+  continuam seguindo o fluxo normal (`failed`/`needs_input`).
+- `network.enabled: false` preserva exatamente o comportamento anterior.
+- `aiw status`, `aiw report` e `aiw_situation` exibem runs `waiting_network` e o
+  estado de rede do daemon.
 
 ### Alteração de config validada (`aiw config`)
 
