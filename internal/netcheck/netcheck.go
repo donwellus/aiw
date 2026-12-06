@@ -161,10 +161,8 @@ func hasTypedNetworkEvidence(err error) bool {
 		return false
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) {
-		if netErr.Timeout() || netErr.Temporary() {
-			return true
-		}
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
 	}
 	return false
 }
@@ -178,10 +176,7 @@ func ClassifyOutput(op, msg string, exitCode int, cause error) error {
 	if cause == nil && trimmed == "" {
 		return nil
 	}
-	network := false
-	if trimmed != "" && ClassifyText(trimmed, exitCode) {
-		network = true
-	}
+	network := trimmed != "" && ClassifyText(trimmed, exitCode)
 	if !network && cause != nil && IsNetwork(cause) {
 		if !matchesAny(strings.ToLower(trimmed), permanentPatterns) {
 			network = true

@@ -356,7 +356,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			p.Log.Warn("falha ao salvar run.json", "error", err)
 		}
 		appendEvent(dir, "run.failed", map[string]any{"error": runErr.Error()})
-		p.writeBack(ctx, run, runErr, opts)
+		_ = p.writeBack(ctx, run, runErr, opts)
 		return p.result(run, "falhou"), runErr
 	}
 
