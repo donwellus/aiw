@@ -19,7 +19,7 @@ durar horas; executá-lo dentro do MCP impediria o coordenador de responder.
    `.aiw/control/operations/<id>.json` com status
    `queued/running/succeeded/failed/canceled`.
 4. **Executor no daemon**: um worker de controle independente processa a fila a
-   cada ~1s, inclusive quando o daemon está em pausa global/idle. O daemon
+   cada ~1s. O executor de controle não processa a fila de controle enquanto a pausa global estiver ativa. O daemon
    publica heartbeat em `.aiw/daemon.json`; sem heartbeat ativo, `resume`
    retorna erro.
 5. **Não bloqueante**: o MCP retorna `operation_id` imediatamente. O

@@ -31,7 +31,7 @@ O daemon:
 
 - executa workers;
 - publica heartbeat em `.aiw/daemon.json`;
-- processa a fila de controle a cada ~1s, inclusive em pausa global;
+- o executor de controle não processa a fila de controle enquanto a pausa global estiver ativa;
 - executa até `control_workers` operações de controle em paralelo
   (`defaults.control_workers`, default `1`; ajustável por `--control-workers`);
 - serializa operações da mesma run por lease e `resume_all` com todas as runs;
@@ -88,14 +88,16 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, claims e alertas |
-| `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas e pausa |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
+| `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
 | `aiw_report` | relatório completo ou `summary_only` |
-| `aiw_ci_status` | estado do loop de correção de CI, blockers e feedback |
+| `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
+| `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
 | `aiw_run_show` | run + eventos |
 | `aiw_events` | eventos recentes |
-| `aiw_daemon_status` | heartbeat/atividade e último restart |
+| `aiw_daemon_status` | heartbeat/atividade, último restart e bloco `update` |
+| `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
 | `aiw_operations` | operações assíncronas |
 | `aiw_operation_show` | detalhe/resultado de operação |
 | `aiw_clean_preview` | prévia do clean |
@@ -106,12 +108,18 @@ O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
 `daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
 sessão aberta na worktree errada.
 
+O bloco `update` é apenas informativo. O coordinator avisa/recomenda
+atualização do AIW/config, mas nunca executa build, reinício ou pull
+automaticamente. `needs_build`/`needs_restart` referem-se à instalação do AIW e
+ao daemon; `origin_main_advanced` é informativo porque worktrees e `base_sync`
+já usam `origin/main`, então nunca sugira `pull` do projeto.
+
 Controle:
 
 | Ferramenta | Comportamento |
 |---|---|
 | `aiw_pause` | pausa global ou por run |
-| `aiw_unpause` | remove somente a pausa global; não retoma runs — confirmação no OpenCode |
+| `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
 | `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
@@ -257,6 +265,12 @@ Coordenador:
   guardrails. Se a run pausar, use `aiw_ci_status` para mostrar o blocker e
   `aiw_ci_decision` só após confirmação humana; o coordinator não edita nem
   executa git.
+- O log de falha é persistido na pausa em `ci-failure-<check>.log` (espelhado
+  no diretório da run) e exposto no mapa `ci_logs`. Use `aiw_ci_log` para ler o
+  log completo; ele é read-only e, sem log persistido, pode buscar sob demanda
+  (`fetch=true`) sem alterar `run.json`/`CIFixState`. Em run ainda em progresso
+  a resposta traz `transient=true` e `retry_after_seconds`; não insista em loop
+  no coordinator.
 - `clean_apply` também exige `confirm=true` no MCP.
 - `manual_review` exige `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.

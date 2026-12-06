@@ -242,6 +242,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
+- `aiw_situation`, `aiw_daemon_status` e `aiw_update_status` expõem um bloco
+  `update` read-only sobre binário, daemon, `origin/main` do AIW e hash do
+  config. `needs_build` indica que o binário está atrás de `origin/main`;
+  `config_changed`/`needs_restart` indicam config ou daemon desatualizados.
+  Ambos se restringem à instalação/daemon do AIW. Estados `unknown` vêm com
+  `reason`; `origin_main_advanced` é apenas informativo e nunca recomenda
+  `pull` do projeto. Nenhuma ação de build, reinício ou atualização é
+  automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
   clean, create_issue, close_issue, hold/unhold, set_dependencies, merge,
   daemon_start e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
@@ -282,9 +290,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   indisponível. Cada entrada de `delivery.ci_fix_checks` é um
   literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
   com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
-  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Casos
+  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Em `FIX_TEST`,
+  arquivos de suporte a teste listados em `delivery.ci_fix_test_files` (path
+  literal ou glob, case-insensitive) também são aceitos; o default é estrito
+  (vazio = nenhum arquivo extra aceito). Casos
   ambíguos/security pausam com `ci-blockers.md`, exposto por `aiw_ci_status`;
-  `aiw_ci_decision` registra a decisão humana e retoma o delivery.
+  o log de falha é sempre persistido (`ci-failure-<check>.log`, metadados em
+  `ci_logs`) e pode ser lido com `aiw_ci_log` (read-only, com busca sob demanda
+  opcional); `aiw_ci_decision` registra a decisão humana e retoma o delivery.
   No folder, a task vai para `done_dir`; se já estiver em `done`, a operação é
   idempotente, e os anexos permanecem em `tasks/attachments/<task-id>/`.
 - Imagens referenciadas na issue são baixadas para
@@ -468,7 +481,11 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
   - runs em andamento pausam no próximo boundary;
   - `work` e `run` recusam iniciar novas tarefas;
   - `daemon` fica **idle** (não coleta), mantendo status/webhooks, e volta quando o marker some;
-  - `resume <run-id>` é bloqueado; use `resume --all` para limpar o marker e retomar paused/canceladas.
+  - operações de controle retidas: `resume`, `resume_all`, `refine` e `merge` ficam `queued`, sem perda nem falha, e são liberadas automaticamente quando a pausa some;
+  - `aiw unpause` remove a pausa global e libera as operações enfileiradas; `aiw_situation`/`aiw_status` mostram `control.retained_operations`;
+  - MCP `aiw_resume` (run único ou `all=true`) enfileira e fica retido até `aiw_unpause`;
+  - CLI `aiw resume <run-id>` continua bloqueado e síncrono: use `aiw unpause` (ou `aiw resume --all`, que é síncrono e explícito);
+  - `aiw resume --all` remove a pausa global e retoma no CLI; a operação assíncrona `resume_all` não limpa mais a pausa.
 - Em `work`/`daemon`, o **primeiro SIGINT** drena: para de enfileirar, termina o estágio atual e pausa a run antes do próximo; `--drain-timeout` (default 5m) limita estágios longos.
 - **Segundo SIGINT** ou timeout força o cancelamento; runs canceladas podem ser retomadas com `aiw resume`.
 - Tarefas ainda não iniciadas permanecem no inbox/fila.
@@ -551,6 +568,7 @@ delivery:
   max_fix_rounds: 3
   ci_fix: true
   ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
+  ci_fix_test_files: []  # paths/globs de suporte a teste; case-insensitive; vazio = estrito
   max_ci_fix_rounds: 3
   merge_concurrency: 1
   external_review: ignore      # ignore | consume | require (grupo)

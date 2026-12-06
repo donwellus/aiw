@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,24 +12,27 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
+	"github.com/donwellus/aiw/internal/selfupdate"
 )
 
 type situationSummary struct {
-	GeneratedAt time.Time           `json:"generated_at"`
-	Root        string              `json:"root"`
-	Daemon      situationDaemon     `json:"daemon"`
-	Capacity    situationCapacity   `json:"capacity"`
-	Summary     report.Summary      `json:"summary"`
-	Queued      []situationTask     `json:"queued"`
-	Running     []situationTask     `json:"running"`
-	PROpen      []situationTask     `json:"pr_open"`
-	Paused      []situationTask     `json:"paused"`
-	NeedsInput  []situationTask     `json:"needs_input"`
-	Blocked     []situationTask     `json:"blocked"`
-	Failed      []situationTask     `json:"failed"`
-	Operations  []control.Operation `json:"operations"`
-	Claims      []report.Claim      `json:"claims"`
-	Alerts      []report.Alert      `json:"alerts"`
+	GeneratedAt time.Time               `json:"generated_at"`
+	Root        string                  `json:"root"`
+	Daemon      situationDaemon         `json:"daemon"`
+	Capacity    situationCapacity       `json:"capacity"`
+	Summary     report.Summary          `json:"summary"`
+	Queued      []situationTask         `json:"queued"`
+	Running     []situationTask         `json:"running"`
+	PROpen      []situationTask         `json:"pr_open"`
+	Paused      []situationTask         `json:"paused"`
+	NeedsInput  []situationTask         `json:"needs_input"`
+	Blocked     []situationTask         `json:"blocked"`
+	Failed      []situationTask         `json:"failed"`
+	Operations  []control.Operation     `json:"operations"`
+	Control     control.ControlSnapshot `json:"control"`
+	Claims      []report.Claim          `json:"claims"`
+	Alerts      []report.Alert          `json:"alerts"`
+	Update      selfupdate.Status       `json:"update"`
 }
 
 type situationDaemon struct {
@@ -57,25 +61,26 @@ type situationCapacity struct {
 }
 
 type situationTask struct {
-	ID             string                  `json:"id"`
-	Title          string                  `json:"title,omitempty"`
-	Source         string                  `json:"source,omitempty"`
-	Status         string                  `json:"status"`
-	Stage          string                  `json:"stage,omitempty"`
-	Delivery       string                  `json:"delivery,omitempty"`
-	BaseSync       *pipeline.BaseSyncState `json:"base_sync,omitempty"`
-	RunID          string                  `json:"run_id,omitempty"`
-	Gate           string                  `json:"gate,omitempty"`
-	Reason         string                  `json:"reason,omitempty"`
-	DependsOn      []string                `json:"depends_on,omitempty"`
-	BlockedBy      []string                `json:"blocked_by,omitempty"`
-	BlockedReason  string                  `json:"blocked_reason,omitempty"`
-	Blockers       []string                `json:"blockers,omitempty"`
-	PRURL          string                  `json:"pr_url,omitempty"`
-	CostUSD        float64                 `json:"cost_usd"`
-	LastEventAt    time.Time               `json:"last_event_at,omitempty"`
-	ElapsedSeconds int64                   `json:"elapsed_seconds,omitempty"`
-	UpdatedAt      time.Time               `json:"updated_at,omitempty"`
+	ID             string                         `json:"id"`
+	Title          string                         `json:"title,omitempty"`
+	Source         string                         `json:"source,omitempty"`
+	Status         string                         `json:"status"`
+	Stage          string                         `json:"stage,omitempty"`
+	Delivery       string                         `json:"delivery,omitempty"`
+	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	RunID          string                         `json:"run_id,omitempty"`
+	Gate           string                         `json:"gate,omitempty"`
+	Reason         string                         `json:"reason,omitempty"`
+	DependsOn      []string                       `json:"depends_on,omitempty"`
+	BlockedBy      []string                       `json:"blocked_by,omitempty"`
+	BlockedReason  string                         `json:"blocked_reason,omitempty"`
+	Blockers       []string                       `json:"blockers,omitempty"`
+	PRURL          string                         `json:"pr_url,omitempty"`
+	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
+	CostUSD        float64                        `json:"cost_usd"`
+	LastEventAt    time.Time                      `json:"last_event_at,omitempty"`
+	ElapsedSeconds int64                          `json:"elapsed_seconds,omitempty"`
+	UpdatedAt      time.Time                      `json:"updated_at,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -119,8 +124,10 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		Blocked:     []situationTask{},
 		Failed:      []situationTask{},
 		Operations:  operations,
+		Control:     s.controlSnapshot(built.Paused),
 		Claims:      built.Claims,
 		Alerts:      built.Alerts,
+		Update:      s.probeUpdate(daemonInfo, daemonActive),
 	}
 	for _, task := range built.Tasks {
 		entry := s.situationTask(task)
@@ -169,6 +176,44 @@ func (s *Server) toolSituation() (any, *rpcError) {
 	return result, nil
 }
 
+func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfupdate.Status) {
+	defer func() {
+		if recover() != nil {
+			status = selfupdate.Status{
+				FetchState:          "skipped",
+				AIWUpdateState:      "unknown",
+				AIWUpdateReason:     "falha ao calcular diagnóstico de atualização",
+				OriginMainState:     "unknown",
+				OriginMainReason:    "falha ao calcular diagnóstico de atualização",
+				ConfigState:         "unknown",
+				ConfigReason:        "falha ao calcular diagnóstico de atualização",
+				DaemonOutdatedState: "unknown",
+				NeedsBuildState:     "unknown",
+				NeedsRestartState:   "unknown",
+			}
+		}
+	}()
+	probe := s.updateProbe
+	if probe == nil {
+		probe = selfupdate.Probe
+	}
+	return probe(context.Background(), selfupdate.Input{
+		Config:        s.cfg,
+		Daemon:        info,
+		DaemonActive:  active,
+		BinaryVersion: s.version,
+		BinaryCommit:  selfupdate.CurrentCommit(),
+	})
+}
+
+func (s *Server) controlSnapshot(paused bool) control.ControlSnapshot {
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return control.BuildControlSnapshot(nil, paused)
+	}
+	return control.BuildControlSnapshot(store, paused)
+}
+
 func (s *Server) controlWorkers(info control.DaemonInfo, active bool) int {
 	workers := s.cfg.Defaults.ControlWorkers
 	if active && info.ControlWorkers > 0 {
@@ -179,7 +224,6 @@ func (s *Server) controlWorkers(info control.DaemonInfo, active bool) int {
 	}
 	return workers
 }
-
 func (s *Server) situationOperations() ([]control.Operation, int, int) {
 	store, err := control.OpenOperationStore(s.cfg)
 	if err != nil {
@@ -215,6 +259,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		DependsOn:     append([]string(nil), task.DependsOn...),
 		BlockedBy:     append([]string(nil), task.BlockedBy...),
 		BlockedReason: task.BlockedReason,
+		CILogs:        task.CILogs,
 		CostUSD:       task.CostUSD,
 		Reason:        task.Error,
 		UpdatedAt:     task.UpdatedAt,

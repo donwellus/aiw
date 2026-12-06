@@ -17,6 +17,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pause"
@@ -70,6 +71,14 @@ type Pipeline struct {
 	Telemetry telemetry.Client
 	Log       *slog.Logger
 	Limiter   *engine.Limiter
+	CI        ci.LogProvider
+}
+
+func (p *Pipeline) ciProvider() ci.LogProvider {
+	if p.CI != nil {
+		return p.CI
+	}
+	return ci.NewGitHubProvider()
 }
 
 func New(cfg *config.Config) *Pipeline {
@@ -1306,9 +1315,32 @@ retry:
 		}
 		ready, pending, reason := p.evaluatePRStatus(status)
 		if reason != "" {
-			if strings.HasPrefix(reason, "check ") {
-				check := strings.TrimSuffix(strings.TrimPrefix(reason, "check "), " falhou")
-				return p.pauseCIFix(run, check, reason, "")
+			if strings.HasPrefix(reason, "check ") && strings.HasSuffix(reason, " falhou") {
+				name := strings.TrimSuffix(strings.TrimPrefix(reason, "check "), " falhou")
+				check, _ := findStatusCheck(status, name)
+				res, capErr := p.captureCIFailureLog(ctx, run, check)
+				switch {
+				case capErr == nil:
+					return p.pauseCIFixKind(run, name, "blocked", reason, res.Log)
+				case errors.Is(capErr, ci.ErrTransient):
+					p.setDeliveryStatus(run, "waiting_ci")
+					if time.Now().After(deadline) {
+						timeoutReason := p.ciTimeoutReason(run, check)
+						return p.pauseCIFixKind(run, name, "timeout", timeoutReason, "")
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(poll):
+					}
+					continue
+				case errors.Is(capErr, ci.ErrPermanent):
+					return p.pauseCIFixKind(run, name, "permanent",
+						"não foi possível obter o log do CI (permanente): "+capErr.Error(), "")
+				default:
+					return p.pauseCIFixKind(run, name, "blocked",
+						reason+" (log indisponível: "+capErr.Error()+")", "")
+				}
 			}
 			return fmt.Errorf("%w: entrega bloqueada: %s", ErrDeliveryPending, reason)
 		}

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -338,6 +340,91 @@ delivery:
 	}
 }
 
+func TestMatchCIFixTestFile(t *testing.T) {
+	cases := []struct {
+		pattern string
+		file    string
+		want    bool
+	}{
+		{"internal/engine/fake.go", "internal/engine/fake.go", true},
+		{"internal/engine/fake.go", "INTERNAL/ENGINE/FAKE.GO", true},
+		{"internal/engine/fake.go", "./internal/engine/fake.go", true},
+		{"internal/engine/fake.go", "internal/engine/../engine/fake.go", true},
+		{"scripts/*.sh", "scripts/smoke.sh", true},
+		{"scripts/*.sh", "scripts/sub/smoke.sh", false},
+		{"re:fake", "internal/engine/fake.go", false},
+		{"", "internal/engine/fake.go", false},
+		{"internal/engine/fake.go", "", false},
+		{"scripts/[", "scripts/smoke.sh", false},
+	}
+	for _, tc := range cases {
+		if got := MatchCIFixTestFile(tc.pattern, tc.file); got != tc.want {
+			t.Errorf("MatchCIFixTestFile(%q, %q) = %v, esperado %v", tc.pattern, tc.file, got, tc.want)
+		}
+	}
+}
+
+func TestValidateCIFixTestFilesPatterns(t *testing.T) {
+	valid := [][]string{
+		{"internal/engine/fake.go"},
+		{"scripts/*.sh"},
+		{""},
+	}
+	for _, patterns := range valid {
+		cfg := baseValidConfig()
+		cfg.Delivery.CIFixTestFiles = patterns
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("padrões %v deveriam ser válidos: %v", patterns, err)
+		}
+	}
+
+	cfg := baseValidConfig()
+	cfg.Delivery.CIFixTestFiles = []string{"scripts/["}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("padrão inválido deveria ser rejeitado")
+	}
+	if !strings.Contains(err.Error(), "delivery.ci_fix_test_files") || !strings.Contains(err.Error(), "scripts/[") {
+		t.Fatalf("mensagem inesperada: %v", err)
+	}
+}
+
+func TestValidateCIFixTestFilesNoMutation(t *testing.T) {
+	cfg := baseValidConfig()
+	cfg.Delivery.CIFixTestFiles = []string{"scripts/["}
+	before := append([]string(nil), cfg.Delivery.CIFixTestFiles...)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("esperava erro")
+	}
+	if !reflect.DeepEqual(cfg.Delivery.CIFixTestFiles, before) {
+		t.Fatalf("slice mutado: %v -> %v", before, cfg.Delivery.CIFixTestFiles)
+	}
+}
+
+func TestLoadRejectsInvalidCIFixTestFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  ci_fix_test_files: ["scripts/["]
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("esperava erro para ci_fix_test_files inválido")
+	}
+}
+
 func TestDeliveryMergeDefault(t *testing.T) {
 	cfg, err := Load(t.TempDir(), "")
 	if err != nil {
@@ -360,5 +447,63 @@ func TestDeliveryPRDefault(t *testing.T) {
 	cfg.Delivery.PR = &enabled
 	if !cfg.Delivery.PREnabled() {
 		t.Fatal("delivery.pr true não foi respeitado")
+	}
+}
+
+func TestFileHashUsesRawBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	raw := []byte("telemetry:\n  host: ${AIW_HASH_TEST}\n")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if before != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash = %s", before)
+	}
+	t.Setenv("AIW_HASH_TEST", "http://changed.test")
+	after, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("hash mudou com env: %s != %s", before, after)
+	}
+}
+
+func TestFileHashMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+	hash, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(nil)
+	if hash != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash de arquivo ausente = %s", hash)
+	}
+}
+
+func TestSelfUpdateRepoParsing(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("self_update:\n  repo: ../aiw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SelfUpdate.Repo != "../aiw" {
+		t.Fatalf("self_update.repo = %q", cfg.SelfUpdate.Repo)
+	}
+	if got, want := cfg.ResolvePath(cfg.SelfUpdate.Repo), filepath.Join(root, "..", "aiw"); got != want {
+		t.Fatalf("ResolvePath = %q, esperado %q", got, want)
 	}
 }

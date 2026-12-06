@@ -15,6 +15,7 @@ import (
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
 )
@@ -59,7 +60,11 @@ func newTestServer(t *testing.T) (*Server, *config.Config, *state.Store) {
 	if err := os.WriteFile(filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl"), []byte(event), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return New(cfg, store, "test", false, strings.NewReader(""), &bytes.Buffer{}), cfg, store
+	server := New(cfg, store, "test", false, strings.NewReader(""), &bytes.Buffer{})
+	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
+		return selfupdate.Status{FetchState: "skipped"}
+	}
+	return server, cfg, store
 }
 
 func serve(t *testing.T, server *Server, input string) []testResponse {
@@ -610,6 +615,49 @@ func TestSituationIncludesQueuePauseAndCapacity(t *testing.T) {
 	}
 }
 
+func TestRefineSchemaDeclaresPreviewID(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")[0]
+	var listed struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+				Required []string `json:"required"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(response.Result, &listed); err != nil {
+		t.Fatal(err)
+	}
+	idx := -1
+	for i := range listed.Tools {
+		if listed.Tools[i].Name == "refine" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("tool refine ausente")
+	}
+	refine := listed.Tools[idx]
+	if got := refine.InputSchema.Properties["preview_id"].Type; got != "string" {
+		t.Fatalf("refine.inputSchema.properties.preview_id.type = %q, esperado \"string\"", got)
+	}
+	required := map[string]bool{}
+	for _, name := range refine.InputSchema.Required {
+		required[name] = true
+	}
+	for _, want := range []string{"run_id", "target", "feedback", "preview_id"} {
+		if !required[want] {
+			t.Fatalf("refine.inputSchema.required não contém %q: %+v", want, refine.InputSchema.Required)
+		}
+	}
+}
+
 func TestRefinePreviewRequiresConfirmationToken(t *testing.T) {
 	server, cfg, _ := newTestServer(t)
 	worktree := filepath.Join(cfg.WorktreesDir(), "run-refine")
@@ -666,14 +714,37 @@ func TestRefinePreviewRequiresConfirmationToken(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"refine","arguments":{"run_id":"run-refine","target":"plan","feedback":"Ajuste o plano.","preview_id":"` + previewID + `"}}}`,
 	}, "\n") + "\n"
 	responses := serve(t, server, input)
-	for _, response := range responses[:2] {
+	if len(responses) != 3 {
+		t.Fatalf("respostas = %d, esperado 3", len(responses))
+	}
+	assertRefineError := func(response testResponse, want string) {
+		t.Helper()
+		if response.Error != nil {
+			t.Fatalf("erro de protocolo inesperado: %+v", response.Error)
+		}
 		var result struct {
 			IsError bool `json:"isError"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
 		}
-		if response.Error != nil || json.Unmarshal(response.Result, &result) != nil || !result.IsError {
-			t.Fatalf("refine sem preview válido deveria falhar: %+v", response)
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError {
+			t.Fatalf("refine deveria falhar: %s", response.Result)
+		}
+		text := ""
+		for _, content := range result.Content {
+			text += content.Text
+		}
+		if !strings.Contains(text, want) {
+			t.Fatalf("mensagem = %q, esperado conter %q", text, want)
 		}
 	}
+	assertRefineError(responses[0], "preview_id obrigatório")
+	assertRefineError(responses[1], "preview expirado ou inválido")
 	toolStructured(t, responses[2])
 	operations, err := ops.List(0)
 	if err != nil {
@@ -684,6 +755,9 @@ func TestRefinePreviewRequiresConfirmationToken(t *testing.T) {
 	}
 	if operations[0].Args["preview_id"] != previewID {
 		t.Fatalf("preview_id não persistido: %+v", operations[0].Args)
+	}
+	if operations[0].Args["target"] != "plan" {
+		t.Fatalf("target não persistido: %+v", operations[0].Args)
 	}
 }
 
@@ -757,6 +831,178 @@ func TestCreateIssueRequiresIncompleteAcknowledgement(t *testing.T) {
 	allowed := toolStructured(t, serve(t, server, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_issue","arguments":`+string(allowedPayload)+`}}`+"\n")[0])
 	if allowed["external_id"] == "" {
 		t.Fatalf("allowed = %+v", allowed)
+	}
+}
+
+func TestSituationAndDaemonStatusIncludeUpdate(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	yes := true
+	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
+		return selfupdate.Status{
+			FetchState:         "ok",
+			AIWUpdateState:     "available",
+			AIWUpdateAvailable: &yes,
+			OriginMainState:    "advanced",
+			OriginMainAdvanced: &yes,
+			ConfigState:        "changed",
+			ConfigChanged:      &yes,
+			NeedsBuildState:    "needed",
+			NeedsBuild:         &yes,
+			NeedsRestartState:  "needed",
+			NeedsRestart:       &yes,
+		}
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"daemon_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update_status","arguments":{}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 3 {
+		t.Fatalf("respostas = %d", len(responses))
+	}
+	for index := range responses {
+		result := toolStructured(t, responses[index])
+		var update map[string]any
+		if index == 2 {
+			update = result
+		} else {
+			var ok bool
+			update, ok = result["update"].(map[string]any)
+			if !ok {
+				t.Fatalf("resposta %d sem update: %+v", index, result)
+			}
+		}
+		for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "needs_build", "needs_restart"} {
+			if update[key] != true {
+				t.Fatalf("resposta %d update[%s] = %#v", index, key, update[key])
+			}
+		}
+	}
+}
+
+func TestSituationUpdateUnknownIsNull(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
+		return selfupdate.Status{
+			FetchState:      "skipped",
+			AIWUpdateState:  "unknown",
+			OriginMainState: "unknown",
+			ConfigState:     "unknown",
+			NeedsBuildState: "unknown",
+		}
+	}
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("unknown não pode gerar erro JSON-RPC: %+v", response.Error)
+	}
+	result := toolStructured(t, response)
+	update, ok := result["update"].(map[string]any)
+	if !ok {
+		t.Fatalf("update ausente: %+v", result)
+	}
+	for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "needs_build", "needs_restart"} {
+		if update[key] != nil {
+			t.Fatalf("update[%s] = %#v, esperado null", key, update[key])
+		}
+	}
+}
+
+func TestSituationAndStatusExposeRetainedControlOperations(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	if err := pause.Set(cfg.DataDir(), "manual"); err != nil {
+		t.Fatal(err)
+	}
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := ops.Enqueue(control.ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	for _, response := range responses {
+		structured := toolStructured(t, response)
+		controlBlock := structured["control"].(map[string]any)
+		if controlBlock["paused"] != true {
+			t.Fatalf("control.paused = %v", controlBlock["paused"])
+		}
+		if int(controlBlock["retained_count"].(float64)) != 1 {
+			t.Fatalf("retained_count = %v", controlBlock["retained_count"])
+		}
+		retained := controlBlock["retained_operations"].([]any)
+		if len(retained) != 1 {
+			t.Fatalf("retained_operations = %+v", retained)
+		}
+		item := retained[0].(map[string]any)
+		if item["status"] != control.StatusQueued || item["reason"] != control.RetainedReason {
+			t.Fatalf("retained item = %+v", item)
+		}
+	}
+
+	stored, err := ops.Get(operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != control.StatusQueued {
+		t.Fatalf("operação deixou de estar queued: %+v", stored)
+	}
+
+	if err := pause.Clear(cfg.DataDir()); err != nil {
+		t.Fatal(err)
+	}
+	input = strings.Join([]string{
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":{}}}`,
+	}, "\n") + "\n"
+	for _, response := range serve(t, server, input) {
+		structured := toolStructured(t, response)
+		controlBlock := structured["control"].(map[string]any)
+		if controlBlock["paused"] != false {
+			t.Fatalf("control.paused sem pausa = %v", controlBlock["paused"])
+		}
+		if int(controlBlock["retained_count"].(float64)) != 0 {
+			t.Fatalf("retained_count sem pausa = %v", controlBlock["retained_count"])
+		}
+		retained, ok := controlBlock["retained_operations"].([]any)
+		if !ok || len(retained) != 0 {
+			t.Fatalf("retained_operations sem pausa = %+v", controlBlock["retained_operations"])
+		}
+	}
+}
+
+func TestResumeToolEnqueuesDuringGlobalPause(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 1, Interval: "1m", StartedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pause.Set(cfg.DataDir(), "manual"); err != nil {
+		t.Fatal(err)
+	}
+
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resume","arguments":{"run_id":"run-1"}}}`+"\n")[0]
+	structured := toolStructured(t, response)
+	operation, ok := structured["operation"].(map[string]any)
+	if !ok || operation["status"] != control.StatusQueued {
+		t.Fatalf("operation = %+v", structured["operation"])
+	}
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations, err := ops.List(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(operations) != 1 || operations[0].Status != control.StatusQueued {
+		t.Fatalf("operações = %+v", operations)
 	}
 }
 
