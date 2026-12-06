@@ -17,6 +17,8 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/daemonevents"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/runner"
@@ -103,6 +105,7 @@ func (s *daemonStats) snapshot(store *state.Store) map[string]any {
 		"totals":           totals,
 		"running":          running,
 		"paused":           pause.Active(s.dataDir),
+		"draining":         draining.Active(s.dataDir),
 		"claims":           store.Claims(),
 	}
 }
@@ -125,6 +128,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	var webhookAddr string
 	var drainTimeout time.Duration
 	var pausePoll time.Duration
+	var drainPoll time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "daemon",
@@ -135,6 +139,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			_ = draining.Reconcile(cfg.DataDir(), os.Getpid())
 			if workers == 0 {
 				workers = cfg.Defaults.Workers
 			}
@@ -212,6 +217,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if pausePoll <= 0 {
 				pausePoll = 10 * time.Second
 			}
+			if drainPoll <= 0 {
+				drainPoll = time.Second
+			}
 			stats := newDaemonStats(interval, workers, src.Name(), cfg.DataDir())
 			stats.controlWorkers = resolvedControlWorkers
 			if statusAddr != "" {
@@ -261,6 +269,15 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err := control.WriteDaemonInfo(cfg, daemonInfo); err != nil {
 				return err
 			}
+			_ = daemonevents.Emit(ctx, cfg, p.Telemetry, daemonevents.Event{
+				Name: daemonevents.EventStarted,
+				PID:  os.Getpid(),
+				Meta: map[string]any{
+					"source":          src.Name(),
+					"workers":         workers,
+					"control_workers": resolvedControlWorkers,
+				},
+			})
 			heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
 			var heartbeatWG sync.WaitGroup
 			heartbeatWG.Add(1)
@@ -310,8 +327,38 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				pool.Wait()
 			}()
 
+			drained := false
+			drainTicker := time.NewTicker(drainPoll)
+			defer drainTicker.Stop()
+
 		loop:
-			for !drain.Draining() {
+			for {
+				if drain.Draining() {
+					break
+				}
+				if draining.Active(cfg.DataDir()) {
+					drainState, _ := draining.Read(cfg.DataDir())
+					_ = daemonevents.Emit(ctx, cfg, p.Telemetry, daemonevents.Event{
+						Name:      daemonevents.EventDraining,
+						PID:       os.Getpid(),
+						RequestID: drainState.RequestID,
+						Meta: map[string]any{
+							"reason":        drainState.Reason,
+							"requester_pid": drainState.RequesterPID,
+						},
+					})
+					fmt.Fprintf(logOut, "[daemon] draining iniciado reason=%s\n", drainState.Reason)
+					pool.SetPaused(true)
+					switch waitDrain(ctx, cfg.DataDir(), pool, executor, drainPoll) {
+					case drainAborted:
+						pool.SetPaused(false)
+						fmt.Fprintln(logOut, "[daemon] draining cancelado; retomando")
+						continue
+					case drainCompleted:
+						drained = true
+					}
+					break loop
+				}
 				if pause.Active(cfg.DataDir()) {
 					pool.SetPaused(true)
 					if once {
@@ -358,6 +405,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					printWorkOutcome(out, asJSON, skip)
 				}
 				accepted := 0
+				if draining.Active(cfg.DataDir()) {
+					continue
+				}
 				for _, candidate := range candidates {
 					if candidate.Task == nil || candidate.Task.ExternalID == "" {
 						continue
@@ -381,6 +431,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 							CreatePR:         cfg.Delivery.PREnabled(),
 							DisableWriteBack: noWriteBack,
 							Drain:            drain.drain,
+							DrainFile:        true,
 						},
 					}
 					scheduledMu.Lock()
@@ -417,21 +468,49 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				if drain.Draining() {
 					break
 				}
-				select {
-				case <-ctx.Done():
-					break loop
-				case <-drain.drain:
-					break loop
-				case <-wake:
-					continue
-				case <-time.After(interval):
+				// Aguarda o intervalo entre ciclos. O drainTicker só serve para
+				// reavaliar drain/pausa: não deve disparar uma nova coleta na
+				// fonte, preservando o contrato de polling a cada --interval.
+				waitTimer := time.NewTimer(interval)
+			wait:
+				for {
+					select {
+					case <-ctx.Done():
+						waitTimer.Stop()
+						break loop
+					case <-drain.drain:
+						waitTimer.Stop()
+						break loop
+					case <-wake:
+						waitTimer.Stop()
+						break wait
+					case <-drainTicker.C:
+						if draining.Active(cfg.DataDir()) {
+							waitTimer.Stop()
+							break wait
+						}
+						continue
+					case <-waitTimer.C:
+						break wait
+					}
 				}
 			}
+			stopReason := "stopped"
+			if ctx.Err() != nil {
+				stopReason = "forced"
+			} else if drained || drain.Draining() {
+				stopReason = "drained"
+			}
+			_ = daemonevents.Emit(context.Background(), cfg, p.Telemetry, daemonevents.Event{
+				Name: daemonevents.EventStopped,
+				PID:  os.Getpid(),
+				Meta: map[string]any{"reason": stopReason, "drained": drained},
+			})
 			if ctx.Err() != nil {
 				fmt.Fprintln(logOut, "[daemon] drenagem forçada; encerrado")
 				return fmt.Errorf("drenagem forçada")
 			}
-			if drain.Draining() {
+			if drained || drain.Draining() {
 				fmt.Fprintln(logOut, "[daemon] drenado; encerrado")
 			}
 			if once && cycleFailures > 0 {
@@ -458,6 +537,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&webhookAddr, "webhook-addr", "", "endereço HTTP para webhooks (github) - ex.: 127.0.0.1:8788")
 	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 5*time.Minute, "tempo máximo para drenar runs em andamento após SIGINT")
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global no modo idle")
+	cmd.Flags().DurationVar(&drainPoll, "drain-poll", time.Second, "intervalo de checagem do estado de draining")
 	cmd.AddCommand(newDaemonStartCommand(opts))
 	cmd.AddCommand(newDaemonRestartCommand(opts))
 	cmd.AddCommand(newDaemonStopCommand(opts))
@@ -539,4 +619,39 @@ func daemonLogPath(cfg *config.Config) string {
 		return target
 	}
 	return filepath.Join(cfg.DataDir(), "daemon.log")
+}
+
+type drainOutcome int
+
+const (
+	drainCompleted drainOutcome = iota
+	drainAborted
+	drainForced
+)
+
+// waitDrain aguarda as runs e operações de controle em voo terminarem na
+// fronteira atual. Se o arquivo de drain for removido, aborta (reversível). Se
+// o contexto for cancelado, retorna o caminho forçado.
+func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, executor *control.Executor, poll time.Duration) drainOutcome {
+	if poll <= 0 {
+		poll = time.Second
+	}
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		if !draining.Active(dataDir) {
+			executor.AbortDrain()
+			return drainAborted
+		}
+		// BeginDrain sincroniza com o claim do executor: só retorna true quando
+		// não há operação em voo e nenhuma nova pode ser claimada.
+		if pool.Active() == 0 && executor.BeginDrain() {
+			return drainCompleted
+		}
+		select {
+		case <-ctx.Done():
+			return drainForced
+		case <-ticker.C:
+		}
+	}
 }

@@ -12,6 +12,8 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/daemonevents"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -64,10 +66,11 @@ func assertStateRemoved(t *testing.T, cfg *config.Config) {
 
 func TestStopDrain(t *testing.T) {
 	cfg := testConfig(t)
-	proc := startProcess(t, "sleep", "60")
+	drainPath := draining.Path(cfg.DataDir())
+	proc := startProcess(t, "sh", "-c", `while [ ! -f "$1" ]; do sleep 0.05; done`, "sh", drainPath)
 	writeInfo(t, cfg, proc.Process.Pid)
 
-	result, err := Stop(context.Background(), cfg, Options{Timeout: 2 * time.Second})
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
@@ -82,6 +85,9 @@ func TestStopDrain(t *testing.T) {
 	}
 	if !result.RemovedState {
 		t.Fatalf("RemovedState = false")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("estado de draining deveria ter sido removido")
 	}
 	assertStateRemoved(t, cfg)
 }
@@ -105,10 +111,9 @@ func TestStopForce(t *testing.T) {
 	assertStateRemoved(t, cfg)
 }
 
-func TestStopTimeoutEscalates(t *testing.T) {
-	shortenGraces(t)
+func TestStopTimeoutKeepsDaemonAlive(t *testing.T) {
 	cfg := testConfig(t)
-	proc := startProcess(t, "sh", "-c", `trap "" INT TERM; while :; do sleep 0.1; done`)
+	proc := startProcess(t, "sleep", "60")
 	writeInfo(t, cfg, proc.Process.Pid)
 
 	result, err := Stop(context.Background(), cfg, Options{Timeout: 200 * time.Millisecond})
@@ -118,13 +123,25 @@ func TestStopTimeoutEscalates(t *testing.T) {
 	if !strings.Contains(err.Error(), "200ms") {
 		t.Fatalf("erro sem timeout: %v", err)
 	}
-	if result.Drained || !result.Forced {
+	if result.Drained || result.Forced || !result.TimedOut {
 		t.Fatalf("result = %+v", result)
 	}
-	if processAlive(proc.Process.Pid) {
-		t.Fatal("processo deveria ter morrido por escalonamento")
+	if !processAlive(proc.Process.Pid) {
+		t.Fatal("processo deveria continuar vivo após timeout sem --force")
 	}
-	assertStateRemoved(t, cfg)
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("estado de draining deveria ter sido removido no timeout")
+	}
+	if _, statErr := os.Stat(control.DaemonPath(cfg)); statErr != nil {
+		t.Fatalf("daemon.json deveria ser preservado: %v", statErr)
+	}
+	data, readErr := os.ReadFile(daemonevents.Path(cfg))
+	if readErr != nil {
+		t.Fatalf("lendo auditoria: %v", readErr)
+	}
+	if !strings.Contains(string(data), daemonevents.EventDrainTimeout) {
+		t.Fatalf("auditoria sem %s: %s", daemonevents.EventDrainTimeout, data)
+	}
 }
 
 func TestStopIdempotentWithoutDaemon(t *testing.T) {
