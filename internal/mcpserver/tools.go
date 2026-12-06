@@ -17,6 +17,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
+	"github.com/donwellus/aiw/internal/daemonstop"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
@@ -136,6 +137,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"timeout_seconds": map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
+		},
+		{
+			"name":        "daemon_stop",
+			"title":       "Parar daemon",
+			"description": "Encerra o daemon com drain por padrão, após confirmação. Use force para não aguardar runs e timeout_seconds para limitar a espera do drain.",
+			"inputSchema": objectSchema(map[string]any{
+				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
+				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "default": 300, "description": "Espera máxima do drain"},
+			}, "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true},
 		},
 		{
 			"name":        "operations",
@@ -469,6 +481,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolDaemonStart(params.Arguments)
 	case "daemon_restart":
 		return s.toolDaemonRestart(params.Arguments)
+	case "daemon_stop":
+		return s.toolDaemonStop(params.Arguments)
 	case "questions":
 		return s.toolQuestions(params.Arguments)
 	case "diff":
@@ -526,7 +540,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
+	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
 		return true
 	default:
 		return false
@@ -909,6 +923,36 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		"state_path": daemonrestart.StatePath(s.cfg, id),
 		"status":     "running",
 	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolDaemonStop(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		Confirm        bool `json:"confirm"`
+		Force          bool `json:"force"`
+		TimeoutSeconds int  `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("stop exige confirm=true"), nil
+	}
+	if args.TimeoutSeconds > 3600 {
+		return toolError("timeout_seconds inválido"), nil
+	}
+	timeout := time.Duration(args.TimeoutSeconds) * time.Second
+	if args.TimeoutSeconds <= 0 {
+		timeout = daemonstop.DefaultTimeout
+	}
+	result, err := daemonstop.Stop(context.Background(), s.cfg, daemonstop.Options{Force: args.Force, Timeout: timeout})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(result)
 	if err != nil {
 		return nil, invalidParams(err)
 	}
