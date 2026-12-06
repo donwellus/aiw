@@ -1,5 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "instructions": [{{AIW_INSTRUCTIONS_JSON}}],
   "mcp": {
     "servers": {
       "aiw": {
@@ -7,6 +8,56 @@
         "command": [{{AIW_BIN_JSON}}, "mcp", "--allow-write"],
         "cwd": "."
       }
+    }
+  },
+  "agents": {
+    "plan": {
+      "permissions": [
+        { "action": "aiw_*", "resource": "*", "effect": "deny" },
+        { "action": "aiw_situation", "resource": "*", "effect": "allow" },
+        { "action": "aiw_runs", "resource": "*", "effect": "allow" },
+        { "action": "aiw_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_report", "resource": "*", "effect": "allow" },
+        { "action": "aiw_diff", "resource": "*", "effect": "allow" },
+        { "action": "aiw_sources", "resource": "*", "effect": "allow" },
+        { "action": "aiw_questions", "resource": "*", "effect": "allow" },
+        { "action": "aiw_ci_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_ci_log", "resource": "*", "effect": "allow" },
+        { "action": "aiw_operations", "resource": "*", "effect": "allow" },
+        { "action": "aiw_operation_show", "resource": "*", "effect": "allow" },
+        { "action": "aiw_run_show", "resource": "*", "effect": "allow" },
+        { "action": "aiw_events", "resource": "*", "effect": "allow" },
+        { "action": "aiw_daemon_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_update_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_config_get", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "bash", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "build": {
+      "permissions": [
+        { "action": "aiw_*", "resource": "*", "effect": "deny" },
+        { "action": "aiw_situation", "resource": "*", "effect": "allow" },
+        { "action": "aiw_runs", "resource": "*", "effect": "allow" },
+        { "action": "aiw_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_report", "resource": "*", "effect": "allow" },
+        { "action": "aiw_diff", "resource": "*", "effect": "allow" },
+        { "action": "aiw_sources", "resource": "*", "effect": "allow" },
+        { "action": "aiw_questions", "resource": "*", "effect": "allow" },
+        { "action": "aiw_ci_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_ci_log", "resource": "*", "effect": "allow" },
+        { "action": "aiw_operations", "resource": "*", "effect": "allow" },
+        { "action": "aiw_operation_show", "resource": "*", "effect": "allow" },
+        { "action": "aiw_run_show", "resource": "*", "effect": "allow" },
+        { "action": "aiw_events", "resource": "*", "effect": "allow" },
+        { "action": "aiw_daemon_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_update_status", "resource": "*", "effect": "allow" },
+        { "action": "aiw_config_get", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "bash", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" }
+      ]
     }
   }
 }

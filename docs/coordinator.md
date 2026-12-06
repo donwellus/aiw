@@ -14,6 +14,32 @@ aiw control (pause/approve/release/clean + fila)
 aiw daemon (executor assíncrono + workers)
 ```
 
+## Três perfis
+
+O setup do `aiw opencode install` organiza três perfis em torno do AIW:
+
+- **Plan** e **Build** (as "mãos"): mantêm `bash`, `edit`, `webfetch` e os MCPs
+  gerais para investigação, edição e validação. Só **leem** o control plane do
+  AIW pelas tools read-only.
+- **AIW-Coordinator** (control plane): só `aiw_*` e leitura de arquivos. Executa
+  os writes do AIW conforme a matriz de permissões (allow/ask).
+- **Workers do daemon** não são perfil de troca (Tab): rodam no pipeline via
+  `opencode run` sem `--agent`.
+
+### Redirect
+
+Plan e Build **não executam** write/flow do AIW (criar/fechar issue,
+pausar/retomar/cancelar/aprovar, refinar, merge, daemon/config, hold/unhold,
+set_dependencies, answer, ci_decision, sync_branch, prepare_issue). Ao receber
+um pedido de fluxo de desenvolvimento, respondem literalmente
+**"use o AIW-Coordinator"** e não tentam executar via MCP.
+
+### Handoff
+
+Plan/Build produzem `investigation.md`, `issue-draft.json` e `evidence/`; o
+AIW-Coordinator faz `aiw_prepare_issue` (preview) → aprovação humana →
+`aiw_create_issue`, com anexos via `attachments`.
+
 ## Requisitos
 
 - `aiw` no `PATH` (`make install` ou `go install ./cmd/aiw`).
@@ -65,14 +91,17 @@ limite `max_concurrency` por engine continua valendo para ambos.
 aiw opencode install
 ```
 
-O comando instala `.opencode/agents/aiw-coordinator.md` e cria/atualiza o
-`opencode.jsonc` com o MCP do aiw. Use `--force` para substituir arquivos
-existentes e `--global` para instalar em `~/.config/opencode`. O comando
-registra:
+O comando instala `.opencode/agents/aiw-coordinator.md`, grava as instruções
+compartilhadas de Plan/Build em `.opencode/aiw-agents.md` e cria/atualiza o
+`opencode.jsonc` com o MCP do aiw, `instructions` e as permissões de
+`agents.plan`/`agents.build`. Use `--force` para substituir arquivos existentes
+e `--global` para instalar em `~/.config/opencode` (o `aiw-agents.md` global é
+referenciado como `aiw-agents.md`). O comando registra:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
+  "instructions": [".opencode/aiw-agents.md"],
   "mcp": {
     "servers": {
       "aiw": {
@@ -81,9 +110,37 @@ registra:
         "cwd": "."
       }
     }
+  },
+  "agents": {
+    "plan": {
+      "permissions": [
+        { "action": "aiw_*", "resource": "*", "effect": "deny" },
+        { "action": "aiw_situation", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "bash", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "build": {
+      "permissions": [
+        { "action": "aiw_*", "resource": "*", "effect": "deny" },
+        { "action": "aiw_situation", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "bash", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" }
+      ]
+    }
   }
 }
 ```
+
+O exemplo é abreviado: Plan/Build liberam explicitamente as 16 tools read-only
+(`aiw_situation`, `aiw_runs`, `aiw_status`, `aiw_report`, `aiw_diff`,
+`aiw_sources`, `aiw_questions`, `aiw_ci_status`, `aiw_ci_log`, `aiw_operations`,
+`aiw_operation_show`, `aiw_run_show`, `aiw_events`, `aiw_daemon_status`,
+`aiw_update_status`, `aiw_config_get`); o deny amplo `aiw_*` cobre as demais
+28 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
+continuam no default `allow`.
 
 Sem `--allow-write`, o servidor continua read-only e as ferramentas de escrita
 não aparecem em `tools/list`.
@@ -155,23 +212,24 @@ Controle:
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
-| `aiw_approve` | aprova gate intake/spec/plan |
+| `aiw_daemon_stop` | encerra o daemon com drain — confirmação no OpenCode |
+| `aiw_approve` | aprova gate intake/spec/plan — confirmação no OpenCode |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |
 | `aiw_operation_cancel` | cancela operação pendente/em execução |
 | `aiw_cancel` | cancela run em andamento, pausada ou needs_input |
-| `aiw_answer` | publica resposta na fonte e enfileira rerun (só `needs_input`) |
+| `aiw_answer` | publica resposta na fonte e enfileira rerun (só `needs_input`) — confirmação no OpenCode |
 | `aiw_refine_preview` | prévia read-only do feedback/impacto do refine |
 | `aiw_refine` | refina gate pausado; exige `preview_id` e confirmação |
 | `aiw_sources` | lista fontes configuradas, fonte ativa e suporte a criação |
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
-| `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` |
+| `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual — confirmação no OpenCode |
-| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source — confirmação no OpenCode |
-| `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun — confirmação no OpenCode |
-| `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
+| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source |
+| `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
+| `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
 
 ### Alteração de config
@@ -311,8 +369,16 @@ Coordenador:
 
 ## Segurança
 
-- O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `approve_issue`, `ci_decision`, `unpause`, `merge`, `sync_branch`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
+- O agente nega `edit`, `bash` e `subagent`; só usa `aiw_*` e leitura de
+  arquivos.
+- `refine`, `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`,
+  `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
+  `approve_issue`, `create_issue`, `approve`, `answer` e `ci_decision` pedem
+  confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
+  `hold`, `unhold`, `set_dependencies` e `ignore_visual_reference` são diretos.
+- O fluxo preview → confirmação humana permanece obrigatório para
+  `refine`/`create_issue`/`merge`/`config_apply`/`close_issue`/`approve_issue` e
+  demais writes `ask`.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.

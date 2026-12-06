@@ -10,10 +10,13 @@ import (
 	"strings"
 )
 
-const CoordinatorVersion = "9"
+const CoordinatorVersion = "10"
 
 //go:embed templates/agents/aiw-coordinator.md
 var coordinatorTemplate []byte
+
+//go:embed templates/aiw-agents.md
+var agentsInstructionsTemplate []byte
 
 //go:embed templates/opencode.jsonc
 var configTemplate string
@@ -26,13 +29,15 @@ type InstallOptions struct {
 }
 
 type InstallResult struct {
-	AgentPath      string `json:"agent_path"`
-	ConfigPath     string `json:"config_path"`
-	AgentChanged   bool   `json:"agent_changed"`
-	ConfigChanged  bool   `json:"config_changed"`
-	ConfigSkipped  bool   `json:"config_skipped,omitempty"`
-	AlreadyCurrent bool   `json:"already_current,omitempty"`
-	Message        string `json:"message,omitempty"`
+	AgentPath           string `json:"agent_path"`
+	ConfigPath          string `json:"config_path"`
+	InstructionsPath    string `json:"instructions_path"`
+	AgentChanged        bool   `json:"agent_changed"`
+	ConfigChanged       bool   `json:"config_changed"`
+	InstructionsChanged bool   `json:"instructions_changed"`
+	ConfigSkipped       bool   `json:"config_skipped,omitempty"`
+	AlreadyCurrent      bool   `json:"already_current,omitempty"`
+	Message             string `json:"message,omitempty"`
 }
 
 type AgentStatus struct {
@@ -76,7 +81,24 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		result.AgentChanged = true
 	}
-	config, err := renderConfig(binary)
+	instructionsPath := filepath.Join(baseDir, "aiw-agents.md")
+	result.InstructionsPath = instructionsPath
+	existingInstructions, instructionsErr := os.ReadFile(instructionsPath)
+	if instructionsErr != nil && !os.IsNotExist(instructionsErr) {
+		return result, instructionsErr
+	}
+	if instructionsErr == nil && !bytes.Equal(existingInstructions, agentsInstructionsTemplate) {
+		if !opts.Force {
+			return result, fmt.Errorf("instruções já existem em %s com conteúdo diferente; use --force para substituir", instructionsPath)
+		}
+	}
+	if instructionsErr != nil || !bytes.Equal(existingInstructions, agentsInstructionsTemplate) {
+		if err := os.WriteFile(instructionsPath, agentsInstructionsTemplate, 0o644); err != nil {
+			return result, err
+		}
+		result.InstructionsChanged = true
+	}
+	config, err := renderConfig(binary, instructionsRef(configPath, instructionsPath))
 	if err != nil {
 		return result, err
 	}
@@ -127,12 +149,26 @@ func Inspect(root string) (AgentStatus, error) {
 	}, nil
 }
 
-func renderConfig(binary string) (string, error) {
-	encoded, err := json.Marshal(binary)
+func renderConfig(binary, instructionsRef string) (string, error) {
+	encodedBinary, err := json.Marshal(binary)
 	if err != nil {
 		return "", err
 	}
-	return strings.ReplaceAll(configTemplate, "{{AIW_BIN_JSON}}", string(encoded)), nil
+	encodedInstructions, err := json.Marshal(instructionsRef)
+	if err != nil {
+		return "", err
+	}
+	rendered := strings.ReplaceAll(configTemplate, "{{AIW_BIN_JSON}}", string(encodedBinary))
+	rendered = strings.ReplaceAll(rendered, "{{AIW_INSTRUCTIONS_JSON}}", string(encodedInstructions))
+	return rendered, nil
+}
+
+func instructionsRef(configPath, instructionsPath string) string {
+	rel, err := filepath.Rel(filepath.Dir(configPath), instructionsPath)
+	if err != nil {
+		return filepath.ToSlash(instructionsPath)
+	}
+	return filepath.ToSlash(rel)
 }
 
 func paths(root string, global bool) (string, string, error) {
