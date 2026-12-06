@@ -274,9 +274,16 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   auditável e enfileira rerun; não é possível dispensar download de imagem real.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
-  evidência da spec e guardrails. Casos ambíguos/security pausam com
-  `ci-blockers.md`, exposto por `aiw_ci_status`; `aiw_ci_decision` registra a
-  decisão humana e retoma o delivery.
+  evidência da spec e guardrails. A remediação aguarda o workflow estabilizar
+  respeitando `delivery.ci_timeout`/`ci_poll_interval`, usa `gh run view --job
+  <id> --log-failed` quando o job é identificável e só pausa por falha real,
+  erro permanente (URL/auth/404) ou timeout, nunca apenas por log ainda
+  indisponível. Cada entrada de `delivery.ci_fix_checks` é um
+  literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
+  com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
+  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Casos
+  ambíguos/security pausam com `ci-blockers.md`, exposto por `aiw_ci_status`;
+  `aiw_ci_decision` registra a decisão humana e retoma o delivery.
   No folder, a task vai para `done_dir`; se já estiver em `done`, a operação é
   idempotente, e os anexos permanecem em `tasks/attachments/<task-id>/`.
 - Imagens referenciadas na issue são baixadas para
@@ -534,7 +541,7 @@ delivery:
   ci_poll_interval: 10s
   max_fix_rounds: 3
   ci_fix: true
-  ci_fix_checks: [verify]
+  ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
   max_ci_fix_rounds: 3
   merge_concurrency: 1
   external_review: ignore      # ignore | consume | require (grupo)

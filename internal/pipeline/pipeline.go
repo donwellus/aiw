@@ -1279,6 +1279,19 @@ retry:
 			p.setDeliveryStatus(run, "remediating")
 			fixed, fixErr := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
 			if fixErr != nil {
+				if errors.Is(fixErr, ErrCITransient) {
+					p.setDeliveryStatus(run, "waiting_ci")
+					if time.Now().After(deadline) {
+						reason := p.ciTimeoutReason(run, failures[0])
+						return p.pauseCIFixKind(run, checkName(failures[0]), "timeout", reason, "")
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(poll):
+					}
+					continue
+				}
 				return fixErr
 			}
 			if fixed {
