@@ -430,7 +430,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "set_dependencies",
 			"title":       "Definir dependências da issue",
-			"description": "Substitui as dependências da issue/tarefa na fonte ativa. Uma lista vazia remove todas. O bloqueio é recalculado no próximo ciclo.",
+			"description": "Substitui as dependências da issue/tarefa na fonte ativa. Uma lista vazia remove todas. O estado local (depends_on, blocked_by e status) é atualizado imediatamente e de forma atômica.",
 			"inputSchema": objectSchema(map[string]any{
 				"issue_id":   map[string]any{"type": "string", "description": "ID da issue/tarefa"},
 				"depends_on": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "IDs das dependências na mesma fonte"},
@@ -782,10 +782,29 @@ func (s *Server) toolSetDependencies(ctx context.Context, raw json.RawMessage) (
 	if err := editor.SetDependencies(ctx, ref, deps); err != nil {
 		return toolError(err.Error()), nil
 	}
+	if sourceName == "" {
+		sourceName = src.Name()
+	}
+	record, stateUpdated, err := s.syncDependencies(ctx, src, sourceName, ref.ID, deps)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	blockedBy := record.BlockedBy
+	if blockedBy == nil {
+		blockedBy = []string{}
+	}
+	dependsOn := record.DependsOn
+	if dependsOn == nil {
+		dependsOn = []string{}
+	}
 	value, err := toolResult(map[string]any{
-		"issue_id":   ref.ID,
-		"source":     sourceName,
-		"depends_on": deps,
+		"issue_id":      ref.ID,
+		"source":        sourceName,
+		"depends_on":    dependsOn,
+		"blocked":       record.Status == "blocked",
+		"blocked_by":    blockedBy,
+		"reason":        record.BlockedReason,
+		"state_updated": stateUpdated,
 	})
 	if err != nil {
 		return nil, invalidParams(err)
