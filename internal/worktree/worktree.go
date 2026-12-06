@@ -111,6 +111,20 @@ func (w *Worktree) Status(ctx context.Context) (string, error) {
 	return git(ctx, w.Path, "status", "--porcelain")
 }
 
+// RequireClean falha quando a worktree tem alterações não commitadas
+// (inclui untracked). Arquivos em .aiw-run/ e ignorados pelo git não contam.
+func (w *Worktree) RequireClean(ctx context.Context) error {
+	status, err := w.Status(ctx)
+	if err != nil {
+		return err
+	}
+	pending := strings.TrimRight(status, "\n")
+	if strings.TrimSpace(pending) == "" {
+		return nil
+	}
+	return fmt.Errorf("worktree com alterações não commitadas:\n%s", pending)
+}
+
 func (w *Worktree) Changed(ctx context.Context) (bool, error) {
 	status, err := w.Status(ctx)
 	if err != nil {
@@ -349,6 +363,12 @@ func (w *Worktree) Add(ctx context.Context, paths ...string) error {
 }
 
 func (w *Worktree) CommitMerge(ctx context.Context) error {
+	if _, err := git(ctx, w.Path, "add", "-A"); err != nil {
+		return err
+	}
+	if err := rejectDependencyPaths(ctx, w.Path); err != nil {
+		return err
+	}
 	_, err := git(ctx, w.Path, "commit", "--no-gpg-sign", "--no-edit")
 	return err
 }
