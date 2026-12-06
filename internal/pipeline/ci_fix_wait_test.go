@@ -386,7 +386,7 @@ func TestPauseNonAllowlistedCheckPersistsCILog(t *testing.T) {
 		CIFix:    &CIFixState{},
 	}
 
-	err := p.awaitAndMergePR(context.Background(), run, nil, 0)
+	err := p.awaitAndMergePR(context.Background(), run, nil, 0, false)
 	if err == nil || !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("erro = %v, esperado ErrDeliveryPending", err)
 	}
@@ -499,7 +499,7 @@ func TestPauseNonAllowlistedCheckWaitsTransientUntilTimeout(t *testing.T) {
 		CIFix:    &CIFixState{},
 	}
 
-	err := p.awaitAndMergePR(context.Background(), run, nil, 0)
+	err := p.awaitAndMergePR(context.Background(), run, nil, 0, false)
 	if err == nil || !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("erro = %v, esperado ErrDeliveryPending", err)
 	}
@@ -544,7 +544,7 @@ func TestPauseNonAllowlistedCheckSendsCheckURL(t *testing.T) {
 		CIFix:    &CIFixState{},
 	}
 
-	if err := p.awaitAndMergePR(context.Background(), run, nil, 0); err == nil {
+	if err := p.awaitAndMergePR(context.Background(), run, nil, 0, false); err == nil {
 		t.Fatal("esperava pausa")
 	}
 	requests := provider.requests()

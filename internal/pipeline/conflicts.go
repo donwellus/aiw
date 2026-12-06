@@ -110,6 +110,9 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 	if err := wt.Push(ctx); err != nil {
 		return p.failConflict(ctx, run, wt, state, fmt.Errorf("push da resolução de conflito: %w", err))
 	}
+	if head, err := wt.Head(ctx); err == nil {
+		p.setPushedHead(ctx, run, head)
+	}
 	if baseSHA, err := wt.RevParse(ctx, "origin/"+baseRef); err == nil {
 		run.BaseCommit = baseSHA
 		wt.BaseCommit = baseSHA

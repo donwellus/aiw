@@ -47,16 +47,24 @@ type CILogState struct {
 }
 
 type CIFixState struct {
-	Rounds       int                   `json:"rounds,omitempty"`
-	LastCheck    string                `json:"last_check,omitempty"`
-	LastHead     string                `json:"last_head,omitempty"`
-	LastDecision string                `json:"last_decision,omitempty"`
-	LastError    string                `json:"last_error,omitempty"`
-	BlockersPath string                `json:"blockers_path,omitempty"`
-	LastRunID    string                `json:"last_run_id,omitempty"`
-	LastJobID    string                `json:"last_job_id,omitempty"`
-	CILogs       map[string]CILogState `json:"ci_logs,omitempty"`
-	UpdatedAt    time.Time             `json:"updated_at,omitempty"`
+	Rounds          int                   `json:"rounds,omitempty"`
+	LastCheck       string                `json:"last_check,omitempty"`
+	LastHead        string                `json:"last_head,omitempty"`
+	LastHeadSource  string                `json:"last_head_source,omitempty"`
+	LastDecision    string                `json:"last_decision,omitempty"`
+	LastError       string                `json:"last_error,omitempty"`
+	BlockersPath    string                `json:"blockers_path,omitempty"`
+	Provider        string                `json:"provider,omitempty"`
+	LastRunID       string                `json:"last_run_id,omitempty"`
+	LastJobID       string                `json:"last_job_id,omitempty"`
+	LastRefreshSHA  string                `json:"last_refresh_sha,omitempty"`
+	LastRefreshAt   time.Time             `json:"last_refresh_at,omitempty"`
+	LastRefreshKind string                `json:"last_refresh_kind,omitempty"`
+	LastRerunSHA    string                `json:"last_rerun_sha,omitempty"`
+	LastRerunAt     time.Time             `json:"last_rerun_at,omitempty"`
+	LastRerunRunID  string                `json:"last_rerun_run_id,omitempty"`
+	CILogs          map[string]CILogState `json:"ci_logs,omitempty"`
+	UpdatedAt       time.Time             `json:"updated_at,omitempty"`
 }
 
 type ConflictState struct {
