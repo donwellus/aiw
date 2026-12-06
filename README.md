@@ -168,7 +168,7 @@ aiw resume <run-id>
 | Comando | Função |
 |---|---|
 | `aiw init` | cria `.aiw/config.yaml`, `tasks/` e tarefa de exemplo |
-| `aiw install <client>` | instala a integração do coordinator para um client (`opencode`) |
+| `aiw install <client>` | instala a integração do coordinator para um client (`claude`, `opencode`) |
 | `aiw doctor` | valida engines, fontes, git, gh e Langfuse |
 | `aiw sync` | busca tarefas e grava snapshots em `.aiw/queue/` |
 | `aiw list [--all] [--eligible] [--status] [--json]` | lista tarefas e status (inbox ou histórico local) |
@@ -378,8 +378,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - Setup: `aiw install opencode` grava `.opencode/agents/aiw-coordinator.md`,
   `.opencode/aiw-agents.md` (instruções de redirect/handoff) e o
   `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
-  [docs/coordinator.md](docs/coordinator.md). O install é client-only: não lê
-  `.aiw/config.yaml` nem inicia daemon.
+  [docs/coordinator.md](docs/coordinator.md). Para o Claude Code,
+  `aiw install claude` grava a skill `.claude/skills/aiw-coordinator/SKILL.md`,
+  faz o merge de `.claude/settings.json` (read-only em `allow`, writes em `ask`)
+  e de `.mcp.json`; detalhes em [docs/claude.md](docs/claude.md). Os dois
+  installs são client-only: não leem `.aiw/config.yaml` nem iniciam daemon.
 - Ainda não expostos: prioridade e notificações proativas; dependências são
   same-source.
 

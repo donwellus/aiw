@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donwellus/aiw/internal/claude"
 	"github.com/donwellus/aiw/internal/install"
 	"github.com/donwellus/aiw/internal/opencode"
 )
@@ -14,7 +15,7 @@ import (
 // client (por exemplo, claude) exige apenas implementar install.Target e
 // incluí-lo aqui; o dispatch do comando não muda.
 func installTargets() *install.Registry {
-	return install.NewRegistry(opencode.NewTarget())
+	return install.NewRegistry(claude.NewTarget(), opencode.NewTarget())
 }
 
 func newInstallCommand(opts *rootOptions) *cobra.Command {

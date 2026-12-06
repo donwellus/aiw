@@ -26,6 +26,14 @@ O setup do `aiw install opencode` organiza três perfis em torno do AIW:
 - **Workers do daemon** não são perfil de troca (Tab): rodam no pipeline via
   `opencode run` sem `--agent`.
 
+### Claude Code
+
+O coordinator também pode rodar como skill do Claude Code. `aiw install claude`
+grava `.claude/skills/aiw-coordinator/SKILL.md`, faz o merge de
+`.claude/settings.json` (read-only em `allow`, writes em `ask`) e de
+`.mcp.json`; `aiw install opencode` continua existindo para o setup acima. O
+guia completo está em [docs/claude.md](claude.md).
+
 ### Redirect
 
 Plan e Build **não executam** write/flow do AIW (criar/fechar issue,
