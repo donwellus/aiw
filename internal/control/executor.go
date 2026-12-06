@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -16,20 +17,24 @@ import (
 )
 
 type Executor struct {
-	cfg      *config.Config
-	store    *state.Store
-	ops      *OperationStore
-	runner   *runner.Runner
-	log      *slog.Logger
-	poll     time.Duration
-	createPR bool
+	cfg        *config.Config
+	store      *state.Store
+	ops        *OperationStore
+	runner     *runner.Runner
+	log        *slog.Logger
+	poll       time.Duration
+	cancelPoll time.Duration
+	createPR   bool
+
+	// operationRunner é uma seam de teste; em produção permanece nil.
+	operationRunner func(context.Context, *Operation) (map[string]any, error)
 }
 
 func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, createPR bool) *Executor {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, poll: time.Second, createPR: createPR}
+	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, poll: time.Second, cancelPoll: 500 * time.Millisecond, createPR: createPR}
 }
 
 func (e *Executor) options(args map[string]any) pipeline.Options {
@@ -41,6 +46,22 @@ func (e *Executor) options(args map[string]any) pipeline.Options {
 }
 
 func (e *Executor) Run(ctx context.Context) {
+	workers := 1
+	if e.cfg != nil && e.cfg.Defaults.ControlWorkers > 0 {
+		workers = e.cfg.Defaults.ControlWorkers
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			e.workerLoop(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func (e *Executor) workerLoop(ctx context.Context) {
 	ticker := time.NewTicker(e.poll)
 	defer ticker.Stop()
 	for {
@@ -64,7 +85,7 @@ func (e *Executor) Run(ctx context.Context) {
 func (e *Executor) execute(ctx context.Context, operation *Operation) {
 	opCtx, cancel := context.WithCancel(ctx)
 	watchDone := make(chan struct{})
-	go e.watchCancel(opCtx, operation.ID, cancel, watchDone)
+	go e.watchCancel(opCtx, operation.ID, operation.RunID, cancel, watchDone)
 	result, err := e.runOperation(opCtx, operation)
 	canceled := ctx.Err() != nil || errors.Is(err, context.Canceled) || opCtx.Err() != nil || e.ops.CancelRequested(operation.ID)
 	close(watchDone)
@@ -91,8 +112,8 @@ func (e *Executor) execute(ctx context.Context, operation *Operation) {
 	e.log.Info("operação de controle concluída", "operation_id", operation.ID, "action", operation.Action, "status", status)
 }
 
-func (e *Executor) watchCancel(ctx context.Context, operationID string, cancel context.CancelFunc, done <-chan struct{}) {
-	ticker := time.NewTicker(500 * time.Millisecond)
+func (e *Executor) watchCancel(ctx context.Context, operationID, runID string, cancel context.CancelFunc, done <-chan struct{}) {
+	ticker := time.NewTicker(e.cancelPoll)
 	defer ticker.Stop()
 	for {
 		select {
@@ -105,11 +126,15 @@ func (e *Executor) watchCancel(ctx context.Context, operationID string, cancel c
 				cancel()
 				return
 			}
+			e.ops.RenewLease(runID)
 		}
 	}
 }
 
 func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if e.operationRunner != nil {
+		return e.operationRunner(ctx, operation)
+	}
 	switch operation.Action {
 	case ActionResume:
 		return e.runResume(ctx, operation)

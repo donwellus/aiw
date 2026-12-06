@@ -146,6 +146,7 @@ aiw resume <run-id>
 | `aiw work --workers N [--auto]` | processa tarefas elegíveis em paralelo |
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
+| `aiw daemon stop [--force] [--timeout 5m]` | encerra o daemon (drain por padrão) |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
 | `aiw intake <run-id>` | mostra intake e perguntas de uma execução |
 | `aiw pause [run-id]` | sem id: pausa global (`.aiw/PAUSE`); com id: pausa uma execução |
@@ -378,13 +379,20 @@ Limitações atuais do pool: `tasks/` é local ao clone; conectores remotos e ev
 
 ```bash
 aiw daemon --workers 2 --interval 60s
-aiw daemon start --workers 2 --interval 60s   # inicia em background
+aiw daemon --workers 2 --control-workers 3 --interval 60s
+aiw daemon start --workers 2 --control-workers 3 --interval 60s   # inicia em background
 aiw daemon start --status-addr 127.0.0.1:8788
+aiw daemon stop                               # drain (SIGINT) e encerra o processo
+aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
+aiw daemon stop --timeout 30s                 # limita a espera do drain
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
 
+- `aiw daemon stop` encerra o processo com drain; `--force` encerra sem aguardar os runs (carência de 5s antes do `SIGKILL`) e `--timeout` limita a espera do drain.
+- `pause` apenas deixa o daemon idle; `stop` encerra o processo. Para aplicar uma nova configuração, use `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`). `restart` reutiliza os args antigos gravados em `daemon.json`.
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
+- `--control-workers` (default `defaults.control_workers`, `1`) define quantas operações de controle (`resume`/`refine`/`merge`) rodam em paralelo. Operações da mesma run são serializadas por lease; `resume_all` serializa com todas. O teto efetivo é `workers + control_workers`; `max_concurrency` por engine continua valendo para o pool e o executor.
 - Sem resumo global fixo: imprime uma linha por tarefa concluída e uma linha por ciclo quando há trabalho.
 - `/status` traz um resumo vivo (ciclos, totais por status, runs em andamento, claims); `/healthz` responde `ok`.
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
@@ -504,6 +512,7 @@ defaults:
   max_review_rounds: 2
   max_gate_rounds: 2
   workers: 2
+  control_workers: 1
   claim_ttl: 2h
 
 stages:
