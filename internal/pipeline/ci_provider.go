@@ -1,0 +1,520 @@
+package pipeline
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/donwellus/aiw/internal/ci"
+	"github.com/donwellus/aiw/internal/worktree"
+)
+
+// ErrRefreshUnavailable indica que nenhuma estratégia de refresh de CI pôde ser
+// aplicada (sem push possível e sem PR aberto para update-branch).
+var ErrRefreshUnavailable = errors.New("refresh de CI indisponível")
+
+// CIProvider abstrai leitura, classificação e ações de CI sobre a entrega.
+type CIProvider interface {
+	Checks(ctx context.Context, run *RunState) (prStatus, error)
+	Freshness(ctx context.Context, run *RunState, status prStatus) (FreshnessResult, error)
+	Rerun(ctx context.Context, run *RunState, check prCheck, sha string) (ProviderAction, error)
+	Refresh(ctx context.Context, run *RunState, status prStatus, sha string) (ProviderAction, error)
+}
+
+type FreshnessState string
+
+const (
+	FreshnessFresh       FreshnessState = "fresh"
+	FreshnessInProgress  FreshnessState = "in_progress"
+	FreshnessStale       FreshnessState = "stale"
+	FreshnessTransient   FreshnessState = "transient"
+	FreshnessRealFailure FreshnessState = "real_failure"
+)
+
+type FreshnessResult struct {
+	State       FreshnessState
+	Reason      string
+	CurrentHead string
+	CurrentBase string
+	BranchBase  string
+	Checks      []CheckFreshness
+}
+
+type CheckFreshness struct {
+	Name    string
+	State   FreshnessState
+	HeadSHA string
+	Reason  string
+}
+
+type ProviderAction struct {
+	Kind          string
+	Provider      string
+	ProviderRunID string
+	ProviderJobID string
+	SHA           string
+	Reason        string
+}
+
+func (p *Pipeline) checkProvider() CIProvider {
+	if p.CheckProvider != nil {
+		return p.CheckProvider
+	}
+	return &githubCIProvider{p: p}
+}
+
+type githubCIProvider struct {
+	p *Pipeline
+}
+
+func (g *githubCIProvider) Checks(ctx context.Context, run *RunState) (prStatus, error) {
+	status, err := g.p.readPRStatus(ctx, run.PRURL)
+	if err != nil {
+		return prStatus{}, err
+	}
+	g.enrich(ctx, run, &status)
+	if strings.TrimSpace(status.BaseRefOid) == "" {
+		status.BaseRefOid = g.resolveBase(ctx, run, status)
+	}
+	return status, nil
+}
+
+func (g *githubCIProvider) enrich(ctx context.Context, run *RunState, status *prStatus) {
+	if status == nil || strings.TrimSpace(status.HeadRefOid) == "" {
+		return
+	}
+	owner, repo := parsePRRepo(run.PRURL)
+	if owner == "" || repo == "" {
+		return
+	}
+	var checkRuns map[string]map[string]any
+	var statuses map[string]string
+	loadedChecks := false
+	loadedStatuses := false
+	for i := range status.StatusChecks {
+		check := &status.StatusChecks[i]
+		name := checkName(*check)
+		if strings.EqualFold(check.TypeName, "StatusContext") {
+			if !loadedStatuses {
+				statuses = g.loadStatusContexts(ctx, owner+"/"+repo, status.HeadRefOid)
+				loadedStatuses = true
+			}
+			if sha, ok := statuses[strings.ToLower(name)]; ok {
+				check.HeadSHA = sha
+			}
+			continue
+		}
+		if !loadedChecks {
+			checkRuns = g.loadCheckRuns(ctx, owner+"/"+repo, status.HeadRefOid)
+			loadedChecks = true
+		}
+		if entry, ok := checkRuns[strings.ToLower(name)]; ok {
+			if sha, ok := entry["head_sha"].(string); ok {
+				check.HeadSHA = sha
+			}
+			if started, ok := entry["started_at"].(string); ok {
+				check.StartedAt = started
+			}
+			if completed, ok := entry["completed_at"].(string); ok {
+				check.CompletedAt = completed
+			}
+		}
+	}
+}
+
+func (g *githubCIProvider) loadCheckRuns(ctx context.Context, repo, head string) map[string]map[string]any {
+	data, err := runGH(ctx, "", "api", "repos/"+repo+"/commits/"+head+"/check-runs")
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		CheckRuns []map[string]any `json:"check_runs"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil
+	}
+	result := map[string]map[string]any{}
+	counts := map[string]int{}
+	for _, entry := range payload.CheckRuns {
+		name, _ := entry["name"].(string)
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" {
+			continue
+		}
+		counts[key]++
+		result[key] = entry
+	}
+	for key, count := range counts {
+		if count != 1 {
+			delete(result, key)
+		}
+	}
+	return result
+}
+
+func (g *githubCIProvider) loadStatusContexts(ctx context.Context, repo, head string) map[string]string {
+	data, err := runGH(ctx, "", "api", "repos/"+repo+"/commits/"+head+"/status")
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		Statuses []struct {
+			Context string `json:"context"`
+			SHA     string `json:"sha"`
+		} `json:"statuses"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil
+	}
+	result := map[string]string{}
+	for _, entry := range payload.Statuses {
+		key := strings.ToLower(strings.TrimSpace(entry.Context))
+		if key == "" {
+			continue
+		}
+		sha := strings.TrimSpace(entry.SHA)
+		if sha == "" {
+			sha = head
+		}
+		result[key] = sha
+	}
+	return result
+}
+
+func (g *githubCIProvider) resolveBase(ctx context.Context, run *RunState, status prStatus) string {
+	baseRef := strings.TrimSpace(status.BaseRefName)
+	if baseRef == "" {
+		baseRef = worktree.DefaultBranch(ctx, run.Repo)
+	}
+	if strings.TrimSpace(run.Worktree) != "" {
+		if _, err := os.Stat(run.Worktree); err == nil {
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+			if sha, err := wt.RevParse(ctx, "origin/"+baseRef); err == nil && strings.TrimSpace(sha) != "" {
+				return strings.TrimSpace(sha)
+			}
+		}
+	}
+	if owner, repo := parsePRRepo(run.PRURL); owner != "" && repo != "" {
+		data, err := runGH(ctx, "", "api", "repos/"+owner+"/"+repo+"/git/ref/heads/"+baseRef)
+		if err == nil {
+			var payload struct {
+				Object struct {
+					SHA string `json:"sha"`
+				} `json:"object"`
+			}
+			if err := json.Unmarshal(data, &payload); err == nil {
+				return strings.TrimSpace(payload.Object.SHA)
+			}
+		}
+	}
+	return ""
+}
+
+func (g *githubCIProvider) Freshness(ctx context.Context, run *RunState, status prStatus) (FreshnessResult, error) {
+	result := FreshnessResult{
+		CurrentHead: strings.TrimSpace(status.HeadRefOid),
+		BranchBase:  strings.TrimSpace(run.BaseCommit),
+	}
+	result.CurrentBase = strings.TrimSpace(status.BaseRefOid)
+	if result.CurrentBase == "" {
+		result.CurrentBase = g.resolveBase(ctx, run, status)
+	}
+	if !g.p.Cfg.Delivery.RequireCIEnabled() {
+		result.State = FreshnessFresh
+		result.Reason = "require_ci_disabled"
+		return result, nil
+	}
+	checks := g.p.freshnessChecks(status)
+	if len(checks) == 0 {
+		result.State = FreshnessFresh
+		result.Reason = "no_checks"
+		return result, nil
+	}
+	return classifyFreshness(checks, result.CurrentHead, result.CurrentBase, result.BranchBase), nil
+}
+
+func (g *githubCIProvider) Rerun(ctx context.Context, run *RunState, check prCheck, sha string) (ProviderAction, error) {
+	state := g.p.ciFixState(run)
+	if strings.TrimSpace(sha) == "" {
+		sha = strings.TrimSpace(state.LastHead)
+	}
+	label := checkName(check)
+	if !g.p.ciFixCheckAllowed(label) {
+		g.p.emitCIAudit(run, "ci.rerun.skipped", map[string]any{"sha": sha, "reason": "not_allowlisted", "provider": "github"})
+		return ProviderAction{Kind: "skip", Provider: "github", SHA: sha, Reason: "not_allowlisted"}, nil
+	}
+	if sha != "" && strings.TrimSpace(state.LastRerunSHA) == sha {
+		g.p.emitCIAudit(run, "ci.rerun.skipped", map[string]any{"sha": sha, "reason": "already_rerun", "provider": "github"})
+		return ProviderAction{Kind: "skip", Provider: "github", SHA: sha, Reason: "already_rerun"}, nil
+	}
+	ref, err := ci.ParseRunRef(ciCheckURL(check))
+	if err != nil {
+		g.p.emitCIAudit(run, "ci.rerun.skipped", map[string]any{"sha": sha, "reason": "no_provider_run", "provider": "github"})
+		return ProviderAction{Kind: "skip", Provider: "github", SHA: sha, Reason: "no_provider_run"}, nil
+	}
+	args := []string{"run", "rerun", ref.RunID, "--failed"}
+	if ref.JobID != "" {
+		args = append(args, "--job", ref.JobID)
+	}
+	if _, err := runGH(ctx, run.Worktree, args...); err != nil {
+		return ProviderAction{}, fmt.Errorf("gh run rerun: %w", err)
+	}
+	now := time.Now().UTC()
+	state.LastRerunSHA = sha
+	state.LastRerunAt = now
+	state.LastRerunRunID = ref.RunID
+	state.UpdatedAt = now
+	g.p.save(run, g.p.runDir(run))
+	meta := map[string]any{
+		"sha":             sha,
+		"reason":          "transient",
+		"provider":        "github",
+		"provider_run_id": ref.RunID,
+	}
+	if ref.JobID != "" {
+		meta["provider_job_id"] = ref.JobID
+	}
+	g.p.emitCIAudit(run, "ci.rerun", meta)
+	return ProviderAction{
+		Kind:          "rerun",
+		Provider:      "github",
+		ProviderRunID: ref.RunID,
+		ProviderJobID: ref.JobID,
+		SHA:           sha,
+		Reason:        "transient",
+	}, nil
+}
+
+func (g *githubCIProvider) Refresh(ctx context.Context, run *RunState, status prStatus, sha string) (ProviderAction, error) {
+	state := g.p.ciFixState(run)
+	if strings.TrimSpace(sha) == "" {
+		sha = strings.TrimSpace(status.HeadRefOid)
+	}
+	if sha != "" && strings.TrimSpace(state.LastRefreshSHA) == sha {
+		g.p.emitCIAudit(run, "ci.refresh.skipped", map[string]any{"sha": sha, "reason": "already_refreshed", "provider": "github"})
+		return ProviderAction{Kind: "skip", Provider: "github", SHA: sha, Reason: "already_refreshed"}, nil
+	}
+
+	if strings.TrimSpace(run.Worktree) != "" {
+		if _, err := os.Stat(run.Worktree); err == nil {
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+			changed, changedErr := wt.Changed(ctx)
+			ahead, aheadErr := wt.BranchAheadOfRemote(ctx, "origin", run.Branch)
+			if changedErr == nil && !changed && aheadErr == nil && ahead {
+				if err := wt.Push(ctx); err == nil {
+					head, _ := wt.Head(ctx)
+					now := time.Now().UTC()
+					state.LastRefreshSHA = sha
+					state.LastRefreshAt = now
+					state.LastRefreshKind = "push"
+					state.LastHead = strings.TrimSpace(head)
+					state.LastHeadSource = "pushed"
+					state.UpdatedAt = now
+					g.p.save(run, g.p.runDir(run))
+					g.p.emitCIAudit(run, "ci.refresh", map[string]any{"sha": sha, "reason": "stale", "kind": "push", "provider": "github"})
+					g.p.emitCIAudit(run, "ci.head.pushed", map[string]any{"head": state.LastHead, "provider": "github"})
+					return ProviderAction{Kind: "refresh", Provider: "github", SHA: sha, Reason: "push"}, nil
+				}
+			}
+		}
+	}
+
+	if strings.EqualFold(status.State, "OPEN") && !prHasConflict(status) {
+		if strings.TrimSpace(run.PRURL) != "" {
+			if _, err := runGH(ctx, run.Worktree, "pr", "update-branch", run.PRURL); err != nil {
+				return ProviderAction{}, fmt.Errorf("gh pr update-branch: %w", err)
+			}
+			now := time.Now().UTC()
+			state.LastRefreshSHA = sha
+			state.LastRefreshAt = now
+			state.LastRefreshKind = "update-branch"
+			state.UpdatedAt = now
+			g.p.save(run, g.p.runDir(run))
+			g.p.emitCIAudit(run, "ci.refresh", map[string]any{"sha": sha, "reason": "stale", "kind": "update-branch", "provider": "github"})
+			return ProviderAction{Kind: "refresh", Provider: "github", SHA: sha, Reason: "update-branch"}, nil
+		}
+	}
+	return ProviderAction{}, ErrRefreshUnavailable
+}
+
+func (p *Pipeline) emitCIAudit(run *RunState, event string, meta map[string]any) {
+	if run == nil {
+		return
+	}
+	appendEvent(p.runDir(run), event, meta)
+}
+
+func (p *Pipeline) freshnessChecks(status prStatus) []prCheck {
+	required := p.Cfg.Delivery.RequiredChecks
+	if len(required) == 0 {
+		return append([]prCheck(nil), status.StatusChecks...)
+	}
+	var checks []prCheck
+	for _, name := range required {
+		for _, check := range status.StatusChecks {
+			if checkName(check) == name {
+				checks = append(checks, check)
+			}
+		}
+	}
+	return checks
+}
+
+func classifyFreshness(checks []prCheck, currentHead, currentBase, branchBase string) FreshnessResult {
+	result := FreshnessResult{CurrentHead: currentHead, CurrentBase: currentBase, BranchBase: branchBase}
+	rank := map[FreshnessState]int{
+		FreshnessFresh:       0,
+		FreshnessInProgress:  1,
+		FreshnessTransient:   2,
+		FreshnessRealFailure: 3,
+		FreshnessStale:       4,
+	}
+	bestRank := -1
+	best := FreshnessFresh
+	for _, check := range checks {
+		state, reason := classifyCheck(check, currentHead, currentBase, branchBase)
+		result.Checks = append(result.Checks, CheckFreshness{
+			Name:    checkName(check),
+			State:   state,
+			HeadSHA: check.HeadSHA,
+			Reason:  reason,
+		})
+		if rank[state] > bestRank {
+			bestRank = rank[state]
+			best = state
+			result.Reason = reason
+		}
+	}
+	if bestRank < 0 {
+		result.State = FreshnessFresh
+		result.Reason = "no_checks"
+		return result
+	}
+	result.State = best
+	return result
+}
+
+func classifyCheck(check prCheck, currentHead, currentBase, branchBase string) (FreshnessState, string) {
+	name := checkName(check)
+	if strings.EqualFold(check.TypeName, "StatusContext") {
+		state := strings.ToUpper(strings.TrimSpace(check.State))
+		switch state {
+		case "PENDING", "EXPECTED":
+			return FreshnessInProgress, name + ": pendente"
+		}
+		if check.HeadSHA != "" && currentHead != "" && !strings.EqualFold(check.HeadSHA, currentHead) {
+			return FreshnessStale, name + ": commit testado difere do head"
+		}
+		switch state {
+		case "SUCCESS":
+			return FreshnessFresh, name + ": sucesso"
+		case "FAILURE":
+			return FreshnessRealFailure, name + ": falhou"
+		case "ERROR":
+			return FreshnessTransient, name + ": erro transitório"
+		default:
+			return FreshnessTransient, name + ": estado " + strings.ToLower(state)
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(check.Status), "COMPLETED") {
+		return FreshnessInProgress, name + ": em andamento"
+	}
+	if check.HeadSHA != "" && currentHead != "" && !strings.EqualFold(check.HeadSHA, currentHead) {
+		return FreshnessStale, name + ": resultado de outro head"
+	}
+	if currentBase != "" && branchBase != "" && !strings.EqualFold(currentBase, branchBase) {
+		return FreshnessStale, name + ": base avançou"
+	}
+	switch strings.ToUpper(strings.TrimSpace(check.Conclusion)) {
+	case "SUCCESS", "SKIPPED", "NEUTRAL":
+		return FreshnessFresh, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+	case "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE":
+		return FreshnessTransient, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+	case "FAILURE", "STARTUP_FAILURE":
+		return FreshnessRealFailure, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+	default:
+		return FreshnessTransient, name + ": conclusão " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+	}
+}
+
+func hasCheckForHead(status prStatus, sha string) bool {
+	if strings.TrimSpace(sha) == "" {
+		return false
+	}
+	for _, check := range status.StatusChecks {
+		if strings.EqualFold(strings.TrimSpace(check.HeadSHA), sha) {
+			return true
+		}
+	}
+	return false
+}
+
+func runGH(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	if strings.TrimSpace(dir) != "" {
+		cmd.Dir = dir
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.Bytes(), fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+// stubCIProvider é um fake determinístico e injetável para testes.
+type stubCIProvider struct {
+	Status      prStatus
+	StatusFn    func(ctx context.Context, run *RunState) (prStatus, error)
+	FreshnessFn func(ctx context.Context, run *RunState, status prStatus) (FreshnessResult, error)
+	RerunFn     func(ctx context.Context, run *RunState, check prCheck, sha string) (ProviderAction, error)
+	RefreshFn   func(ctx context.Context, run *RunState, status prStatus, sha string) (ProviderAction, error)
+
+	ChecksCalls    int
+	FreshnessCalls int
+	RerunCalls     int
+	RefreshCalls   int
+	LastRerunSHA   string
+	LastRefresh    string
+}
+
+func (s *stubCIProvider) Checks(ctx context.Context, run *RunState) (prStatus, error) {
+	s.ChecksCalls++
+	if s.StatusFn != nil {
+		return s.StatusFn(ctx, run)
+	}
+	return s.Status, nil
+}
+
+func (s *stubCIProvider) Freshness(ctx context.Context, run *RunState, status prStatus) (FreshnessResult, error) {
+	s.FreshnessCalls++
+	if s.FreshnessFn != nil {
+		return s.FreshnessFn(ctx, run, status)
+	}
+	return FreshnessResult{State: FreshnessFresh, CurrentHead: status.HeadRefOid, BranchBase: run.BaseCommit}, nil
+}
+
+func (s *stubCIProvider) Rerun(ctx context.Context, run *RunState, check prCheck, sha string) (ProviderAction, error) {
+	s.RerunCalls++
+	s.LastRerunSHA = sha
+	if s.RerunFn != nil {
+		return s.RerunFn(ctx, run, check, sha)
+	}
+	return ProviderAction{Kind: "rerun", Provider: "stub", SHA: sha}, nil
+}
+
+func (s *stubCIProvider) Refresh(ctx context.Context, run *RunState, status prStatus, sha string) (ProviderAction, error) {
+	s.RefreshCalls++
+	s.LastRefresh = sha
+	if s.RefreshFn != nil {
+		return s.RefreshFn(ctx, run, status, sha)
+	}
+	return ProviderAction{Kind: "refresh", Provider: "stub", SHA: sha}, nil
+}

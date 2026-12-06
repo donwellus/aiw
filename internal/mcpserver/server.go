@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/taskcreate"
 )
@@ -25,15 +27,24 @@ var supportedVersions = map[string]bool{
 }
 
 type Server struct {
-	cfg        *config.Config
-	store      *state.Store
-	version    string
-	allowWrite bool
-	in         io.Reader
-	out        io.Writer
-	ready      bool
-	previewMu  sync.Mutex
-	previews   map[string]cachedIssuePreview
+	cfg         *config.Config
+	store       *state.Store
+	version     string
+	allowWrite  bool
+	in          io.Reader
+	out         io.Writer
+	ready       bool
+	previewMu   sync.Mutex
+	previews    map[string]cachedIssuePreview
+	updateProbe func(context.Context, selfupdate.Input) selfupdate.Status
+	ciProvider  ci.LogProvider
+}
+
+func (s *Server) ciLogProvider() ci.LogProvider {
+	if s.ciProvider != nil {
+		return s.ciProvider
+	}
+	return ci.NewGitHubProvider()
 }
 
 type cachedIssuePreview struct {
@@ -43,13 +54,14 @@ type cachedIssuePreview struct {
 
 func New(cfg *config.Config, store *state.Store, version string, allowWrite bool, in io.Reader, out io.Writer) *Server {
 	return &Server{
-		cfg:        cfg,
-		store:      store,
-		version:    version,
-		allowWrite: allowWrite,
-		in:         in,
-		out:        out,
-		previews:   map[string]cachedIssuePreview{},
+		cfg:         cfg,
+		store:       store,
+		version:     version,
+		allowWrite:  allowWrite,
+		in:          in,
+		out:         out,
+		previews:    map[string]cachedIssuePreview{},
+		updateProbe: selfupdate.Probe,
 	}
 }
 
@@ -162,7 +174,7 @@ func (s *Server) initialize(raw json.RawMessage) (map[string]any, error) {
 	instructions := "Control plane read-only do aiw. Use aiw_status, aiw_report, aiw_runs, aiw_run_show e aiw_events para inspecionar o estado. Não há ferramentas de escrita nesta versão."
 	if s.allowWrite {
 		title = "aiw control plane"
-		instructions = "Control plane do aiw com leitura e controle. Use pause, resume, approve, release, clean e operations. Resume é assíncrono: acompanhe pelo operation_id. Para criar issues, use sources, prepare_issue e só então create_issue com o preview_id; campos faltantes exigem allow_incomplete e acknowledged_missing. Use set_dependencies para depends_on na mesma source; tarefas bloqueadas aparecem no bucket blocked do situation. Use daemon_start para iniciar um daemon inativo e daemon_restart só para um daemon ativo. Runs pré-implementação com worktree atrasada são sincronizadas automaticamente; base_sync=conflict exige decisão humana. Em needs_input por anexo visual, ignore_visual_reference registra uma dispensa auditável quando o termo visual for apenas teste. close_issue exige motivo e cancelamento confirmado de run ativa. Para refinar, use refine_preview, mostre o preview ao humano e só enfileire refine com o preview_id após confirmação explícita. Peça confirmação antes de ações destrutivas."
+		instructions = "Control plane do aiw com leitura e controle. Use pause, resume, approve, release, clean e operations. Resume é assíncrono: acompanhe pelo operation_id. Para criar issues, use sources, prepare_issue e só então create_issue com o preview_id; campos faltantes exigem allow_incomplete e acknowledged_missing. Use set_dependencies para depends_on na mesma source; tarefas bloqueadas aparecem no bucket blocked do situation. Use daemon_start para iniciar um daemon inativo e daemon_restart só para um daemon ativo. Use daemon_stop para encerrar o processo (pause apenas deixa o daemon idle); stop + start aplica nova configuração, pois daemon_restart reutiliza os args antigos. Runs pré-implementação com worktree atrasada são sincronizadas automaticamente; base_sync=conflict exige decisão humana. Em needs_input por anexo visual, ignore_visual_reference registra uma dispensa auditável quando o termo visual for apenas teste. close_issue exige motivo e cancelamento confirmado de run ativa. Para refinar, use refine_preview, mostre o preview ao humano e só enfileire refine com o preview_id após confirmação explícita. Peça confirmação antes de ações destrutivas."
 	}
 	return map[string]any{
 		"protocolVersion": version,

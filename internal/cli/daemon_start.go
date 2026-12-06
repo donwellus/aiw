@@ -11,6 +11,7 @@ import (
 
 func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 	var workers int
+	var controlWorkers int
 	var interval time.Duration
 	var sourceName string
 	var repoFlag string
@@ -33,26 +34,32 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			resolvedControlWorkers, err := resolveControlWorkers(
+				cmd.Flags().Changed("control-workers"), controlWorkers, cfg.Defaults.ControlWorkers)
+			if err != nil {
+				return err
+			}
 			result, err := daemonstart.Start(cmd.Context(), cfg, daemonstart.Options{
-				Workers:     workers,
-				Interval:    interval,
-				Source:      sourceName,
-				Repo:        repoFlag,
-				Engine:      engineName,
-				BudgetUSD:   budget,
-				MaxTasks:    maxTasks,
-				AutoApprove: auto,
-				NoWriteBack: noWriteBack,
-				Force:       force,
-				StatusAddr:  statusAddr,
-				WebhookAddr: webhookAddr,
-				Timeout:     timeout,
+				Workers:        workers,
+				ControlWorkers: resolvedControlWorkers,
+				Interval:       interval,
+				Source:         sourceName,
+				Repo:           repoFlag,
+				Engine:         engineName,
+				BudgetUSD:      budget,
+				MaxTasks:       maxTasks,
+				AutoApprove:    auto,
+				NoWriteBack:    noWriteBack,
+				Force:          force,
+				StatusAddr:     statusAddr,
+				WebhookAddr:    webhookAddr,
+				Timeout:        timeout,
 			})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "daemon iniciado pid=%d source=%s workers=%d interval=%s log=%s\n",
-				result.PID, result.Source, result.Workers, result.Interval, result.LogPath)
+			fmt.Fprintf(cmd.OutOrStdout(), "daemon iniciado pid=%d source=%s workers=%d control_workers=%d interval=%s log=%s\n",
+				result.PID, result.Source, result.Workers, result.ControlWorkers, result.Interval, result.LogPath)
 			if result.StatusAddr != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "status: http://%s/status\n", result.StatusAddr)
 			}
@@ -61,6 +68,7 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().IntVar(&workers, "workers", 0, "número de tarefas em paralelo (default do config)")
+	cmd.Flags().IntVar(&controlWorkers, "control-workers", 0, "número de operações de controle em paralelo (default do config)")
 	cmd.Flags().DurationVar(&interval, "interval", 0, "intervalo entre varreduras da fonte (default do config)")
 	cmd.Flags().StringVar(&sourceName, "source", "", "fonte de tarefas")
 	cmd.Flags().StringVar(&repoFlag, "repo", "", "repositório alvo (sobrepõe a tarefa)")

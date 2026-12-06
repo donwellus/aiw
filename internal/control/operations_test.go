@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -104,7 +105,7 @@ func TestConcurrentClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		if _, err := store.Enqueue(ActionResume, "run", nil); err != nil {
+		if _, err := store.Enqueue(ActionResume, fmt.Sprintf("run-%d", i), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -155,4 +156,110 @@ func TestDaemonStatus(t *testing.T) {
 		t.Fatal("heartbeat antigo deveria estar inativo")
 	}
 	RemoveDaemonInfo(cfg, info.PID)
+}
+
+func TestClaimNextSerializesSameRun(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Enqueue(ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Enqueue(ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != first.ID {
+		t.Fatalf("primeiro claim = %+v %v", claimed, err)
+	}
+	if next, err := store.ClaimNext(); err != nil || next != nil {
+		t.Fatalf("segunda operação da mesma run não deveria ser claimada: %+v %v", next, err)
+	}
+	if err := store.Finish(first.ID, StatusSucceeded, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != second.ID {
+		t.Fatalf("claim após Finish = %+v %v", claimed, err)
+	}
+}
+
+func TestClaimNextSkipsLeasedRunPreservingFIFO(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.AcquireLease("run-locked"); err != nil || !ok {
+		t.Fatalf("lease run-locked: %v %v", ok, err)
+	}
+	locked, err := store.Enqueue(ActionResume, "run-locked", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	old, err := store.Enqueue(ActionResume, "run-old", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	newer, err := store.Enqueue(ActionResume, "run-new", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != old.ID {
+		t.Fatalf("primeiro claim deveria pular run bloqueada e pegar a mais antiga elegível: %+v %v", claimed, err)
+	}
+	claimed, err = store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != newer.ID {
+		t.Fatalf("segundo claim inesperado: %+v %v", claimed, err)
+	}
+	if next, err := store.ClaimNext(); err != nil || next != nil {
+		t.Fatalf("run bloqueada não deveria ser claimada: %+v %v", next, err)
+	}
+	store.ReleaseLease("run-locked")
+	claimed, err = store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != locked.ID {
+		t.Fatalf("claim após liberar lease = %+v %v", claimed, err)
+	}
+}
+
+func TestClaimNextResumeAllBlocksRunLease(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runOp, err := store.Enqueue(ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allOp, err := store.Enqueue(ActionResumeAll, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.AcquireLease(""); err != nil || !ok {
+		t.Fatalf("lease global: %v %v", ok, err)
+	}
+	if next, err := store.ClaimNext(); err != nil || next != nil {
+		t.Fatalf("lease global deveria bloquear todos os claims: %+v %v", next, err)
+	}
+	store.ReleaseLease("")
+
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != runOp.ID {
+		t.Fatalf("claim esperado da run mais antiga: %+v %v", claimed, err)
+	}
+	if next, err := store.ClaimNext(); err != nil || next != nil {
+		t.Fatalf("resume_all deveria ficar bloqueado pelo lease da run: %+v %v", next, err)
+	}
+	if err := store.Finish(claimed.ID, StatusSucceeded, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != allOp.ID {
+		t.Fatalf("resume_all deveria ser claimado após liberar lease da run: %+v %v", claimed, err)
+	}
 }

@@ -22,9 +22,10 @@ func restartTestConfig(t *testing.T) *config.Config {
 		Path:          filepath.Join(root, ".aiw", "config.yaml"),
 		DefaultSource: "folder",
 		Defaults: config.Defaults{
-			Workers:   3,
-			Interval:  config.Duration(30 * time.Second),
-			BudgetUSD: 5,
+			Workers:        3,
+			ControlWorkers: 1,
+			Interval:       config.Duration(30 * time.Second),
+			BudgetUSD:      5,
 		},
 		Engines: map[string]config.EngineConfig{
 			"claude":   {Driver: "claude"},

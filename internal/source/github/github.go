@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -27,6 +28,16 @@ type Driver struct {
 	repo     string
 	repoPath string
 	ghBin    string
+
+	mu         sync.Mutex
+	loginCache cacheEntry
+	permCache  map[string]cacheEntry
+	now        func() time.Time
+}
+
+type cacheEntry struct {
+	value     string
+	expiresAt time.Time
 }
 
 type issue struct {
@@ -35,6 +46,7 @@ type issue struct {
 	Body      string    `json:"body"`
 	State     string    `json:"state"`
 	URL       string    `json:"url"`
+	Author    person    `json:"author"`
 	Labels    []label   `json:"labels"`
 	Assignees []person  `json:"assignees"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -89,7 +101,7 @@ func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
 			repoPath = filepath.Join(root, cfg.RepoPath)
 		}
 	}
-	return &Driver{name: name, cfg: cfg, repo: repo, repoPath: repoPath, ghBin: "gh"}, nil
+	return &Driver{name: name, cfg: cfg, repo: repo, repoPath: repoPath, ghBin: "gh", permCache: map[string]cacheEntry{}, now: time.Now}, nil
 }
 
 func (d *Driver) Name() string { return d.name }
@@ -195,7 +207,7 @@ func (d *Driver) List(ctx context.Context, filter source.Filter) ([]source.Ref, 
 		"--repo", d.repo,
 		"--state", d.cfg.State,
 		"--limit", strconv.Itoa(limit),
-		"--json", "number,title,body,state,url,labels,assignees,createdAt,updatedAt",
+		"--json", "number,title,body,state,url,labels,assignees,author,createdAt,updatedAt",
 	)
 	if err != nil {
 		return nil, err
@@ -237,7 +249,7 @@ func (d *Driver) Fetch(ctx context.Context, ref source.Ref) (*source.Task, error
 	}
 	output, err := d.run(ctx, "issue", "view", number,
 		"--repo", d.repo,
-		"--json", "number,title,body,state,url,labels,assignees,createdAt,updatedAt,comments",
+		"--json", "number,title,body,state,url,labels,assignees,author,createdAt,updatedAt,comments",
 	)
 	if err != nil {
 		return nil, err
@@ -288,6 +300,7 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 		DependsOn:     source.ParseDependencyMarker(item.Body),
 		Labels:        labels,
 		Assignee:      assignee,
+		Author:        item.Author.Login,
 		Status:        strings.ToLower(item.State),
 		Comments:      comments,
 		URLs:          []string{item.URL},
@@ -295,7 +308,7 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 		CreatedAt:     item.CreatedAt,
 		UpdatedAt:     item.UpdatedAt,
 		ContentHash:   hash,
-		ProviderMeta:  map[string]string{"repo": d.repo, "number": number, "state": item.State},
+		ProviderMeta:  map[string]string{"repo": d.repo, "number": number, "state": item.State, "author": item.Author.Login},
 	}
 }
 
@@ -496,6 +509,221 @@ func (d *Driver) Check(ctx context.Context) error {
 		return fmt.Errorf("acesso ao repo %s: %w", d.repo, err)
 	}
 	return nil
+}
+
+func (d *Driver) CollectionPolicyEnabled() bool {
+	return d.cfg.Collection != nil
+}
+
+func (d *Driver) collectionTTL() time.Duration {
+	if d.cfg.Collection != nil && d.cfg.Collection.CacheTTL.Std() > 0 {
+		return d.cfg.Collection.CacheTTL.Std()
+	}
+	return 5 * time.Minute
+}
+
+func (d *Driver) approvalLabel() string {
+	if d.cfg.Collection != nil && strings.TrimSpace(d.cfg.Collection.ApprovalLabel) != "" {
+		return strings.TrimSpace(d.cfg.Collection.ApprovalLabel)
+	}
+	return "aiw:approved"
+}
+
+func (d *Driver) collectionSetting(level string) string {
+	if d.cfg.Collection == nil {
+		return "auto"
+	}
+	var value string
+	switch level {
+	case "owner":
+		value = d.cfg.Collection.Owner
+	case "groups":
+		value = d.cfg.Collection.Groups
+	default:
+		value = d.cfg.Collection.Others
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "manual":
+		return "manual"
+	case "deny":
+		return "deny"
+	default:
+		return "auto"
+	}
+}
+
+func (d *Driver) currentTime() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
+}
+
+func (d *Driver) authenticatedLogin(ctx context.Context) (string, error) {
+	ttl := d.collectionTTL()
+	now := d.currentTime()
+	d.mu.Lock()
+	if d.loginCache.value != "" && now.Before(d.loginCache.expiresAt) {
+		login := d.loginCache.value
+		d.mu.Unlock()
+		return login, nil
+	}
+	d.mu.Unlock()
+
+	output, err := d.run(ctx, "api", "user", "--jq", ".login")
+	if err != nil {
+		return "", err
+	}
+	login := strings.TrimSpace(string(output))
+	if login == "" {
+		return "", errors.New("gh api user retornou login vazio")
+	}
+	d.mu.Lock()
+	d.loginCache = cacheEntry{value: login, expiresAt: now.Add(ttl)}
+	d.mu.Unlock()
+	return login, nil
+}
+
+func (d *Driver) authorPermission(ctx context.Context, author string) (string, error) {
+	key := d.repo + "\x00" + strings.ToLower(author)
+	ttl := d.collectionTTL()
+	now := d.currentTime()
+	d.mu.Lock()
+	if entry, ok := d.permCache[key]; ok && now.Before(entry.expiresAt) {
+		permission := entry.value
+		d.mu.Unlock()
+		return permission, nil
+	}
+	d.mu.Unlock()
+
+	output, err := d.run(ctx, "api", fmt.Sprintf("repos/%s/collaborators/%s/permission", d.repo, author), "--jq", ".permission")
+	if err != nil {
+		if isNotFoundError(err) {
+			d.storePermission(key, "none", now.Add(ttl))
+			return "none", nil
+		}
+		return "", err
+	}
+	permission := strings.ToLower(strings.TrimSpace(string(output)))
+	if permission == "" {
+		permission = "none"
+	}
+	d.storePermission(key, permission, now.Add(ttl))
+	return permission, nil
+}
+
+func (d *Driver) storePermission(key, permission string, expiresAt time.Time) {
+	d.mu.Lock()
+	if d.permCache == nil {
+		d.permCache = map[string]cacheEntry{}
+	}
+	d.permCache[key] = cacheEntry{value: permission, expiresAt: expiresAt}
+	d.mu.Unlock()
+}
+
+func isNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "not found") || strings.Contains(lower, "http 404")
+}
+
+func isWritePermission(permission string) bool {
+	switch strings.ToLower(strings.TrimSpace(permission)) {
+	case "push", "maintain", "admin":
+		return true
+	default:
+		return false
+	}
+}
+
+// Authorize aplica a política de coleta ao autor da tarefa. Falhas de API são
+// fail-closed: retornam decisão "manual" e o erro para o runner registrar aviso.
+func (d *Driver) Authorize(ctx context.Context, task *source.Task) (source.CollectionDecision, error) {
+	level := "others"
+	permission := "none"
+	if task == nil {
+		decision := source.CollectionDecision{
+			Level:    level,
+			Decision: "manual",
+			Reason:   "tarefa ausente; coleta exige aprovação manual",
+		}
+		return decision, errors.New("tarefa ausente na política de coleta")
+	}
+
+	author := strings.TrimSpace(task.Author)
+	var checkErr error
+	if author == "" {
+		permission = "none"
+	} else {
+		login, err := d.authenticatedLogin(ctx)
+		switch {
+		case err != nil:
+			checkErr = fmt.Errorf("obtendo login autenticado: %w", err)
+		case strings.EqualFold(author, login):
+			level = "owner"
+			permission = "owner"
+		default:
+			perm, permErr := d.authorPermission(ctx, author)
+			if permErr != nil {
+				checkErr = fmt.Errorf("obtendo permissão de %s: %w", author, permErr)
+			} else {
+				permission = perm
+				if isWritePermission(perm) {
+					level = "groups"
+				} else {
+					level = "others"
+				}
+			}
+		}
+	}
+
+	if checkErr != nil {
+		decision := source.CollectionDecision{
+			Level:      level,
+			Decision:   "manual",
+			Permission: "",
+			Reason:     "falha ao consultar o GitHub; coleta exige aprovação manual: " + checkErr.Error(),
+		}
+		d.applyCollectionMeta(task, decision)
+		return decision, checkErr
+	}
+
+	setting := d.collectionSetting(level)
+	decision := source.CollectionDecision{
+		Level:      level,
+		Decision:   setting,
+		Permission: permission,
+	}
+	switch setting {
+	case "deny":
+		decision.Reason = fmt.Sprintf("autor no nível %s negado pela política de coleta", level)
+	case "manual":
+		if source.HasLabel(task.Labels, d.approvalLabel()) {
+			decision.Decision = "auto"
+			decision.Reason = fmt.Sprintf("nível %s aprovado pelo label %s", level, d.approvalLabel())
+		} else {
+			decision.Reason = fmt.Sprintf("nível %s exige aprovação manual (label %s)", level, d.approvalLabel())
+		}
+	default:
+		decision.Reason = fmt.Sprintf("nível %s liberado automaticamente", level)
+	}
+	d.applyCollectionMeta(task, decision)
+	return decision, nil
+}
+
+func (d *Driver) applyCollectionMeta(task *source.Task, decision source.CollectionDecision) {
+	if task == nil {
+		return
+	}
+	if task.ProviderMeta == nil {
+		task.ProviderMeta = map[string]string{}
+	}
+	task.ProviderMeta[source.MetaAuthorPermission] = decision.Permission
+	task.ProviderMeta[source.MetaCollectionLevel] = decision.Level
+	task.ProviderMeta[source.MetaCollectionDecision] = decision.Decision
+	task.ProviderMeta[source.MetaCollectionReason] = decision.Reason
 }
 
 func (d *Driver) swapLabels(ctx context.Context, number, remove, add string) error {

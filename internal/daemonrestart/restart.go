@@ -250,7 +250,7 @@ func parseOldArgs(args []string) (daemonstart.Options, []string) {
 		name, value, hasValue := splitFlag(token)
 		switch name {
 		case "--root", "--config",
-			"--workers", "--interval", "--source", "--engine", "--budget", "--max-tasks":
+			"--workers", "--control-workers", "--interval", "--source", "--engine", "--budget", "--max-tasks":
 			if !hasValue && i+1 < len(args) {
 				i++
 			}

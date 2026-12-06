@@ -1,0 +1,239 @@
+package daemonstop
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/worktree"
+)
+
+func testConfig(t *testing.T) *config.Config {
+	t.Helper()
+	return &config.Config{Root: t.TempDir()}
+}
+
+func writeInfo(t *testing.T, cfg *config.Config, pid int) {
+	t.Helper()
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{
+		PID:       pid,
+		StartedAt: time.Now().UTC(),
+		Workers:   1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startProcess(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd
+}
+
+func shortenGraces(t *testing.T) {
+	t.Helper()
+	oldForce, oldKill := forceGrace, killWait
+	forceGrace = 100 * time.Millisecond
+	killWait = 2 * time.Second
+	t.Cleanup(func() {
+		forceGrace = oldForce
+		killWait = oldKill
+	})
+}
+
+func assertStateRemoved(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	if _, err := os.Stat(control.DaemonPath(cfg)); !os.IsNotExist(err) {
+		t.Fatalf("daemon.json deveria estar ausente: %v", err)
+	}
+}
+
+func TestStopDrain(t *testing.T) {
+	cfg := testConfig(t)
+	proc := startProcess(t, "sleep", "60")
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !result.Drained || result.Forced {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.PID != proc.Process.Pid {
+		t.Fatalf("pid = %d, quer %d", result.PID, proc.Process.Pid)
+	}
+	if processAlive(proc.Process.Pid) {
+		t.Fatal("processo deveria ter morrido")
+	}
+	if !result.RemovedState {
+		t.Fatalf("RemovedState = false")
+	}
+	assertStateRemoved(t, cfg)
+}
+
+func TestStopForce(t *testing.T) {
+	shortenGraces(t)
+	cfg := testConfig(t)
+	proc := startProcess(t, "sh", "-c", `trap "" TERM; while :; do sleep 0.1; done`)
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	result, err := Stop(context.Background(), cfg, Options{Force: true})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !result.Forced || result.Drained {
+		t.Fatalf("result = %+v", result)
+	}
+	if processAlive(proc.Process.Pid) {
+		t.Fatal("processo deveria ter morrido após SIGKILL")
+	}
+	assertStateRemoved(t, cfg)
+}
+
+func TestStopTimeoutEscalates(t *testing.T) {
+	shortenGraces(t)
+	cfg := testConfig(t)
+	proc := startProcess(t, "sh", "-c", `trap "" INT TERM; while :; do sleep 0.1; done`)
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 200 * time.Millisecond})
+	if err == nil {
+		t.Fatal("Stop deveria retornar erro de timeout")
+	}
+	if !strings.Contains(err.Error(), "200ms") {
+		t.Fatalf("erro sem timeout: %v", err)
+	}
+	if result.Drained || !result.Forced {
+		t.Fatalf("result = %+v", result)
+	}
+	if processAlive(proc.Process.Pid) {
+		t.Fatal("processo deveria ter morrido por escalonamento")
+	}
+	assertStateRemoved(t, cfg)
+}
+
+func TestStopIdempotentWithoutDaemon(t *testing.T) {
+	cfg := testConfig(t)
+
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if result.PID != 0 || result.RemovedState {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestStopRemovesInvalidState(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.MkdirAll(cfg.DataDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(control.DaemonPath(cfg), []byte("not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !result.RemovedState {
+		t.Fatalf("result = %+v", result)
+	}
+	assertStateRemoved(t, cfg)
+}
+
+func TestStopRemovesDeadPIDState(t *testing.T) {
+	cfg := testConfig(t)
+	proc := exec.Command("true")
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadPID := proc.Process.Pid
+	_ = proc.Wait()
+	writeInfo(t, cfg, deadPID)
+
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !result.RemovedState {
+		t.Fatalf("result = %+v", result)
+	}
+	assertStateRemoved(t, cfg)
+}
+
+func TestRemoveStatePreservesLiveDivergentPID(t *testing.T) {
+	cfg := testConfig(t)
+	proc := startProcess(t, "sleep", "60")
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	removed, warning, err := removeState(cfg, proc.Process.Pid+1)
+	if err != nil {
+		t.Fatalf("removeState: %v", err)
+	}
+	if removed {
+		t.Fatal("estado de PID divergente vivo não deveria ser removido")
+	}
+	if warning == "" {
+		t.Fatal("warning esperado para estado preservado")
+	}
+	if _, err := os.Stat(control.DaemonPath(cfg)); err != nil {
+		t.Fatalf("daemon.json deveria ser preservado: %v", err)
+	}
+}
+
+func TestStopRejectsAIWWorktree(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-b", "main")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	runGit(t, repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "initial")
+	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Root: wt.Path}
+	_, err = Stop(context.Background(), cfg, Options{Timeout: time.Second})
+	if err == nil || !strings.Contains(err.Error(), "worktree AIW") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStopRejectsNilConfig(t *testing.T) {
+	_, err := Stop(context.Background(), nil, Options{})
+	if err == nil || !strings.Contains(err.Error(), "configuração vazia") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, stderr.String())
+	}
+}

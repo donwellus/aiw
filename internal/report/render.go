@@ -221,8 +221,9 @@ tr:hover td { background: #f8fafc; }
 .status.failed { background: #ffe3e3; color: #a30000; }
 .status.running { background: #d0ebff; color: #0b4f91; }
 .status.paused, .status.needs_input { background: #fff3bf; color: #7a4d00; }
+.status.needs_approval { background: #ffe8cc; color: #8a4b00; }
 .status.todo { background: #e9ecef; color: #343a40; }
-.status.canceled { background: #e9ecef; color: #495057; }
+.status.canceled, .status.denied { background: #e9ecef; color: #495057; }
 .alert { padding: .55rem .8rem; margin: .4rem 0; border-left: 4px solid #f59f00; background: #fff9db; }
 .alert.error { border-color: #e03131; background: #fff5f5; }
 .empty { color: #6b7280; font-style: italic; }
@@ -303,7 +304,7 @@ func statusSummary(summary Summary) string {
 
 func statusClass(status string) string {
 	switch status {
-	case "succeeded", "failed", "running", "paused", "needs_input", "todo", "canceled":
+	case "succeeded", "failed", "running", "paused", "needs_input", "needs_approval", "todo", "canceled", "denied":
 		return status
 	default:
 		return "todo"

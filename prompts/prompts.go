@@ -42,7 +42,6 @@ type Data struct {
 	CIFailurePath    string
 	CIFixPath        string
 	CIFixRound       int
-	CIFeedback       string
 	Attachments      []string
 	TestCommands     []string
 }
