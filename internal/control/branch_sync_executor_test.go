@@ -159,7 +159,7 @@ func TestRunSyncBranchBusyWhenClaimHeld(t *testing.T) {
 	if err != nil || !acquired {
 		t.Fatalf("claim: %v acquired=%v", err, acquired)
 	}
-	defer claim.Release()
+	defer func() { _ = claim.Release() }()
 
 	operation, err := ops.Enqueue(ActionSyncBranch, run.ID, map[string]any{"strategy": "merge"})
 	if err != nil {
