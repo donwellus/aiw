@@ -158,10 +158,18 @@ func processAlive(pid int) bool {
 	}
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !procfsAvailable() {
+			return true
+		}
 		return false
 	}
 	fields := strings.Fields(string(data))
 	return len(fields) < 3 || fields[2] != "Z"
+}
+
+func procfsAvailable() bool {
+	_, err := os.Stat("/proc")
+	return err == nil
 }
 
 func removeState(cfg *config.Config, targetPID int) (bool, string, error) {
