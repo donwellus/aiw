@@ -187,16 +187,23 @@ func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfu
 	defer func() {
 		if recover() != nil {
 			status = selfupdate.Status{
-				FetchState:          "skipped",
-				AIWUpdateState:      "unknown",
-				AIWUpdateReason:     "falha ao calcular diagnóstico de atualização",
-				OriginMainState:     "unknown",
-				OriginMainReason:    "falha ao calcular diagnóstico de atualização",
-				ConfigState:         "unknown",
-				ConfigReason:        "falha ao calcular diagnóstico de atualização",
-				DaemonOutdatedState: "unknown",
-				NeedsBuildState:     "unknown",
-				NeedsRestartState:   "unknown",
+				FetchState:               "skipped",
+				AIWUpdateState:           "unknown",
+				AIWUpdateReason:          "falha ao calcular diagnóstico de atualização",
+				OriginMainState:          "unknown",
+				OriginMainReason:         "falha ao calcular diagnóstico de atualização",
+				ConfigState:              "unknown",
+				ConfigReason:             "falha ao calcular diagnóstico de atualização",
+				CoordinatorState:         "unknown",
+				CoordinatorReason:        "falha ao calcular diagnóstico de atualização",
+				BinaryDiskState:          "unknown",
+				BinaryDiskReason:         "falha ao calcular diagnóstico de atualização",
+				DaemonState:              "unknown",
+				DaemonReason:             "falha ao calcular diagnóstico de atualização",
+				DaemonOutdatedState:      "unknown",
+				CoordinatorOutdatedState: "unknown",
+				NeedsBuildState:          "unknown",
+				NeedsRestartState:        "unknown",
 			}
 		}
 	}()
@@ -205,11 +212,11 @@ func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfu
 		probe = selfupdate.Probe
 	}
 	return probe(context.Background(), selfupdate.Input{
-		Config:        s.cfg,
-		Daemon:        info,
-		DaemonActive:  active,
-		BinaryVersion: s.version,
-		BinaryCommit:  selfupdate.CurrentCommit(),
+		Config:             s.cfg,
+		Daemon:             info,
+		DaemonActive:       active,
+		CoordinatorVersion: s.version,
+		CoordinatorCommit:  selfupdate.CurrentCommit(),
 	})
 }
 

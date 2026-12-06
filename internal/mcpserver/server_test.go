@@ -1036,17 +1036,22 @@ func TestSituationAndDaemonStatusIncludeUpdate(t *testing.T) {
 	yes := true
 	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
 		return selfupdate.Status{
-			FetchState:         "ok",
-			AIWUpdateState:     "available",
-			AIWUpdateAvailable: &yes,
-			OriginMainState:    "advanced",
-			OriginMainAdvanced: &yes,
-			ConfigState:        "changed",
-			ConfigChanged:      &yes,
-			NeedsBuildState:    "needed",
-			NeedsBuild:         &yes,
-			NeedsRestartState:  "needed",
-			NeedsRestart:       &yes,
+			FetchState:               "ok",
+			CoordinatorState:         "resolved",
+			BinaryDiskState:          "resolved",
+			DaemonState:              "resolved",
+			AIWUpdateState:           "available",
+			AIWUpdateAvailable:       &yes,
+			OriginMainState:          "advanced",
+			OriginMainAdvanced:       &yes,
+			ConfigState:              "changed",
+			ConfigChanged:            &yes,
+			CoordinatorOutdatedState: "outdated",
+			CoordinatorOutdated:      &yes,
+			NeedsBuildState:          "needed",
+			NeedsBuild:               &yes,
+			NeedsRestartState:        "needed",
+			NeedsRestart:             &yes,
 		}
 	}
 	input := strings.Join([]string{
@@ -1070,7 +1075,7 @@ func TestSituationAndDaemonStatusIncludeUpdate(t *testing.T) {
 				t.Fatalf("resposta %d sem update: %+v", index, result)
 			}
 		}
-		for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "needs_build", "needs_restart"} {
+		for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "coordinator_outdated", "needs_build", "needs_restart"} {
 			if update[key] != true {
 				t.Fatalf("resposta %d update[%s] = %#v", index, key, update[key])
 			}
@@ -1082,11 +1087,15 @@ func TestSituationUpdateUnknownIsNull(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
 		return selfupdate.Status{
-			FetchState:      "skipped",
-			AIWUpdateState:  "unknown",
-			OriginMainState: "unknown",
-			ConfigState:     "unknown",
-			NeedsBuildState: "unknown",
+			FetchState:               "skipped",
+			CoordinatorState:         "unknown",
+			BinaryDiskState:          "unknown",
+			DaemonState:              "unknown",
+			AIWUpdateState:           "unknown",
+			OriginMainState:          "unknown",
+			ConfigState:              "unknown",
+			CoordinatorOutdatedState: "unknown",
+			NeedsBuildState:          "unknown",
 		}
 	}
 	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`+"\n")[0]
@@ -1098,7 +1107,7 @@ func TestSituationUpdateUnknownIsNull(t *testing.T) {
 	if !ok {
 		t.Fatalf("update ausente: %+v", result)
 	}
-	for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "needs_build", "needs_restart"} {
+	for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "coordinator_outdated", "needs_build", "needs_restart"} {
 		if update[key] != nil {
 			t.Fatalf("update[%s] = %#v, esperado null", key, update[key])
 		}
