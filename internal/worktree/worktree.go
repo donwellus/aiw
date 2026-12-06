@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -355,6 +356,55 @@ func (w *Worktree) CommitMerge(ctx context.Context) error {
 func (w *Worktree) AbortMerge(ctx context.Context) error {
 	_, err := git(ctx, w.Path, "merge", "--abort")
 	return err
+}
+
+func (w *Worktree) Rebase(ctx context.Context, ref string) ([]string, error) {
+	_, err := git(ctx, w.Path, "rebase", ref)
+	conflicts, conflictErr := w.ConflictFiles(ctx)
+	if conflictErr != nil {
+		return nil, conflictErr
+	}
+	if len(conflicts) > 0 {
+		return conflicts, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (w *Worktree) AbortRebase(ctx context.Context) error {
+	_, err := git(ctx, w.Path, "rebase", "--abort")
+	return err
+}
+
+func (w *Worktree) PushForceWithLease(ctx context.Context) error {
+	_, err := git(ctx, w.Path, "push", "--force-with-lease", "-u", "origin", w.Branch)
+	return err
+}
+
+func (w *Worktree) ResetHard(ctx context.Context, ref string) error {
+	_, err := git(ctx, w.Path, "reset", "--hard", ref)
+	return err
+}
+
+func (w *Worktree) LogOneline(ctx context.Context, from, to string, limit int) ([]string, error) {
+	args := []string{"log", "--oneline"}
+	if limit > 0 {
+		args = append(args, "-n", strconv.Itoa(limit))
+	}
+	args = append(args, from+".."+to)
+	out, err := git(ctx, w.Path, args...)
+	if err != nil {
+		return nil, err
+	}
+	var commits []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			commits = append(commits, line)
+		}
+	}
+	return commits, nil
 }
 
 func (w *Worktree) Contains(ctx context.Context, ancestor string) (bool, error) {

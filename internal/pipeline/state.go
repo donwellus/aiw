@@ -89,6 +89,19 @@ type BaseSyncState struct {
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
 }
 
+type BranchSyncState struct {
+	Status        string    `json:"status,omitempty"`
+	Strategy      string    `json:"strategy,omitempty"`
+	BaseRef       string    `json:"base_ref,omitempty"`
+	FromHead      string    `json:"from_head,omitempty"`
+	ToHead        string    `json:"to_head,omitempty"`
+	FromCommit    string    `json:"from_commit,omitempty"`
+	ToCommit      string    `json:"to_commit,omitempty"`
+	ConflictFiles []string  `json:"conflict_files,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+}
+
 type DeliveryState struct {
 	Provider       string    `json:"provider,omitempty"`
 	Kind           string    `json:"kind,omitempty"`
@@ -122,6 +135,7 @@ type RunState struct {
 	PRMerged       bool                 `json:"pr_merged,omitempty"`
 	MergedAt       time.Time            `json:"merged_at,omitempty"`
 	BaseSync       *BaseSyncState       `json:"base_sync,omitempty"`
+	BranchSync     *BranchSyncState     `json:"branch_sync,omitempty"`
 	Delivery       *DeliveryState       `json:"delivery,omitempty"`
 	ExternalReview *ExternalReviewState `json:"external_review,omitempty"`
 	CIFix          *CIFixState          `json:"ci_fix,omitempty"`

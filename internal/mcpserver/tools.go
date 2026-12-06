@@ -25,6 +25,7 @@ import (
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/taskcreate"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 func toolDefinitions(allowWrite bool) []map[string]any {
@@ -269,6 +270,19 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"pr_url": map[string]any{"type": "string", "description": "URL do PR existente; se omitida, usa run.PRURL"},
 			}, "run_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "sync_branch",
+			"title":       "Sincronizar branch da run",
+			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":     map[string]any{"type": "string", "description": "ID da run"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirma a sincronização"},
+				"strategy":   map[string]any{"type": "string", "enum": []string{"merge", "rebase"}, "default": "merge", "description": "Estratégia de sincronização"},
+				"force":      map[string]any{"type": "boolean", "default": false, "description": "Necessário e válido apenas com strategy=rebase"},
+				"budget_usd": map[string]any{"type": "number", "minimum": 0, "default": 0, "description": "Orçamento da resolução automática de conflito; 0 = sem limite"},
+			}, "run_id", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
 		},
 		map[string]any{
 			"name":        "resume",
@@ -528,6 +542,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolUnpause()
 	case "merge":
 		return s.toolMerge(params.Arguments)
+	case "sync_branch":
+		return s.toolSyncBranch(ctx, params.Arguments)
 	case "cancel":
 		return s.toolCancel(ctx, params.Arguments)
 	case "resume":
@@ -565,7 +581,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
 		return true
 	default:
 		return false
@@ -1305,6 +1321,59 @@ func (s *Server) toolMerge(raw json.RawMessage) (any, *rpcError) {
 		return toolError(err.Error()), nil
 	}
 	operation, err := store.Enqueue(control.ActionMerge, args.RunID, map[string]any{"pr_url": args.PRURL})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(map[string]any{"operation": operation, "daemon": info})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolSyncBranch(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID     string  `json:"run_id"`
+		Confirm   bool    `json:"confirm"`
+		Strategy  string  `json:"strategy"`
+		Force     bool    `json:"force"`
+		BudgetUSD float64 `json:"budget_usd"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("sync_branch exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	strategy, err := pipeline.NormalizeSyncBranchStrategy(args.Strategy)
+	if err != nil {
+		return nil, invalidParams(errors.New("strategy inválido (use merge ou rebase)"))
+	}
+	if err := pipeline.ValidateSyncBranchOptions(strategy, args.Force); err != nil {
+		return nil, invalidParams(err)
+	}
+	info, active := control.DaemonActive(s.cfg, 15*time.Second)
+	if !active {
+		return toolError("daemon não está ativo; inicie aiw daemon para processar o sync_branch"), nil
+	}
+	if main, err := worktree.CanonicalProjectRoot(ctx, s.cfg.Root); err == nil && main != "" && main != s.cfg.Root {
+		return toolError(fmt.Sprintf("root %s é uma worktree AIW; use o repositório principal %s", s.cfg.Root, main)), nil
+	}
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if store.HasActive(control.ActionSyncBranch, args.RunID) {
+		return toolError("busy: já existe sync_branch em andamento para a run"), nil
+	}
+	operation, err := store.Enqueue(control.ActionSyncBranch, args.RunID, map[string]any{
+		"strategy":   string(strategy),
+		"force":      args.Force,
+		"budget_usd": args.BudgetUSD,
+	})
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
