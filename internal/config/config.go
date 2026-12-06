@@ -160,6 +160,10 @@ func (d DeliveryConfig) CIFixEnabled() bool {
 	return *d.CIFix
 }
 
+type SelfUpdateConfig struct {
+	Repo string `yaml:"repo"`
+}
+
 type IntakeConfig struct {
 	RiskLabels          []string `yaml:"risk_labels"`
 	MinDescriptionChars int      `yaml:"min_description_chars"`
@@ -290,6 +294,7 @@ type Config struct {
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
+	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 
 	Path string `yaml:"-"`
 	Root string `yaml:"-"`

@@ -242,6 +242,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
+- `aiw_situation`, `aiw_daemon_status` e `aiw_update_status` expõem um bloco
+  `update` read-only sobre binário, daemon, `origin/main` do AIW e hash do
+  config. `needs_build` indica que o binário está atrás de `origin/main`;
+  `config_changed`/`needs_restart` indicam config ou daemon desatualizados.
+  Ambos se restringem à instalação/daemon do AIW. Estados `unknown` vêm com
+  `reason`; `origin_main_advanced` é apenas informativo e nunca recomenda
+  `pull` do projeto. Nenhuma ação de build, reinício ou atualização é
+  automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
   clean, create_issue, close_issue, hold/unhold, set_dependencies, merge,
   daemon_start e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,

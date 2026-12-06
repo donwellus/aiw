@@ -1,0 +1,48 @@
+# 045 — Detecção read-only de atualização do AIW e do config
+
+## Contexto
+
+O coordinator não sabia se o binário/daemon do AIW em execução estava
+atualizado, se o config em disco mudou desde o start do daemon, nem como
+distinguir isso do checkout local do projeto. O repositório não possui tags de
+release, então não há "latest release" confiável para comparar. Worktrees e
+`base_sync` já usam `origin/main`; a `main` local do projeto nunca deve gerar
+recomendação de atualização.
+
+## Decisão
+
+1. A referência canônica do AIW é `origin/main` do checkout do AIW. Não há
+   detecção de release/tags nesta entrega.
+2. A identidade é SHA-1 completo (40 hex). Formas abreviadas servem apenas para
+   exibição; ancestralidade só é calculada com commits completos via
+   `git rev-list --count`. Update do AIW é estritamente por commit.
+3. O checkout do AIW é detectado pelo `go.mod` (`module github.com/donwellus/aiw`)
+   no root; senão por `self_update.repo`/`AIW_SELF_REPO`. Sem checkout, o estado
+   é `unknown` com motivo.
+4. O fetch é obrigatório antes de comparar, com timeout curto de 5s. Quando o
+   checkout do AIW é o próprio repositório do projeto, um único fetch é
+   reutilizado. Falha de fetch força `unknown`, mesmo que exista `origin/main`
+   local (que é exposto apenas como informação).
+5. O hash do config é SHA-256 dos bytes crus, calculado uma única vez no start
+   do daemon e persistido em `DaemonInfo.config_hash`. O heartbeat reescreve o
+   mesmo struct sem recalcular. Daemon antigo sem hash => `config_changed`
+   `unknown` até reiniciar.
+6. Todo o diagnóstico é tri-estado (`*bool` nulo = `unknown`) e nunca retorna
+   erro de domínio: git, rede ou arquivo viram `unknown` + `reason`, sem
+   derrubar `aiw_situation`/`aiw_daemon_status`.
+7. `origin_main_advanced` compara a `main` local com `origin/main` e é apenas
+   informativo; nunca compõe `needs_build`/`needs_restart` nem recomenda `pull`.
+8. O sinal `daemon_outdated` é estruturado; `needs_restart` é a agregação
+   (`daemon_outdated == true` OU `config_changed == true`).
+9. Nenhuma ação automática: sem auto-pull, auto-build, auto-restart, hot reload
+   de config ou self-update. Build/install é manual e humano-triggered; restart
+   só via `aiw_daemon_restart` com confirmação explícita.
+
+## Consequências
+
+- O coordinator e o `aiw doctor` apenas avisam/recomendam, sem executar ações.
+- O bloco `update` aparece em `aiw_situation`, `aiw_daemon_status` e
+  `aiw_update_status` (read-only).
+- Falhas de rede degradam para `unknown` com motivo, preservando o status.
+- Mudanças em variáveis referenciadas por `${VAR}` no config não são detectadas
+  porque o hash é dos bytes crus (fora de escopo).

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
+	"github.com/donwellus/aiw/internal/selfupdate"
 )
 
 type situationSummary struct {
@@ -30,6 +32,7 @@ type situationSummary struct {
 	Control     control.ControlSnapshot `json:"control"`
 	Claims      []report.Claim          `json:"claims"`
 	Alerts      []report.Alert          `json:"alerts"`
+	Update      selfupdate.Status       `json:"update"`
 }
 
 type situationDaemon struct {
@@ -123,6 +126,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		Control:     s.controlSnapshot(built.Paused),
 		Claims:      built.Claims,
 		Alerts:      built.Alerts,
+		Update:      s.probeUpdate(daemonInfo, daemonActive),
 	}
 	for _, task := range built.Tasks {
 		entry := s.situationTask(task)
@@ -171,6 +175,36 @@ func (s *Server) toolSituation() (any, *rpcError) {
 	return result, nil
 }
 
+func (s *Server) probeUpdate(info control.DaemonInfo, active bool) (status selfupdate.Status) {
+	defer func() {
+		if recover() != nil {
+			status = selfupdate.Status{
+				FetchState:          "skipped",
+				AIWUpdateState:      "unknown",
+				AIWUpdateReason:     "falha ao calcular diagnóstico de atualização",
+				OriginMainState:     "unknown",
+				OriginMainReason:    "falha ao calcular diagnóstico de atualização",
+				ConfigState:         "unknown",
+				ConfigReason:        "falha ao calcular diagnóstico de atualização",
+				DaemonOutdatedState: "unknown",
+				NeedsBuildState:     "unknown",
+				NeedsRestartState:   "unknown",
+			}
+		}
+	}()
+	probe := s.updateProbe
+	if probe == nil {
+		probe = selfupdate.Probe
+	}
+	return probe(context.Background(), selfupdate.Input{
+		Config:        s.cfg,
+		Daemon:        info,
+		DaemonActive:  active,
+		BinaryVersion: s.version,
+		BinaryCommit:  selfupdate.CurrentCommit(),
+	})
+}
+
 func (s *Server) controlSnapshot(paused bool) control.ControlSnapshot {
 	store, err := control.OpenOperationStore(s.cfg)
 	if err != nil {
@@ -189,7 +223,6 @@ func (s *Server) controlWorkers(info control.DaemonInfo, active bool) int {
 	}
 	return workers
 }
-
 func (s *Server) situationOperations() ([]control.Operation, int, int) {
 	store, err := control.OpenOperationStore(s.cfg)
 	if err != nil {

@@ -243,9 +243,8 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 
 			binaryPath, _ := os.Executable()
 			workDir, _ := os.Getwd()
-			daemonInfo := control.DaemonInfo{
+			daemonInfo := buildDaemonInfo(cfg, daemonInfoParams{
 				PID:            os.Getpid(),
-				StartedAt:      time.Now().UTC(),
 				Workers:        workers,
 				ControlWorkers: resolvedControlWorkers,
 				Interval:       interval.String(),
@@ -253,13 +252,12 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				Root:           cfg.Root,
 				ConfigPath:     cfg.Path,
 				StatusAddr:     statusAddr,
-				Version:        versionString(),
 				CreatePR:       cfg.Delivery.PREnabled(),
 				Binary:         binaryPath,
 				Args:           append([]string(nil), os.Args[1:]...),
 				WorkDir:        workDir,
 				LogPath:        daemonLogPath(cfg),
-			}
+			})
 			if err := control.WriteDaemonInfo(cfg, daemonInfo); err != nil {
 				return err
 			}

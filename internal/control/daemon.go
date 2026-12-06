@@ -21,6 +21,8 @@ type DaemonInfo struct {
 	ConfigPath     string    `json:"config_path,omitempty"`
 	StatusAddr     string    `json:"status_addr,omitempty"`
 	Version        string    `json:"version,omitempty"`
+	Commit         string    `json:"commit,omitempty"`
+	ConfigHash     string    `json:"config_hash,omitempty"`
 	CreatePR       bool      `json:"create_pr,omitempty"`
 	Binary         string    `json:"binary,omitempty"`
 	Args           []string  `json:"args,omitempty"`

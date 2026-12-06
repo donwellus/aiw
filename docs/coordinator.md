@@ -88,14 +88,15 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims e alertas |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
 | `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers e feedback |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
 | `aiw_run_show` | run + eventos |
 | `aiw_events` | eventos recentes |
-| `aiw_daemon_status` | heartbeat/atividade e último restart |
+| `aiw_daemon_status` | heartbeat/atividade, último restart e bloco `update` |
+| `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
 | `aiw_operations` | operações assíncronas |
 | `aiw_operation_show` | detalhe/resultado de operação |
 | `aiw_clean_preview` | prévia do clean |
@@ -105,6 +106,12 @@ Leitura:
 O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
 `daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
 sessão aberta na worktree errada.
+
+O bloco `update` é apenas informativo. O coordinator avisa/recomenda
+atualização do AIW/config, mas nunca executa build, reinício ou pull
+automaticamente. `needs_build`/`needs_restart` referem-se à instalação do AIW e
+ao daemon; `origin_main_advanced` é informativo porque worktrees e `base_sync`
+já usam `origin/main`, então nunca sugira `pull` do projeto.
 
 Controle:
 
