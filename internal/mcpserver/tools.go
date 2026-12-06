@@ -15,6 +15,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/clean"
+	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
@@ -390,6 +391,16 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 		map[string]any{
+			"name":        "approve_issue",
+			"title":       "Aprovar coleta de issue",
+			"description": "Aprova manualmente a coleta de uma issue adicionando o label de aprovação (aiw:approved) e os labels base na fonte ativa. Exige confirm=true. O próximo ciclo de coleta passa a processar a issue; a política deny não é sobrescrita.",
+			"inputSchema": objectSchema(map[string]any{
+				"issue_id": map[string]any{"type": "string", "description": "ID da issue/tarefa"},
+				"confirm":  map[string]any{"type": "boolean", "description": "Confirmação explícita da aprovação"},
+			}, "issue_id", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
+		},
+		map[string]any{
 			"name":        "hold",
 			"title":       "Colocar issue em hold",
 			"description": "Adiciona aiw:hold à issue/tarefa na fonte ativa; o daemon deixa de coletá-la.",
@@ -587,6 +598,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolCreateIssue(ctx, params.Arguments)
 	case "close_issue":
 		return s.toolCloseIssue(ctx, params.Arguments)
+	case "approve_issue":
+		return s.toolApproveIssue(ctx, params.Arguments)
 	case "hold":
 		return s.toolHold(ctx, params.Arguments, true)
 	case "unhold":
@@ -614,7 +627,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
 		return true
 	default:
 		return false
@@ -659,6 +672,79 @@ func (s *Server) toolHold(ctx context.Context, raw json.RawMessage, hold bool) (
 		return nil, invalidParams(err)
 	}
 	return value, nil
+}
+
+func (s *Server) toolApproveIssue(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		IssueID string `json:"issue_id"`
+		Confirm bool   `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return nil, invalidParams(errors.New("approve_issue exige confirm=true"))
+	}
+	args.IssueID = strings.TrimSpace(args.IssueID)
+	if args.IssueID == "" {
+		return nil, invalidParams(errors.New("issue_id vazio"))
+	}
+	sourceName := s.activeSourceName()
+	src, err := sources.NewRegistry(s.cfg).Open(sourceName)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	labeler, ok := src.(source.Labeler)
+	if !ok {
+		return toolError(fmt.Sprintf("fonte %s não suporta labels", sourceName)), nil
+	}
+	labels, err := approvalLabels(s.cfg, sourceName)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	ref := source.Ref{Source: sourceName, ID: args.IssueID}
+	if err := labeler.AddLabels(ctx, ref, labels); err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(map[string]any{
+		"issue_id": ref.ID,
+		"source":   sourceName,
+		"labels":   labels,
+	})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func approvalLabels(cfg *config.Config, sourceName string) ([]string, error) {
+	sc, err := cfg.SourceConfig(sourceName)
+	if err != nil {
+		return nil, err
+	}
+	labels := make([]string, 0, len(sc.Labels)+1)
+	seen := map[string]bool{}
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		labels = append(labels, value)
+	}
+	approval := "aiw:approved"
+	if sc.Collection != nil && strings.TrimSpace(sc.Collection.ApprovalLabel) != "" {
+		approval = strings.TrimSpace(sc.Collection.ApprovalLabel)
+	}
+	add(approval)
+	for _, label := range sc.Labels {
+		add(label)
+	}
+	return labels, nil
 }
 
 func (s *Server) toolSetDependencies(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
@@ -1573,7 +1659,7 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 	active := make([]report.Task, 0)
 	for _, task := range built.Tasks {
 		switch task.Status {
-		case "running", "queued", "pr_open", "paused", "needs_input":
+		case "running", "queued", "pr_open", "paused", "needs_approval", "needs_input":
 			active = append(active, task)
 		}
 	}

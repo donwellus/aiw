@@ -22,6 +22,7 @@ type Task struct {
 	Labels        []string          `json:"labels,omitempty"`
 	Priority      string            `json:"priority,omitempty"`
 	Assignee      string            `json:"assignee,omitempty"`
+	Author        string            `json:"author,omitempty"`
 	Status        string            `json:"status,omitempty"`
 	Comments      []Comment         `json:"comments,omitempty"`
 	URLs          []string          `json:"urls,omitempty"`
@@ -257,6 +258,28 @@ type Source interface {
 	Caps() Caps
 	List(ctx context.Context, f Filter) ([]Ref, error)
 	Fetch(ctx context.Context, ref Ref) (*Task, error)
+}
+
+// CollectionDecision descreve o resultado da política de coleta por autor.
+type CollectionDecision struct {
+	Level      string // owner | groups | others
+	Decision   string // auto | manual | deny
+	Permission string // permissão efetiva do GitHub ou vazio quando indefinida
+	Reason     string // motivo legível para estado/relatório
+}
+
+const (
+	MetaAuthorPermission   = "author_permission"
+	MetaCollectionLevel    = "collection_level"
+	MetaCollectionDecision = "collection_decision"
+	MetaCollectionReason   = "collection_reason"
+)
+
+// Authorizer é uma capacidade opcional das fontes: fontes que não a
+// implementam mantêm o comportamento legado de coleta.
+type Authorizer interface {
+	CollectionPolicyEnabled() bool
+	Authorize(ctx context.Context, task *Task) (CollectionDecision, error)
 }
 
 type AllLister interface {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,5 +206,49 @@ func TestBuildDeduplicatesFolderAliases(t *testing.T) {
 	}
 	if built.Tasks[0].Status != "succeeded" {
 		t.Fatalf("status = %s, esperado succeeded", built.Tasks[0].Status)
+	}
+}
+
+func TestReportNeedsApproval(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{
+		Source:         "github",
+		ID:             "42",
+		Title:          "Externa",
+		Status:         "needs_approval",
+		Author:         "externo",
+		ApprovalReason: "nível others exige aprovação manual",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	built, err := Build(cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(built.Tasks) != 1 {
+		t.Fatalf("tasks = %+v", built.Tasks)
+	}
+	task := built.Tasks[0]
+	if task.Status != "needs_approval" || task.Author != "externo" || task.ApprovalReason == "" || task.RunID != "" {
+		t.Fatalf("task = %+v", task)
+	}
+	if built.Summary.ByStatus["needs_approval"] != 1 {
+		t.Fatalf("by_status = %+v", built.Summary.ByStatus)
+	}
+	found := false
+	for _, alert := range built.Alerts {
+		if alert.Kind == "needs_approval" && alert.Level == "warn" {
+			found = true
+			if !strings.Contains(alert.Message, "externo") {
+				t.Fatalf("alerta sem autor: %+v", alert)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("alerta needs_approval ausente: %+v", built.Alerts)
 	}
 }

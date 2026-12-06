@@ -2,10 +2,12 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/source"
@@ -40,6 +42,17 @@ echo "$@" >> "$GH_LOG"
 if [ "$2" = "edit" ] && [ "$6" = "--body-file" ]; then
   cp "$7" "$GH_FIXTURES/edited-body.md"
 fi
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then
+  if [ -n "$GH_LOGIN_FAIL" ]; then echo "HTTP 500" >&2; exit 1; fi
+  printf '%s\n' "${GH_LOGIN:-ana}"
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" != "graphql" ]; then
+  if [ -n "$GH_PERM_FAIL" ]; then echo "HTTP 500" >&2; exit 1; fi
+  if [ -n "$GH_PERM_404" ]; then echo "Not Found (HTTP 404)" >&2; exit 1; fi
+  printf '%s\n' "${GH_PERMISSION:-push}"
+  exit 0
+fi
 case "$1 $2" in
   "issue list") cat "$GH_FIXTURES/list.json" ;;
   "issue view") cat "$GH_FIXTURES/view.json" ;;
@@ -72,8 +85,8 @@ esac
 }
 
 const listFixture = `[
-  {"number":1,"title":"Primeira","body":"Corpo com tarefas:\n- [ ] critério A\n- [x] critério B","state":"OPEN","url":"https://github.com/owner/repo/issues/1","labels":[{"name":"aiw"}],"assignees":[{"login":"ana"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"},
-  {"number":2,"title":"Concluída","body":"x","state":"OPEN","url":"https://github.com/owner/repo/issues/2","labels":[{"name":"aiw"},{"name":"aiw:done"}],"assignees":[],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}
+  {"number":1,"title":"Primeira","body":"Corpo com tarefas:\n- [ ] critério A\n- [x] critério B","state":"OPEN","url":"https://github.com/owner/repo/issues/1","author":{"login":"ana"},"labels":[{"name":"aiw"}],"assignees":[{"login":"ana"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"},
+  {"number":2,"title":"Concluída","body":"x","state":"OPEN","url":"https://github.com/owner/repo/issues/2","author":{"login":"bia"},"labels":[{"name":"aiw"},{"name":"aiw:done"}],"assignees":[],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}
 ]`
 
 const prFixture = `[
@@ -123,7 +136,7 @@ const reviewFixture = `{
   }
 }`
 
-const viewFixture = `{"number":1,"title":"Primeira","body":"Corpo com tarefas:\n- [ ] critério A\n- [x] critério B","state":"OPEN","url":"https://github.com/owner/repo/issues/1","labels":[{"name":"aiw"}],"assignees":[{"login":"ana"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","comments":[{"author":{"login":"bia"},"body":"detalhe extra","createdAt":"2026-01-03T00:00:00Z"}]}`
+const viewFixture = `{"number":1,"title":"Primeira","body":"Corpo com tarefas:\n- [ ] critério A\n- [x] critério B","state":"OPEN","url":"https://github.com/owner/repo/issues/1","author":{"login":"ana"},"labels":[{"name":"aiw"}],"assignees":[{"login":"ana"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","comments":[{"author":{"login":"bia"},"body":"detalhe extra","createdAt":"2026-01-03T00:00:00Z"}]}`
 
 func TestListAndFetch(t *testing.T) {
 	logPath, driver := setupFakeGH(t, listFixture, viewFixture)
@@ -140,6 +153,16 @@ func TestListAndFetch(t *testing.T) {
 	}
 	if task.Title != "Primeira" || task.Assignee != "ana" {
 		t.Fatalf("task inesperada: %+v", task)
+	}
+	if task.Author != "ana" {
+		t.Fatalf("Author = %q", task.Author)
+	}
+	data, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"author":"ana"`) {
+		t.Fatalf("serialização sem author: %s", data)
 	}
 	if len(task.Acceptance) != 2 || len(task.Comments) != 1 {
 		t.Fatalf("acceptance/comments inesperados: %+v", task)
@@ -434,5 +457,148 @@ func TestMarkDoneClosedIssueIsIdempotent(t *testing.T) {
 	}
 	if log := readFile(t, logPath); strings.Contains(log, "issue close") {
 		t.Fatalf("issue já fechada não deveria executar close: %s", log)
+	}
+}
+
+func collectionDriver(t *testing.T, logJSON, viewJSON string, collection *config.CollectionConfig) (string, *Driver) {
+	t.Helper()
+	logPath, driver := setupFakeGH(t, logJSON, viewJSON)
+	driver.cfg.Collection = collection
+	return logPath, driver
+}
+
+func TestAuthorizeOwner(t *testing.T) {
+	for _, decision := range []string{"auto", "manual", "deny"} {
+		t.Run(decision, func(t *testing.T) {
+			_, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: decision, Groups: "auto", Others: "auto", ApprovalLabel: "aiw:approved", CacheTTL: config.Duration(time.Minute)})
+			task := &source.Task{Source: "github", ExternalID: "1", Author: "ana"}
+			got, err := driver.Authorize(context.Background(), task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Level != "owner" || got.Decision != decision || got.Permission != "owner" {
+				t.Fatalf("decision = %+v", got)
+			}
+			if task.ProviderMeta[source.MetaCollectionDecision] != decision || task.ProviderMeta[source.MetaCollectionLevel] != "owner" {
+				t.Fatalf("meta = %+v", task.ProviderMeta)
+			}
+		})
+	}
+}
+
+func TestAuthorizePermissionTable(t *testing.T) {
+	for permission, wantLevel := range map[string]string{
+		"push": "groups", "maintain": "groups", "admin": "groups",
+		"triage": "others", "pull": "others", "read": "others", "none": "others",
+	} {
+		t.Run(permission, func(t *testing.T) {
+			t.Setenv("GH_PERMISSION", permission)
+			_, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "auto", ApprovalLabel: "aiw:approved"})
+			got, err := driver.Authorize(context.Background(), &source.Task{Source: "github", ExternalID: "1", Author: "bia"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Level != wantLevel || got.Permission != permission || got.Decision != "auto" {
+				t.Fatalf("decision = %+v", got)
+			}
+		})
+	}
+}
+
+func TestAuthorize404IsOthers(t *testing.T) {
+	t.Setenv("GH_PERM_404", "1")
+	_, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "manual", ApprovalLabel: "aiw:approved"})
+	got, err := driver.Authorize(context.Background(), &source.Task{Source: "github", ExternalID: "1", Author: "externo"})
+	if err != nil {
+		t.Fatalf("404 não deveria ser erro: %v", err)
+	}
+	if got.Level != "others" || got.Permission != "none" || got.Decision != "manual" {
+		t.Fatalf("decision = %+v", got)
+	}
+}
+
+func TestAuthorizeFailClosed(t *testing.T) {
+	for name, env := range map[string]string{"login": "GH_LOGIN_FAIL", "permission": "GH_PERM_FAIL"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(env, "1")
+			_, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "auto", ApprovalLabel: "aiw:approved"})
+			got, err := driver.Authorize(context.Background(), &source.Task{Source: "github", ExternalID: "1", Author: "bia"})
+			if err == nil {
+				t.Fatal("falha de API deveria retornar erro")
+			}
+			if got.Decision != "manual" || got.Reason == "" {
+				t.Fatalf("decision = %+v", got)
+			}
+		})
+	}
+}
+
+func TestAuthorizeCachesLoginAndPermission(t *testing.T) {
+	logPath, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "auto", ApprovalLabel: "aiw:approved", CacheTTL: config.Duration(5 * time.Minute)})
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	driver.now = func() time.Time { return now }
+	ctx := context.Background()
+	if _, err := driver.Authorize(ctx, &source.Task{Source: "github", ExternalID: "1", Author: "ana"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.Authorize(ctx, &source.Task{Source: "github", ExternalID: "1", Author: "ana"}); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(readFile(t, logPath), "api user --jq .login"); count != 1 {
+		t.Fatalf("login chamado %d vez(es)", count)
+	}
+	if _, err := driver.Authorize(ctx, &source.Task{Source: "github", ExternalID: "2", Author: "bia"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.Authorize(ctx, &source.Task{Source: "github", ExternalID: "2", Author: "bia"}); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(readFile(t, logPath), "collaborators/bia/permission"); count != 1 {
+		t.Fatalf("permissão de bia chamada %d vez(es)", count)
+	}
+	if _, err := driver.Authorize(ctx, &source.Task{Source: "github", ExternalID: "3", Author: "caio"}); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(readFile(t, logPath), "collaborators/"); count != 2 {
+		t.Fatalf("permissões chamadas %d vez(es)", count)
+	}
+	now = now.Add(6 * time.Minute)
+	if _, err := driver.Authorize(ctx, &source.Task{Source: "github", ExternalID: "1", Author: "ana"}); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(readFile(t, logPath), "api user --jq .login"); count != 2 {
+		t.Fatalf("login após TTL chamado %d vez(es)", count)
+	}
+}
+
+func TestAuthorizeApprovalLabelReleasesManualOnly(t *testing.T) {
+	t.Setenv("GH_PERMISSION", "none")
+	_, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "manual", ApprovalLabel: "aiw:approved"})
+	got, err := driver.Authorize(context.Background(), &source.Task{Source: "github", ExternalID: "1", Author: "externo", Labels: []string{"aiw", "aiw:approved"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != "auto" || got.Level != "others" {
+		t.Fatalf("decision = %+v", got)
+	}
+
+	_, driver = collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "deny", ApprovalLabel: "aiw:approved"})
+	got, err = driver.Authorize(context.Background(), &source.Task{Source: "github", ExternalID: "1", Author: "externo", Labels: []string{"aiw", "aiw:approved"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != "deny" {
+		t.Fatalf("label não deveria sobrescrever deny: %+v", got)
+	}
+}
+
+func TestAuthorizeMissingAuthorIsOthers(t *testing.T) {
+	_, driver := collectionDriver(t, listFixture, viewFixture, &config.CollectionConfig{Owner: "auto", Groups: "auto", Others: "manual", ApprovalLabel: "aiw:approved"})
+	got, err := driver.Authorize(context.Background(), &source.Task{Source: "github", ExternalID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Level != "others" || got.Permission != "none" || got.Decision != "manual" {
+		t.Fatalf("decision = %+v", got)
 	}
 }
