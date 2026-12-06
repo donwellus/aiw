@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/state"
@@ -36,6 +37,14 @@ type Server struct {
 	previewMu   sync.Mutex
 	previews    map[string]cachedIssuePreview
 	updateProbe func(context.Context, selfupdate.Input) selfupdate.Status
+	ciProvider  ci.LogProvider
+}
+
+func (s *Server) ciLogProvider() ci.LogProvider {
+	if s.ciProvider != nil {
+		return s.ciProvider
+	}
+	return ci.NewGitHubProvider()
 }
 
 type cachedIssuePreview struct {

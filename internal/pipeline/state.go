@@ -32,16 +32,31 @@ type ExternalReviewState struct {
 	ConflictPath   string    `json:"conflict_path,omitempty"`
 }
 
+type CILogState struct {
+	Check         string    `json:"check"`
+	Provider      string    `json:"provider"`
+	ProviderRunID string    `json:"provider_run_id,omitempty"`
+	ProviderJobID string    `json:"provider_job_id,omitempty"`
+	URL           string    `json:"url,omitempty"`
+	Conclusion    string    `json:"conclusion,omitempty"`
+	Path          string    `json:"path,omitempty"`
+	Truncated     bool      `json:"truncated,omitempty"`
+	OriginalBytes int       `json:"original_bytes,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	CapturedAt    time.Time `json:"captured_at,omitempty"`
+}
+
 type CIFixState struct {
-	Rounds       int       `json:"rounds,omitempty"`
-	LastCheck    string    `json:"last_check,omitempty"`
-	LastHead     string    `json:"last_head,omitempty"`
-	LastDecision string    `json:"last_decision,omitempty"`
-	LastError    string    `json:"last_error,omitempty"`
-	BlockersPath string    `json:"blockers_path,omitempty"`
-	LastRunID    string    `json:"last_run_id,omitempty"`
-	LastJobID    string    `json:"last_job_id,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at,omitempty"`
+	Rounds       int                   `json:"rounds,omitempty"`
+	LastCheck    string                `json:"last_check,omitempty"`
+	LastHead     string                `json:"last_head,omitempty"`
+	LastDecision string                `json:"last_decision,omitempty"`
+	LastError    string                `json:"last_error,omitempty"`
+	BlockersPath string                `json:"blockers_path,omitempty"`
+	LastRunID    string                `json:"last_run_id,omitempty"`
+	LastJobID    string                `json:"last_job_id,omitempty"`
+	CILogs       map[string]CILogState `json:"ci_logs,omitempty"`
+	UpdatedAt    time.Time             `json:"updated_at,omitempty"`
 }
 
 type ConflictState struct {
