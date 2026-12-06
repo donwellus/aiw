@@ -28,7 +28,10 @@ então o humano precisava intervir fora do fluxo.
 4. O pipeline valida o diff, commita e faz push na mesma branch, aguardando novo
    CI e merge.
 5. Em falha ambígua, limite atingido ou check não elegível, grava
-   `ci-blockers.md` e pausa. O coordenador expõe o blocker via `aiw_ci_status`.
+   `ci-blockers.md` e pausa. O log de falha é sempre persistido na pausa,
+   independente de o check estar em `delivery.ci_fix_checks`; o coordenador
+   expõe o blocker via `aiw_ci_status` e o log via `aiw_ci_log` (read-only).
+   Ver [ADR 046](046-ci-log-readonly.md).
 6. Uma decisão humana pode ser registrada por `aiw_ci_decision`
    (`FIX_CODE`, `FIX_TEST`, `RETRY_CI`); o feedback é anexado ao prompt e o
    resume é enfileirado. O coordenador não edita nem executa git.
@@ -43,7 +46,7 @@ retry/cadência ficam no loop externo de `awaitAndMergePR`, que usa o deadline
 
 1. **Referência e job id**: a URL canônica
    `https://github.com/<owner>/<repo>/actions/runs/<run>[/job/<job>]` é
-   interpretada por `parseCIRunRef`, que fornece owner/repo/run/job. Quando a URL
+   interpretada por `ci.ParseRunRef`, que fornece owner/repo/run/job. Quando a URL
    não contém job, o id é resolvido via API de jobs do run, casando por nome
    exato (`EqualFold`) apenas entre jobs com `conclusion=failure`. Sem match
    único, cai no modo "sem job id".
@@ -64,14 +67,14 @@ retry/cadência ficam no loop externo de `awaitAndMergePR`, que usa o deadline
    `timeout aguardando conclusão/log do CI: run <gh run> check <check> job <gh job>`
    e com os ids preservados.
 5. **Auditoria**: as pausas delegam para `pauseCIFixKind`, que grava
-   `ci-blockers.md` (incluindo `Run AIW:`, `Run GitHub:` e `Job GitHub:` quando
-   disponíveis) e emite `ci.fix.blocked` com as chaves de metadados `check`,
-   `reason`, `kind` (`permanent|timeout|blocked`), `aiw_run_id` (`RunState.ID`),
-   `gh_run_id` (`CIFixState.LastRunID`) e `gh_job_id`
-   (`CIFixState.LastJobID`); `appendEvent` acrescenta `time` e `name`. Pausas
+   `ci-blockers.md` (incluindo `Run AIW:`, `Provider:`, `Run:`, `Job:`,
+   `Check URL:`, `Conclusão:` e `Arquivo do log:` quando disponíveis) e emite
+   `ci.fix.blocked` com `check`, `reason`, `kind` (`permanent|timeout|blocked`),
+   `aiw_run_id`, `provider`, `provider_run_id`, `provider_job_id`, `check_url`,
+   `conclusion` e `log_path`; `appendEvent` acrescenta `time` e `name`. Pausas
    legadas continuam como `kind=blocked`.
 6. **Guardrails inalterados**: `FIX_CODE`, `FIX_TEST` e `RETRY_CI` mantêm o mesmo
-   contrato; `RETRY_CI` usa `parseCIRunRef`/`ref.RunID` e adiciona `--job` quando
+   contrato; `RETRY_CI` usa `ci.ParseRunRef`/`ref.RunID` e adiciona `--job` quando
    a URL o traz.
 
 

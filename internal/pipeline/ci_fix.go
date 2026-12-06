@@ -3,46 +3,39 @@ package pipeline
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/telemetry"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
 var (
-	ErrCITransient = errors.New("ci: falha transitória")
-	ErrCIPermanent = errors.New("ci: falha permanente")
+	ErrCITransient = ci.ErrTransient
+	ErrCIPermanent = ci.ErrPermanent
 )
 
-var (
-	ciRunURLRe = regexp.MustCompile(`^https?://github\.com/([^/]+)/([^/]+)/actions/runs/([0-9]+)(?:/job/([0-9]+))?/?$`)
-	prURLRe    = regexp.MustCompile(`^https?://github\.com/([^/]+)/([^/]+)/pull/[0-9]+`)
-)
-
-type ciRunRef struct {
-	Owner string
-	Repo  string
-	RunID string
-	JobID string
-}
+var prURLRe = regexp.MustCompile(`^https?://github\.com/([^/]+)/([^/]+)/pull/[0-9]+`)
 
 type ciAudit struct {
-	Kind      string
-	AIRunID   string
-	GHRunID   string
-	GHJobID   string
-	Reason    string
-	UpdatedAt time.Time
+	Kind          string
+	AIRunID       string
+	Provider      string
+	ProviderRunID string
+	ProviderJobID string
+	CheckURL      string
+	Conclusion    string
+	LogPath       string
+	Reason        string
+	UpdatedAt     time.Time
 }
 
 type ciVerdict struct {
@@ -89,17 +82,19 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	checkLabel := checkName(check)
 	if state.Rounds >= maxRounds {
 		reason := fmt.Sprintf("check %s excedeu %d rodada(s) de correção automática", checkLabel, maxRounds)
-		return false, p.pauseCIFix(run, checkLabel, reason, "")
+		logResult, _ := p.captureCIFailureLog(ctx, run, check)
+		return false, p.pauseCIFix(run, checkLabel, reason, logResult.Log)
 	}
 
-	logText, _, err := p.fetchCIFailureLog(ctx, run, check)
+	logResult, err := p.captureCIFailureLog(ctx, run, check)
 	if err != nil {
-		if errors.Is(err, ErrCITransient) {
+		if errors.Is(err, ci.ErrTransient) {
 			return false, fmt.Errorf("%w: %w", ErrCITransient, err)
 		}
 		return false, p.pauseCIFixKind(run, checkLabel, "permanent",
 			"não foi possível obter o log do CI (permanente): "+err.Error(), "")
 	}
+	logText := logResult.Log
 	state.Rounds++
 	state.LastCheck = checkLabel
 	state.LastError = ""
@@ -153,8 +148,12 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		if len(files) == 0 {
 			return false, p.pauseCIFix(run, checkLabel, "agente decidiu "+verdict.Decision+" mas não alterou arquivos", logText)
 		}
-		if err := validateCIFixFiles(verdict.Decision, files); err != nil {
+		allowlisted, err := validateCIFixFiles(verdict.Decision, files, p.Cfg.Delivery.CIFixTestFiles)
+		if err != nil {
 			return false, p.pauseCIFix(run, checkLabel, err.Error(), logText)
+		}
+		if verdict.Decision == "FIX_TEST" && len(allowlisted) > 0 {
+			appendCIFixTestAllowlistEvent(p.runDir(run), allowlisted, state.Rounds, checkLabel)
 		}
 		ok, localLog, err := p.runTests(ctx, run, trace)
 		if err != nil {
@@ -200,15 +199,6 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	}
 }
 
-func parseCIRunRef(raw string) (ciRunRef, error) {
-	raw = strings.TrimSpace(raw)
-	match := ciRunURLRe.FindStringSubmatch(raw)
-	if match == nil {
-		return ciRunRef{}, fmt.Errorf("%w: URL de check não é uma execução do GitHub Actions: %s", ErrCIPermanent, raw)
-	}
-	return ciRunRef{Owner: match[1], Repo: match[2], RunID: match[3], JobID: match[4]}, nil
-}
-
 func ciCheckURL(check prCheck) string {
 	if url := strings.TrimSpace(check.DetailsURL); url != "" {
 		return url
@@ -224,78 +214,184 @@ func parsePRRepo(prURL string) (string, string) {
 	return match[1], match[2]
 }
 
-func exitCodeOf(err error) int {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode()
+func RepositoryFromPRURL(prURL string) string {
+	owner, repo := parsePRRepo(prURL)
+	if owner == "" || repo == "" {
+		return ""
 	}
-	return -1
+	return owner + "/" + repo
 }
 
-func classifyCILogError(stderr string, exitCode int) error {
-	msg := strings.TrimSpace(stderr)
-	lower := strings.ToLower(msg)
-	permanent := []string{
-		"bad credentials",
-		"authentication",
-		"gh auth login",
-		"http 401",
-		"http 403",
-		"status code 401",
-		"status code 403",
-		"not found",
-		"http 404",
-		"status code 404",
-		"invalid argument",
-		"unknown flag",
-		"no such run",
-		"could not resolve to a run",
-	}
-	for _, pattern := range permanent {
-		if strings.Contains(lower, pattern) {
-			return fmt.Errorf("%w: %s", ErrCIPermanent, msg)
+func SanitizeCheckName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	var builder strings.Builder
+	lastDash := false
+	for _, r := range name {
+		valid := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if valid {
+			builder.WriteRune(r)
+			lastDash = r == '-'
+			continue
+		}
+		if !lastDash {
+			builder.WriteByte('-')
+			lastDash = true
 		}
 	}
-	transient := []string{
-		"still in progress",
-		"still running",
-		"has not completed",
-		"logs will be available",
-		"not yet available",
-		"i/o timeout",
-		"connection reset",
-		"connection refused",
-		"no such host",
-		"tls handshake",
-		"unexpected eof",
-		"http 429",
-		"http 500",
-		"http 502",
-		"http 503",
-		"http 504",
-		"rate limit",
-		"timeout",
+	out := strings.Trim(builder.String(), "-")
+	if out == "" {
+		return "check"
 	}
-	for _, pattern := range transient {
-		if strings.Contains(lower, pattern) {
-			return fmt.Errorf("%w: %s", ErrCITransient, msg)
+	return out
+}
+
+func checkConclusion(check prCheck) string {
+	if check.TypeName == "StatusContext" {
+		return strings.TrimSpace(check.State)
+	}
+	return strings.TrimSpace(check.Conclusion)
+}
+
+func (p *Pipeline) ciLogFileName(run *RunState, label string) string {
+	base := "ci-failure-" + SanitizeCheckName(label)
+	name := base + ".log"
+	state := p.ciFixState(run)
+	if len(state.CILogs) == 0 {
+		return name
+	}
+	used := map[string]bool{}
+	for key, entry := range state.CILogs {
+		if key == label {
+			continue
+		}
+		used[filepath.Base(entry.Path)] = true
+	}
+	if !used[name] {
+		return name
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d.log", base, i)
+		if !used[candidate] {
+			return candidate
 		}
 	}
-	if msg == "" {
-		return fmt.Errorf("%w: erro desconhecido (exit %d)", ErrCITransient, exitCode)
+}
+
+func buildCILogRequest(run *RunState, check prCheck) ci.LogRequest {
+	req := ci.LogRequest{
+		Provider:   "github",
+		Workdir:    run.Worktree,
+		CheckName:  checkName(check),
+		CheckURL:   ciCheckURL(check),
+		Conclusion: checkConclusion(check),
 	}
-	return fmt.Errorf("%w: %s", ErrCITransient, msg)
+	if owner, repo := parsePRRepo(run.PRURL); owner != "" && repo != "" {
+		req.Repository = owner + "/" + repo
+	}
+	if run.CIFix != nil {
+		req.RunID = strings.TrimSpace(run.CIFix.LastRunID)
+		req.JobID = strings.TrimSpace(run.CIFix.LastJobID)
+	}
+	if req.Repository == "" {
+		if ref, err := ci.ParseRunRef(req.CheckURL); err == nil && ref.Owner != "" && ref.Repo != "" {
+			req.Repository = ref.Owner + "/" + ref.Repo
+		}
+	}
+	return req
+}
+
+func (p *Pipeline) captureCIFailureLog(ctx context.Context, run *RunState, check prCheck) (ci.LogResult, error) {
+	req := buildCILogRequest(run, check)
+	label := checkName(check)
+	state := p.ciFixState(run)
+	if state.CILogs == nil {
+		state.CILogs = map[string]CILogState{}
+	}
+
+	res, err := p.ciProvider().FetchFailureLog(ctx, req)
+	if err != nil {
+		entry := state.CILogs[label]
+		entry.Check = label
+		entry.Provider = firstNonEmpty(entry.Provider, res.Metadata.Provider, req.Provider, "github")
+		entry.ProviderRunID = firstNonEmpty(entry.ProviderRunID, res.Metadata.ProviderRunID, req.RunID)
+		entry.ProviderJobID = firstNonEmpty(entry.ProviderJobID, res.Metadata.ProviderJobID, req.JobID)
+		entry.URL = firstNonEmpty(entry.URL, res.Metadata.URL, req.CheckURL)
+		entry.Conclusion = firstNonEmpty(entry.Conclusion, res.Metadata.Conclusion, req.Conclusion)
+		entry.LastError = err.Error()
+		state.CILogs[label] = entry
+		p.updateCILogHints(state, req, entry)
+		p.save(run, p.runDir(run))
+		return res, err
+	}
+
+	name := p.ciLogFileName(run, label)
+	content := res.Log
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	p.writeWork(run, name, content)
+
+	entry := CILogState{
+		Check:         label,
+		Provider:      firstNonEmpty(res.Metadata.Provider, req.Provider, "github"),
+		ProviderRunID: firstNonEmpty(res.Metadata.ProviderRunID, req.RunID),
+		ProviderJobID: firstNonEmpty(res.Metadata.ProviderJobID, req.JobID),
+		URL:           firstNonEmpty(res.Metadata.URL, req.CheckURL),
+		Conclusion:    firstNonEmpty(res.Metadata.Conclusion, req.Conclusion),
+		Path:          filepath.Join(p.runDir(run), name),
+		Truncated:     res.Truncated,
+		OriginalBytes: res.OriginalBytes,
+		CapturedAt:    res.Metadata.CapturedAt,
+	}
+	if entry.CapturedAt.IsZero() {
+		entry.CapturedAt = time.Now().UTC()
+	}
+	state.CILogs[label] = entry
+	p.updateCILogHints(state, req, entry)
+	p.save(run, p.runDir(run))
+	return res, nil
+}
+
+func (p *Pipeline) updateCILogHints(state *CIFixState, req ci.LogRequest, entry CILogState) {
+	state.LastCheck = entry.Check
+	state.LastRunID = firstNonEmpty(entry.ProviderRunID, req.RunID)
+	state.LastJobID = firstNonEmpty(entry.ProviderJobID, req.JobID)
+	state.LastError = entry.LastError
+	state.UpdatedAt = time.Now().UTC()
+}
+
+func findStatusCheck(status prStatus, name string) (prCheck, bool) {
+	for _, check := range status.StatusChecks {
+		if checkName(check) == name {
+			return check, true
+		}
+	}
+	return prCheck{}, false
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText string) error {
 	state := p.ciFixState(run)
+	logState := state.CILogs[check]
 	audit := ciAudit{
-		Kind:      kind,
-		AIRunID:   run.ID,
-		GHRunID:   state.LastRunID,
-		GHJobID:   state.LastJobID,
-		Reason:    reason,
-		UpdatedAt: time.Now().UTC(),
+		Kind:          kind,
+		AIRunID:       run.ID,
+		Provider:      firstNonEmpty(logState.Provider, "github"),
+		ProviderRunID: firstNonEmpty(logState.ProviderRunID, state.LastRunID),
+		ProviderJobID: firstNonEmpty(logState.ProviderJobID, state.LastJobID),
+		CheckURL:      firstNonEmpty(logState.URL),
+		Conclusion:    firstNonEmpty(logState.Conclusion),
+		LogPath:       firstNonEmpty(logState.Path),
+		Reason:        reason,
+		UpdatedAt:     time.Now().UTC(),
 	}
 	var builder strings.Builder
 	builder.WriteString("# Correção de CI bloqueada\n\n")
@@ -308,15 +404,26 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 	if audit.AIRunID != "" {
 		fmt.Fprintf(&builder, "\nRun AIW: %s\n", audit.AIRunID)
 	}
-	if audit.GHRunID != "" {
-		fmt.Fprintf(&builder, "Run GitHub: %s\n", audit.GHRunID)
+	fmt.Fprintf(&builder, "Provider: %s\n", audit.Provider)
+	if audit.ProviderRunID != "" {
+		fmt.Fprintf(&builder, "Run: %s\n", audit.ProviderRunID)
 	}
-	if audit.GHJobID != "" {
-		fmt.Fprintf(&builder, "Job GitHub: %s\n", audit.GHJobID)
+	if audit.ProviderJobID != "" {
+		fmt.Fprintf(&builder, "Job: %s\n", audit.ProviderJobID)
+	}
+	if audit.CheckURL != "" {
+		fmt.Fprintf(&builder, "Check URL: %s\n", audit.CheckURL)
+	}
+	if audit.Conclusion != "" {
+		fmt.Fprintf(&builder, "Conclusão: %s\n", audit.Conclusion)
+	}
+	if audit.LogPath != "" {
+		fmt.Fprintf(&builder, "Arquivo do log: %s\n", audit.LogPath)
 	}
 	builder.WriteString("\n")
 	if strings.TrimSpace(logText) != "" {
-		builder.WriteString("## Log do CI\n\n```\n")
+		builder.WriteString("## Log do CI\n\n")
+		builder.WriteString("```\n")
 		builder.WriteString(truncateForPrompt(logText, 20000))
 		builder.WriteString("\n```\n")
 	}
@@ -326,14 +433,29 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 	state.UpdatedAt = audit.UpdatedAt
 	p.save(run, p.runDir(run))
 	p.mirror(run)
-	appendEvent(p.runDir(run), "ci.fix.blocked", map[string]any{
+	meta := map[string]any{
 		"check":      check,
 		"reason":     reason,
 		"kind":       audit.Kind,
 		"aiw_run_id": audit.AIRunID,
-		"gh_run_id":  audit.GHRunID,
-		"gh_job_id":  audit.GHJobID,
-	})
+		"provider":   audit.Provider,
+	}
+	if audit.ProviderRunID != "" {
+		meta["provider_run_id"] = audit.ProviderRunID
+	}
+	if audit.ProviderJobID != "" {
+		meta["provider_job_id"] = audit.ProviderJobID
+	}
+	if audit.CheckURL != "" {
+		meta["check_url"] = audit.CheckURL
+	}
+	if audit.Conclusion != "" {
+		meta["conclusion"] = audit.Conclusion
+	}
+	if audit.LogPath != "" {
+		meta["log_path"] = audit.LogPath
+	}
+	appendEvent(p.runDir(run), "ci.fix.blocked", meta)
 	return fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 }
 
@@ -341,138 +463,8 @@ func (p *Pipeline) pauseCIFix(run *RunState, check, reason, logText string) erro
 	return p.pauseCIFixKind(run, check, "blocked", reason, logText)
 }
 
-type ghJob struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-}
-
-type ghJobsResponse struct {
-	Jobs []ghJob `json:"jobs"`
-}
-
-func (p *Pipeline) resolveCIJobID(ctx context.Context, run *RunState, ref ciRunRef, check prCheck) (string, error) {
-	if ref.JobID != "" {
-		return ref.JobID, nil
-	}
-	owner, repo := ref.Owner, ref.Repo
-	if owner == "" || repo == "" {
-		owner, repo = parsePRRepo(run.PRURL)
-	}
-	if owner == "" || repo == "" {
-		return "", nil
-	}
-	cmd := exec.CommandContext(ctx, "gh", "api", fmt.Sprintf("repos/%s/%s/actions/runs/%s/jobs", owner, repo, ref.RunID))
-	cmd.Dir = run.Worktree
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if runErr := cmd.Run(); runErr != nil {
-		classified := classifyCILogError(stderr.String(), exitCodeOf(runErr))
-		if errors.Is(classified, ErrCIPermanent) {
-			return "", classified
-		}
-		return "", nil
-	}
-	var resp ghJobsResponse
-	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
-		return "", nil
-	}
-	want := strings.TrimSpace(checkName(check))
-	var matches []ghJob
-	for _, job := range resp.Jobs {
-		if !strings.EqualFold(strings.TrimSpace(job.Conclusion), "failure") {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(job.Name), want) {
-			matches = append(matches, job)
-		}
-	}
-	if len(matches) != 1 {
-		return "", nil
-	}
-	return strconv.FormatInt(matches[0].ID, 10), nil
-}
-
-func (p *Pipeline) fetchCIFailureLog(ctx context.Context, run *RunState, check prCheck) (string, ciRunRef, error) {
-	ref, err := parseCIRunRef(ciCheckURL(check))
-	if err != nil {
-		return "", ref, err
-	}
-	state := p.ciFixState(run)
-	state.LastRunID = ref.RunID
-	state.UpdatedAt = time.Now().UTC()
-	p.save(run, p.runDir(run))
-
-	jobID, err := p.resolveCIJobID(ctx, run, ref, check)
-	if err != nil {
-		return "", ref, err
-	}
-	ref.JobID = jobID
-	if jobID != "" {
-		state.LastJobID = jobID
-		state.UpdatedAt = time.Now().UTC()
-		p.save(run, p.runDir(run))
-	}
-
-	if ref.JobID != "" {
-		logText, err := p.viewCILog(ctx, run, ref.RunID, ref.JobID)
-		return logText, ref, err
-	}
-
-	status, err := p.ciRunStatus(ctx, run, ref.RunID)
-	if err != nil {
-		return "", ref, err
-	}
-	if status != "completed" {
-		return "", ref, fmt.Errorf("%w: CI ainda em progresso (status=%s)", ErrCITransient, status)
-	}
-	logText, err := p.viewCILog(ctx, run, ref.RunID, "")
-	return logText, ref, err
-}
-
-func (p *Pipeline) ciRunStatus(ctx context.Context, run *RunState, runID string) (string, error) {
-	cmd := exec.CommandContext(ctx, "gh", "run", "view", runID, "--json", "status,conclusion")
-	cmd.Dir = run.Worktree
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", classifyCILogError(stderr.String(), exitCodeOf(err))
-	}
-	var payload struct {
-		Status     string `json:"status"`
-		Conclusion string `json:"conclusion"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
-		return "", fmt.Errorf("%w: resposta inválida de gh run view: %v", ErrCITransient, err)
-	}
-	return strings.ToLower(strings.TrimSpace(payload.Status)), nil
-}
-
-func (p *Pipeline) viewCILog(ctx context.Context, run *RunState, runID, jobID string) (string, error) {
-	args := []string{"run", "view", runID, "--log-failed"}
-	if jobID != "" {
-		args = append(args, "--job", jobID)
-	}
-	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Dir = run.Worktree
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", classifyCILogError(stderr.String(), exitCodeOf(err))
-	}
-	logText := strings.TrimSpace(stdout.String())
-	if logText == "" {
-		return "", fmt.Errorf("%w: log do check vazio", ErrCITransient)
-	}
-	return logText, nil
-}
-
 func rerunCIFailure(ctx context.Context, run *RunState, check prCheck) error {
-	ref, err := parseCIRunRef(ciCheckURL(check))
+	ref, err := ci.ParseRunRef(ciCheckURL(check))
 	if err != nil {
 		return err
 	}
@@ -529,23 +521,43 @@ func parseCIVerdict(text string) ciVerdict {
 	return verdict
 }
 
-func validateCIFixFiles(decision string, files []string) error {
+func validateCIFixFiles(decision string, files, allowlist []string) ([]string, error) {
+	var allowlisted []string
 	for _, file := range files {
 		clean := filepath.ToSlash(strings.TrimSpace(file))
 		if clean == "" {
 			continue
 		}
 		if strings.HasPrefix(clean, ".github/workflows/") || strings.HasPrefix(clean, ".aiw-run/") {
-			return fmt.Errorf("correção de CI não pode alterar %s", clean)
+			return nil, fmt.Errorf("correção de CI não pode alterar %s", clean)
 		}
 		if decision != "FIX_TEST" {
 			continue
 		}
-		if !isTestFile(clean) {
-			return fmt.Errorf("FIX_TEST só pode alterar testes/fixtures; arquivo rejeitado: %s", clean)
+		if isTestFile(clean) {
+			continue
 		}
+		matched := false
+		for _, pattern := range allowlist {
+			if config.MatchCIFixTestFile(pattern, clean) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("FIX_TEST só pode alterar testes/fixtures; arquivo rejeitado: %s", clean)
+		}
+		allowlisted = append(allowlisted, clean)
 	}
-	return nil
+	return allowlisted, nil
+}
+
+func appendCIFixTestAllowlistEvent(dir string, files []string, round int, check string) {
+	appendEvent(dir, "ci.fix.test_allowlist", map[string]any{
+		"files": files,
+		"round": round,
+		"check": check,
+	})
 }
 
 func isTestFile(file string) bool {
