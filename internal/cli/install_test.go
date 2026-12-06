@@ -15,9 +15,19 @@ import (
 
 func TestInstallTargetsRegistry(t *testing.T) {
 	registry := installTargets()
-	if got := registry.Names(); !reflect.DeepEqual(got, []string{"opencode"}) {
+	if got := registry.Names(); !reflect.DeepEqual(got, []string{"claude", "opencode"}) {
 		t.Fatalf("Names() = %v", got)
 	}
+}
+
+func fakeClaudeVersion(t *testing.T, version string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho \"" + version + " (Claude Code)\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
 }
 
 func TestInstallOpencodeFirstRunOutput(t *testing.T) {
@@ -91,6 +101,66 @@ func TestInstallOpencodeIdempotent(t *testing.T) {
 	}
 }
 
+func TestInstallClaudeFirstRunOutput(t *testing.T) {
+	fakeClaudeVersion(t, "2.1.300")
+	root := t.TempDir()
+	out, err := executeRoot(t, "--root", root, "install", "claude")
+	if err != nil {
+		t.Fatalf("install falhou: %v\n%s", err, out)
+	}
+	want := "skill: " + filepath.Join(root, ".claude", "skills", "aiw-coordinator", "SKILL.md") + " (atualizado)\n" +
+		"config: " + filepath.Join(root, ".claude", "settings.json") + " (criado/atualizado)\n" +
+		"mcp: " + filepath.Join(root, ".mcp.json") + " (criado/atualizado)\n" +
+		"coordinator instalado\n" +
+		"commite .mcp.json, .claude/settings.json e .claude/skills/aiw-coordinator/SKILL.md no repositório\n"
+	if out != want {
+		t.Fatalf("saída divergente\n--- got ---\n%s--- want ---\n%s", out, want)
+	}
+}
+
+func TestInstallClaudeIdempotentOutput(t *testing.T) {
+	fakeClaudeVersion(t, "2.1.300")
+	root := t.TempDir()
+	if out, err := executeRoot(t, "--root", root, "install", "claude"); err != nil {
+		t.Fatalf("primeira execução: %v\n%s", err, out)
+	}
+	out, err := executeRoot(t, "--root", root, "install", "claude")
+	if err != nil {
+		t.Fatalf("segunda execução: %v\n%s", err, out)
+	}
+	want := "skill: " + filepath.Join(root, ".claude", "skills", "aiw-coordinator", "SKILL.md") + " (já estava atualizado)\n" +
+		"config: " + filepath.Join(root, ".claude", "settings.json") + " (preservado)\n" +
+		"mcp: " + filepath.Join(root, ".mcp.json") + " (preservado)\n" +
+		"coordinator instalado\n" +
+		"commite .mcp.json, .claude/settings.json e .claude/skills/aiw-coordinator/SKILL.md no repositório\n"
+	if out != want {
+		t.Fatalf("saída idempotente divergente\n--- got ---\n%s--- want ---\n%s", out, want)
+	}
+}
+
+func TestInstallClaudeGlobalOutput(t *testing.T) {
+	fakeClaudeVersion(t, "2.1.300")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	out, err := executeRoot(t, "--root", root, "install", "--global", "claude")
+	if err != nil {
+		t.Fatalf("install global falhou: %v\n%s", err, out)
+	}
+	want := "skill: " + filepath.Join(home, ".claude", "skills", "aiw-coordinator", "SKILL.md") + " (atualizado)\n" +
+		"config: " + filepath.Join(home, ".claude", "settings.json") + " (criado/atualizado)\n" +
+		"coordinator instalado\n"
+	if out != want {
+		t.Fatalf("saída global divergente\n--- got ---\n%s--- want ---\n%s", out, want)
+	}
+	if strings.Contains(out, "commite") {
+		t.Fatalf("modo global não deve sugerir commit: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf(".mcp.json não deveria existir: %v", err)
+	}
+}
+
 func TestInstallClientValidation(t *testing.T) {
 	root := t.TempDir()
 	tests := []struct {
@@ -98,9 +168,9 @@ func TestInstallClientValidation(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{name: "sem client", args: []string{"--root", root, "install"}, want: []string{"informe um client", "disponíveis: opencode"}},
-		{name: "muitos clients", args: []string{"--root", root, "install", "opencode", "extra"}, want: []string{"informe apenas um client", "disponíveis: opencode"}},
-		{name: "client desconhecido", args: []string{"--root", root, "install", "claude"}, want: []string{`client "claude" desconhecido`, "disponíveis: opencode"}},
+		{name: "sem client", args: []string{"--root", root, "install"}, want: []string{"informe um client", "disponíveis: claude, opencode"}},
+		{name: "muitos clients", args: []string{"--root", root, "install", "opencode", "extra"}, want: []string{"informe apenas um client", "disponíveis: claude, opencode"}},
+		{name: "client desconhecido", args: []string{"--root", root, "install", "cursor"}, want: []string{`client "cursor" desconhecido`, "disponíveis: claude, opencode"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
