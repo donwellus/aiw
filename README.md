@@ -460,7 +460,11 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
   - runs em andamento pausam no próximo boundary;
   - `work` e `run` recusam iniciar novas tarefas;
   - `daemon` fica **idle** (não coleta), mantendo status/webhooks, e volta quando o marker some;
-  - `resume <run-id>` é bloqueado; use `resume --all` para limpar o marker e retomar paused/canceladas.
+  - operações de controle retidas: `resume`, `resume_all`, `refine` e `merge` ficam `queued`, sem perda nem falha, e são liberadas automaticamente quando a pausa some;
+  - `aiw unpause` remove a pausa global e libera as operações enfileiradas; `aiw_situation`/`aiw_status` mostram `control.retained_operations`;
+  - MCP `aiw_resume` (run único ou `all=true`) enfileira e fica retido até `aiw_unpause`;
+  - CLI `aiw resume <run-id>` continua bloqueado e síncrono: use `aiw unpause` (ou `aiw resume --all`, que é síncrono e explícito);
+  - `aiw resume --all` remove a pausa global e retoma no CLI; a operação assíncrona `resume_all` não limpa mais a pausa.
 - Em `work`/`daemon`, o **primeiro SIGINT** drena: para de enfileirar, termina o estágio atual e pausa a run antes do próximo; `--drain-timeout` (default 5m) limita estágios longos.
 - **Segundo SIGINT** ou timeout força o cancelamento; runs canceladas podem ser retomadas com `aiw resume`.
 - Tarefas ainda não iniciadas permanecem no inbox/fila.

@@ -715,3 +715,101 @@ func TestCreateIssueRequiresIncompleteAcknowledgement(t *testing.T) {
 		t.Fatalf("allowed = %+v", allowed)
 	}
 }
+
+func TestSituationAndStatusExposeRetainedControlOperations(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	if err := pause.Set(cfg.DataDir(), "manual"); err != nil {
+		t.Fatal(err)
+	}
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := ops.Enqueue(control.ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	for _, response := range responses {
+		structured := toolStructured(t, response)
+		controlBlock := structured["control"].(map[string]any)
+		if controlBlock["paused"] != true {
+			t.Fatalf("control.paused = %v", controlBlock["paused"])
+		}
+		if int(controlBlock["retained_count"].(float64)) != 1 {
+			t.Fatalf("retained_count = %v", controlBlock["retained_count"])
+		}
+		retained := controlBlock["retained_operations"].([]any)
+		if len(retained) != 1 {
+			t.Fatalf("retained_operations = %+v", retained)
+		}
+		item := retained[0].(map[string]any)
+		if item["status"] != control.StatusQueued || item["reason"] != control.RetainedReason {
+			t.Fatalf("retained item = %+v", item)
+		}
+	}
+
+	stored, err := ops.Get(operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != control.StatusQueued {
+		t.Fatalf("operação deixou de estar queued: %+v", stored)
+	}
+
+	if err := pause.Clear(cfg.DataDir()); err != nil {
+		t.Fatal(err)
+	}
+	input = strings.Join([]string{
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":{}}}`,
+	}, "\n") + "\n"
+	for _, response := range serve(t, server, input) {
+		structured := toolStructured(t, response)
+		controlBlock := structured["control"].(map[string]any)
+		if controlBlock["paused"] != false {
+			t.Fatalf("control.paused sem pausa = %v", controlBlock["paused"])
+		}
+		if int(controlBlock["retained_count"].(float64)) != 0 {
+			t.Fatalf("retained_count sem pausa = %v", controlBlock["retained_count"])
+		}
+		retained, ok := controlBlock["retained_operations"].([]any)
+		if !ok || len(retained) != 0 {
+			t.Fatalf("retained_operations sem pausa = %+v", controlBlock["retained_operations"])
+		}
+	}
+}
+
+func TestResumeToolEnqueuesDuringGlobalPause(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 1, Interval: "1m", StartedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pause.Set(cfg.DataDir(), "manual"); err != nil {
+		t.Fatal(err)
+	}
+
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resume","arguments":{"run_id":"run-1"}}}`+"\n")[0]
+	structured := toolStructured(t, response)
+	operation, ok := structured["operation"].(map[string]any)
+	if !ok || operation["status"] != control.StatusQueued {
+		t.Fatalf("operation = %+v", structured["operation"])
+	}
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations, err := ops.List(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(operations) != 1 || operations[0].Status != control.StatusQueued {
+		t.Fatalf("operações = %+v", operations)
+	}
+}

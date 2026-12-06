@@ -14,21 +14,22 @@ import (
 )
 
 type situationSummary struct {
-	GeneratedAt time.Time           `json:"generated_at"`
-	Root        string              `json:"root"`
-	Daemon      situationDaemon     `json:"daemon"`
-	Capacity    situationCapacity   `json:"capacity"`
-	Summary     report.Summary      `json:"summary"`
-	Queued      []situationTask     `json:"queued"`
-	Running     []situationTask     `json:"running"`
-	PROpen      []situationTask     `json:"pr_open"`
-	Paused      []situationTask     `json:"paused"`
-	NeedsInput  []situationTask     `json:"needs_input"`
-	Blocked     []situationTask     `json:"blocked"`
-	Failed      []situationTask     `json:"failed"`
-	Operations  []control.Operation `json:"operations"`
-	Claims      []report.Claim      `json:"claims"`
-	Alerts      []report.Alert      `json:"alerts"`
+	GeneratedAt time.Time               `json:"generated_at"`
+	Root        string                  `json:"root"`
+	Daemon      situationDaemon         `json:"daemon"`
+	Capacity    situationCapacity       `json:"capacity"`
+	Summary     report.Summary          `json:"summary"`
+	Queued      []situationTask         `json:"queued"`
+	Running     []situationTask         `json:"running"`
+	PROpen      []situationTask         `json:"pr_open"`
+	Paused      []situationTask         `json:"paused"`
+	NeedsInput  []situationTask         `json:"needs_input"`
+	Blocked     []situationTask         `json:"blocked"`
+	Failed      []situationTask         `json:"failed"`
+	Operations  []control.Operation     `json:"operations"`
+	Control     control.ControlSnapshot `json:"control"`
+	Claims      []report.Claim          `json:"claims"`
+	Alerts      []report.Alert          `json:"alerts"`
 }
 
 type situationDaemon struct {
@@ -116,6 +117,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		Blocked:     []situationTask{},
 		Failed:      []situationTask{},
 		Operations:  operations,
+		Control:     s.controlSnapshot(built.Paused),
 		Claims:      built.Claims,
 		Alerts:      built.Alerts,
 	}
@@ -163,6 +165,14 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		return toolError(err.Error()), nil
 	}
 	return result, nil
+}
+
+func (s *Server) controlSnapshot(paused bool) control.ControlSnapshot {
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return control.BuildControlSnapshot(nil, paused)
+	}
+	return control.BuildControlSnapshot(store, paused)
 }
 
 func (s *Server) situationOperations() ([]control.Operation, int, int) {

@@ -31,7 +31,7 @@ O daemon:
 
 - executa workers;
 - publica heartbeat em `.aiw/daemon.json`;
-- processa a fila de controle a cada ~1s, inclusive em pausa global;
+- o executor de controle não processa a fila de controle enquanto a pausa global estiver ativa;
 - é obrigatório para `resume` assíncrono.
 
 ## 2. Configure o MCP
@@ -82,8 +82,8 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, claims e alertas |
-| `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas e pausa |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims e alertas |
+| `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers e feedback |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
@@ -105,7 +105,7 @@ Controle:
 | Ferramenta | Comportamento |
 |---|---|
 | `aiw_pause` | pausa global ou por run |
-| `aiw_unpause` | remove somente a pausa global; não retoma runs — confirmação no OpenCode |
+| `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
 | `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |

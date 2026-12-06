@@ -17,7 +17,6 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
-	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
 	"github.com/donwellus/aiw/internal/runview"
@@ -1254,9 +1253,6 @@ func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 			return nil, invalidParams(err)
 		}
 	}
-	if !args.All && pause.Active(s.cfg.DataDir()) {
-		return toolError("pausa global ativa; use resume com all=true"), nil
-	}
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
 		return toolError("daemon não está ativo; inicie aiw daemon para processar operações assíncronas"), nil
@@ -1401,6 +1397,7 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 		"generated_at": built.GeneratedAt,
 		"root":         built.Root,
 		"paused":       built.Paused,
+		"control":      s.controlSnapshot(built.Paused),
 		"summary":      built.Summary,
 		"active":       active,
 		"claims":       built.Claims,

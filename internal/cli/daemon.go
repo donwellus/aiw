@@ -205,7 +205,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			executor := control.NewExecutor(cfg, store, ops, run, slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo})), cfg.Delivery.PREnabled())
+			executor := control.NewExecutor(cfg, store, ops, run, slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo})), p.Telemetry, cfg.Delivery.PREnabled())
 			execCtx, cancelExec := context.WithCancel(ctx)
 			var execWG sync.WaitGroup
 			execWG.Add(1)
