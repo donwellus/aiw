@@ -159,7 +159,7 @@ func processAlive(pid int) bool {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && !procfsAvailable() {
-			return true
+			return !childExited(pid)
 		}
 		return false
 	}
@@ -170,6 +170,12 @@ func processAlive(pid int) bool {
 func procfsAvailable() bool {
 	_, err := os.Stat("/proc")
 	return err == nil
+}
+
+func childExited(pid int) bool {
+	var status syscall.WaitStatus
+	wpid, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+	return err == nil && wpid == pid
 }
 
 func removeState(cfg *config.Config, targetPID int) (bool, string, error) {
