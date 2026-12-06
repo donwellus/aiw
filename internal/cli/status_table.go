@@ -138,7 +138,7 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
 	if statusHasError(rows) {
-		optional = append(optional, statusColumn{header: "ERRO", optional: "error", width: 8, value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
+		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
 	}
 	optional = append(optional,
 		statusColumn{Header: "RUN", Optional: "run", Width: 34, Value: func(row statusRow) string { return row.RunID }},
