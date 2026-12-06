@@ -2,6 +2,7 @@ package selfupdate
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,27 +13,62 @@ import (
 
 const aiwModule = "github.com/donwellus/aiw"
 
+const (
+	stateResolved = "resolved"
+	stateUnknown  = "unknown"
+	stateInactive = "inactive"
+)
+
 // Input reúne as dependências já resolvidas pelo chamador. O Probe é puro e
 // read-only: nenhuma ação de build, reinício ou atualização é executada.
 type Input struct {
-	Config        *config.Config
-	Daemon        control.DaemonInfo
-	DaemonActive  bool
+	Config       *config.Config
+	Daemon       control.DaemonInfo
+	DaemonActive bool
+
+	// Identidade do processo MCP coordinator (canônica).
+	CoordinatorVersion string
+	CoordinatorCommit  string
+
+	// Caminho explícito opcional do binário em disco. Vazio => precedência
+	// centralizada em resolveDiskBinaryPath.
+	DiskBinary string
+	// Executor do binário em disco. nil => realBinaryRunner.
+	BinaryRunner BinaryRunner
+
+	Runner  Runner // git, inalterado
+	AIWRepo string
+
+	// Deprecated: aliases de entrada de CoordinatorVersion/CoordinatorCommit.
+	// Usados somente quando os campos canônicos acima estão vazios.
 	BinaryVersion string
 	BinaryCommit  string
-	Runner        Runner
-	AIWRepo       string
 }
 
 // Status é o diagnóstico serializável da instalação do AIW. Os booleanos usam
 // ponteiro sem omitempty: null significa desconhecido e não pode ser confundido
 // com false.
 type Status struct {
+	// Aliases depreciados do coordinator (processo MCP).
 	BinaryVersion string `json:"binary_version,omitempty"`
 	BinaryCommit  string `json:"binary_commit,omitempty"`
+
+	CoordinatorVersion string `json:"coordinator_version,omitempty"`
+	CoordinatorCommit  string `json:"coordinator_commit,omitempty"`
+	CoordinatorState   string `json:"coordinator_state"`
+	CoordinatorReason  string `json:"coordinator_reason,omitempty"`
+
+	BinaryDiskVersion string `json:"binary_disk_version,omitempty"`
+	BinaryDiskCommit  string `json:"binary_disk_commit,omitempty"`
+	BinaryDiskPath    string `json:"binary_disk_path,omitempty"`
+	BinaryDiskState   string `json:"binary_disk_state"`
+	BinaryDiskReason  string `json:"binary_disk_reason,omitempty"`
+
 	DaemonVersion string `json:"daemon_version,omitempty"`
 	DaemonCommit  string `json:"daemon_commit,omitempty"`
 	DaemonActive  bool   `json:"daemon_active"`
+	DaemonState   string `json:"daemon_state"`
+	DaemonReason  string `json:"daemon_reason,omitempty"`
 
 	AIWCheckout     string `json:"aiw_checkout,omitempty"`
 	ConfiguredRepo  string `json:"configured_repo,omitempty"`
@@ -58,6 +94,10 @@ type Status struct {
 	DaemonOutdatedState  string `json:"daemon_outdated_state"`
 	DaemonOutdatedReason string `json:"daemon_outdated_reason,omitempty"`
 
+	CoordinatorOutdated       *bool  `json:"coordinator_outdated"`
+	CoordinatorOutdatedState  string `json:"coordinator_outdated_state"`
+	CoordinatorOutdatedReason string `json:"coordinator_outdated_reason,omitempty"`
+
 	NeedsBuild       *bool  `json:"needs_build"`
 	NeedsBuildState  string `json:"needs_build_state"`
 	NeedsBuildReason string `json:"needs_build_reason,omitempty"`
@@ -67,29 +107,48 @@ type Status struct {
 	NeedsRestartReason string `json:"needs_restart_reason,omitempty"`
 }
 
+// identity é a identidade resolvida de um dos três papéis (coordinator, binário
+// em disco ou daemon).
+type identity struct {
+	version string
+	commit  string
+	state   string // resolved | unknown | inactive
+	reason  string
+}
+
 // Probe nunca retorna erro de domínio: falhas de git, rede ou arquivo viram
 // estado "unknown" com motivo.
 func Probe(ctx context.Context, in Input) (status Status) {
 	defer func() {
 		if recover() != nil {
 			status = Status{
-				FetchState:          "skipped",
-				AIWUpdateState:      "unknown",
-				AIWUpdateReason:     "falha inesperada no diagnóstico",
-				OriginMainState:     "unknown",
-				OriginMainReason:    "falha inesperada no diagnóstico",
-				ConfigState:         "unknown",
-				ConfigReason:        "falha inesperada no diagnóstico",
-				DaemonOutdatedState: "unknown",
-				NeedsBuildState:     "unknown",
-				NeedsRestartState:   "unknown",
+				FetchState:               "skipped",
+				AIWUpdateState:           "unknown",
+				AIWUpdateReason:          "falha inesperada no diagnóstico",
+				OriginMainState:          "unknown",
+				OriginMainReason:         "falha inesperada no diagnóstico",
+				ConfigState:              "unknown",
+				ConfigReason:             "falha inesperada no diagnóstico",
+				CoordinatorState:         "unknown",
+				CoordinatorReason:        "falha inesperada no diagnóstico",
+				BinaryDiskState:          "unknown",
+				BinaryDiskReason:         "falha inesperada no diagnóstico",
+				DaemonState:              "unknown",
+				DaemonReason:             "falha inesperada no diagnóstico",
+				DaemonOutdatedState:      "unknown",
+				CoordinatorOutdatedState: "unknown",
+				NeedsBuildState:          "unknown",
+				NeedsRestartState:        "unknown",
 			}
 		}
 	}()
 
-	p := &prober{in: in, runner: in.Runner}
+	p := &prober{in: in, runner: in.Runner, binaryRunner: in.BinaryRunner}
 	if p.runner == nil {
 		p.runner = realRunner
+	}
+	if p.binaryRunner == nil {
+		p.binaryRunner = realBinaryRunner
 	}
 	if in.Config == nil {
 		p.cfg = &config.Config{}
@@ -100,36 +159,45 @@ func Probe(ctx context.Context, in Input) (status Status) {
 }
 
 type prober struct {
-	in     Input
-	cfg    *config.Config
-	runner Runner
-	status Status
+	in           Input
+	cfg          *config.Config
+	runner       Runner
+	binaryRunner BinaryRunner
+	status       Status
 }
 
 func (p *prober) run(ctx context.Context) Status {
 	p.status.ReferenceSource = "origin/main"
 	p.status.DaemonActive = p.in.DaemonActive
-	p.status.BinaryVersion = p.in.BinaryVersion
-	p.status.DaemonVersion = p.in.Daemon.Version
-
-	binaryCommit := strings.ToLower(strings.TrimSpace(p.in.BinaryCommit))
-	if binaryCommit == "" {
-		binaryCommit = CurrentCommit()
-	}
-	if binaryCommit == "" {
-		binaryCommit, _ = BinaryIdentity(p.in.BinaryVersion)
-	}
-	p.status.BinaryCommit = binaryCommit
-
-	daemonCommit := strings.ToLower(strings.TrimSpace(p.in.Daemon.Commit))
-	if daemonCommit == "" {
-		daemonCommit, _ = BinaryIdentity(p.in.Daemon.Version)
-	}
-	p.status.DaemonCommit = daemonCommit
 
 	checkout, configured, resolveReason := p.resolveCheckout()
 	p.status.AIWCheckout = checkout
 	p.status.ConfiguredRepo = configured
+
+	coordinator := p.resolveCoordinatorIdentity()
+	daemon := p.resolveDaemonIdentity()
+	diskPath, tried := p.resolveDiskBinaryPath(checkout)
+	disk := p.readDiskIdentity(ctx, checkout, diskPath, tried)
+
+	p.status.CoordinatorVersion = coordinator.version
+	p.status.CoordinatorCommit = coordinator.commit
+	p.status.CoordinatorState = coordinator.state
+	p.status.CoordinatorReason = coordinator.reason
+
+	p.status.BinaryDiskVersion = disk.version
+	p.status.BinaryDiskCommit = disk.commit
+	p.status.BinaryDiskPath = diskPath
+	p.status.BinaryDiskState = disk.state
+	p.status.BinaryDiskReason = disk.reason
+
+	p.status.DaemonVersion = daemon.version
+	p.status.DaemonCommit = daemon.commit
+	p.status.DaemonState = daemon.state
+	p.status.DaemonReason = daemon.reason
+
+	// Aliases depreciados iguais ao coordinator (processo MCP).
+	p.status.BinaryVersion = coordinator.version
+	p.status.BinaryCommit = coordinator.commit
 
 	aiwFetchErr := p.fetchAIW(ctx, checkout)
 	if checkout == "" {
@@ -147,18 +215,23 @@ func (p *prober) run(ctx context.Context) Status {
 		switch {
 		case err != nil || ref == "":
 			p.setUpdateUnknown("origin/main indisponível no checkout do AIW")
-		case binaryCommit == "":
+		case disk.state != stateResolved || disk.commit == "":
 			p.status.ReferenceCommit = ref
-			p.setUpdateUnknown("commit do binário atual indisponível")
+			reason := disk.reason
+			if reason == "" {
+				reason = "identidade do binário em disco indisponível"
+			}
+			p.setUpdateUnknown(reason)
 		default:
 			p.status.ReferenceCommit = ref
-			p.evaluateUpdate(ctx, checkout, binaryCommit, ref)
+			p.evaluateUpdate(ctx, checkout, disk.commit, ref)
 		}
 	}
 
 	p.evaluateOriginMain(ctx, checkout, aiwFetchErr)
 	p.evaluateConfig()
-	p.evaluateDaemonOutdated(binaryCommit, daemonCommit)
+	p.evaluateDaemonOutdated(disk, daemon)
+	p.evaluateCoordinatorOutdated(disk, coordinator)
 	p.evaluateNeedsRestart()
 	return p.status
 }
@@ -179,6 +252,133 @@ func (p *prober) resolveCheckout() (checkout, configured, reason string) {
 		return resolved, resolved, ""
 	}
 	return "", "", "checkout do AIW não configurado (defina self_update.repo ou AIW_SELF_REPO)"
+}
+
+func (p *prober) resolveCoordinatorIdentity() identity {
+	version := strings.TrimSpace(p.in.CoordinatorVersion)
+	if version == "" {
+		version = strings.TrimSpace(p.in.BinaryVersion)
+	}
+	commit := strings.ToLower(strings.TrimSpace(p.in.CoordinatorCommit))
+	if commit == "" {
+		commit = strings.ToLower(strings.TrimSpace(p.in.BinaryCommit))
+	}
+	if commit == "" {
+		commit = CurrentCommit()
+	}
+	if commit == "" {
+		commit, _ = BinaryIdentity(version)
+	}
+	commit = strings.ToLower(strings.TrimSpace(commit))
+	if commit == "" && version == "" {
+		return identity{state: stateUnknown, reason: "identidade do coordinator indisponível"}
+	}
+	return identity{version: version, commit: commit, state: stateResolved}
+}
+
+func (p *prober) resolveDaemonIdentity() identity {
+	if !p.in.DaemonActive {
+		return identity{state: stateInactive, reason: "daemon inativo/ausente (registro stale ignorado)"}
+	}
+	version := strings.TrimSpace(p.in.Daemon.Version)
+	commit := strings.ToLower(strings.TrimSpace(p.in.Daemon.Commit))
+	if commit == "" {
+		commit, _ = BinaryIdentity(version)
+	}
+	commit = strings.ToLower(strings.TrimSpace(commit))
+	if commit == "" && version == "" {
+		return identity{state: stateUnknown, reason: "identidade do daemon indisponível"}
+	}
+	return identity{version: version, commit: commit, state: stateResolved}
+}
+
+// resolveDiskBinaryPath escolhe o binário em disco pela precedência
+// DiskBinary > Daemon.Binary > checkout/bin/aiw > root/bin/aiw, deduplicando
+// por caminho absoluto. Devolve o primeiro arquivo regular existente e a lista
+// de caminhos tentados.
+func (p *prober) resolveDiskBinaryPath(checkout string) (string, []string) {
+	var candidates []string
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			abs = path
+		}
+		for _, existing := range candidates {
+			if existing == abs {
+				return
+			}
+		}
+		candidates = append(candidates, abs)
+	}
+	add(p.in.DiskBinary)
+	add(p.in.Daemon.Binary)
+	if checkout != "" {
+		add(filepath.Join(checkout, "bin", "aiw"))
+	}
+	if p.cfg.Root != "" {
+		add(filepath.Join(p.cfg.Root, "bin", "aiw"))
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() {
+			return candidate, candidates
+		}
+	}
+	return "", candidates
+}
+
+// readDiskIdentity executa <binary> version (read-only) e extrai o commit do
+// binário instalado em disco. Commits abreviados são expandidos via git no
+// checkout; sem checkout, a identidade fica unknown.
+func (p *prober) readDiskIdentity(ctx context.Context, checkout, binary string, tried []string) identity {
+	if binary == "" {
+		return identity{
+			state:  stateUnknown,
+			reason: "binário em disco ausente; caminhos tentados: " + triedList(tried),
+		}
+	}
+	execCtx, cancel := context.WithTimeout(ctx, VersionTimeout)
+	defer cancel()
+	output, err := p.binaryRunner(execCtx, checkout, binary, "version")
+	if err != nil {
+		reason := "execução do binário em disco falhou"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+			reason = "execução do binário em disco excedeu o timeout"
+		}
+		return identity{state: stateUnknown, reason: reason}
+	}
+	version := strings.TrimSpace(output)
+	token, _ := BinaryIdentity(version)
+	if token == "" {
+		return identity{version: version, state: stateUnknown, reason: "versão do binário em disco não contém commit"}
+	}
+	token = strings.ToLower(strings.TrimSpace(token))
+	if isFullCommit(token) {
+		return identity{version: version, commit: token, state: stateResolved}
+	}
+	if checkout == "" {
+		return identity{version: version, state: stateUnknown, reason: "commit abreviado sem checkout para expandir"}
+	}
+	expanded, err := revParse(ctx, p.runner, checkout, token)
+	if err != nil {
+		return identity{version: version, state: stateUnknown, reason: "não foi possível expandir o commit abreviado"}
+	}
+	expanded = strings.ToLower(strings.TrimSpace(expanded))
+	if !isFullCommit(expanded) {
+		return identity{version: version, state: stateUnknown, reason: "não foi possível expandir o commit abreviado"}
+	}
+	return identity{version: version, commit: expanded, state: stateResolved}
+}
+
+func triedList(tried []string) string {
+	if len(tried) == 0 {
+		return "nenhum"
+	}
+	return strings.Join(tried, ", ")
 }
 
 func moduleName(path string) string {
@@ -215,42 +415,42 @@ func (p *prober) setNeedsBuild(reason string) {
 	p.status.NeedsBuildReason = reason
 }
 
-func (p *prober) evaluateUpdate(ctx context.Context, dir, binaryCommit, referenceCommit string) {
-	binaryCommit = strings.ToLower(strings.TrimSpace(binaryCommit))
+func (p *prober) evaluateUpdate(ctx context.Context, dir, diskCommit, referenceCommit string) {
+	diskCommit = strings.ToLower(strings.TrimSpace(diskCommit))
 	referenceCommit = strings.ToLower(strings.TrimSpace(referenceCommit))
-	if sameCommit(binaryCommit, referenceCommit) {
+	if sameCommit(diskCommit, referenceCommit) {
 		p.setUpdateCurrent("")
 		return
 	}
-	if isFullCommit(binaryCommit) && isFullCommit(referenceCommit) {
-		refAhead, err := revListCount(ctx, p.runner, dir, binaryCommit, referenceCommit)
+	if isFullCommit(diskCommit) && isFullCommit(referenceCommit) {
+		refAhead, err := revListCount(ctx, p.runner, dir, diskCommit, referenceCommit)
 		if err != nil {
 			p.setUpdateUnknown("não foi possível comparar os commits")
 			return
 		}
-		binaryAhead, err := revListCount(ctx, p.runner, dir, referenceCommit, binaryCommit)
+		diskAhead, err := revListCount(ctx, p.runner, dir, referenceCommit, diskCommit)
 		if err != nil {
 			p.setUpdateUnknown("não foi possível comparar os commits")
 			return
 		}
 		switch {
-		case refAhead > 0 && binaryAhead == 0:
+		case refAhead > 0 && diskAhead == 0:
 			available := true
 			p.status.AIWUpdateAvailable = &available
 			p.status.AIWUpdateState = "available"
-			p.status.AIWUpdateReason = "binário atual é ancestral de origin/main do AIW"
+			p.status.AIWUpdateReason = "binário em disco é ancestral de origin/main do AIW"
 			needs := true
 			p.status.NeedsBuild = &needs
 			p.status.NeedsBuildState = "needed"
 			p.status.NeedsBuildReason = "existe atualização do AIW em origin/main"
-		case refAhead == 0 && binaryAhead >= 0:
+		case refAhead == 0 && diskAhead >= 0:
 			p.setUpdateCurrent("")
 		default:
-			p.setUpdateUnknown("histórico divergente entre binário e origin/main")
+			p.setUpdateUnknown("histórico divergente entre binário em disco e origin/main")
 		}
 		return
 	}
-	if commitPrefixMatch(binaryCommit, referenceCommit) {
+	if commitPrefixMatch(diskCommit, referenceCommit) {
 		p.setUpdateCurrent("")
 		return
 	}
@@ -364,12 +564,20 @@ func (p *prober) setConfigUnknown(reason string) {
 	p.status.ConfigReason = reason
 }
 
-func (p *prober) evaluateDaemonOutdated(binaryCommit, daemonCommit string) {
+func (p *prober) evaluateDaemonOutdated(disk, daemon identity) {
 	if !p.in.DaemonActive {
 		p.setDaemonOutdatedUnknown("daemon inativo/ausente (registro stale ignorado)")
 		return
 	}
-	different, known, reason := identitiesDiffer(binaryCommit, daemonCommit, p.in.BinaryVersion, p.in.Daemon.Version)
+	if disk.state != stateResolved {
+		p.setDaemonOutdatedUnknown("binário em disco indisponível: " + disk.reason)
+		return
+	}
+	if daemon.state != stateResolved {
+		p.setDaemonOutdatedUnknown(daemon.reason)
+		return
+	}
+	different, known, reason := identitiesDiffer(disk.commit, daemon.commit, disk.version, daemon.version)
 	if !known {
 		p.setDaemonOutdatedUnknown(reason)
 		return
@@ -378,7 +586,7 @@ func (p *prober) evaluateDaemonOutdated(binaryCommit, daemonCommit string) {
 	p.status.DaemonOutdated = &value
 	if different {
 		p.status.DaemonOutdatedState = "outdated"
-		p.status.DaemonOutdatedReason = "daemon usa identidade diferente do binário atual"
+		p.status.DaemonOutdatedReason = "daemon usa identidade diferente do binário em disco"
 		return
 	}
 	p.status.DaemonOutdatedState = "current"
@@ -390,6 +598,36 @@ func (p *prober) setDaemonOutdatedUnknown(reason string) {
 	p.status.DaemonOutdatedReason = reason
 }
 
+func (p *prober) evaluateCoordinatorOutdated(disk, coordinator identity) {
+	if disk.state != stateResolved {
+		p.setCoordinatorOutdatedUnknown("binário em disco indisponível: " + disk.reason)
+		return
+	}
+	if coordinator.state != stateResolved {
+		p.setCoordinatorOutdatedUnknown(coordinator.reason)
+		return
+	}
+	different, known, reason := identitiesDiffer(disk.commit, coordinator.commit, disk.version, coordinator.version)
+	if !known {
+		p.setCoordinatorOutdatedUnknown(reason)
+		return
+	}
+	value := different
+	p.status.CoordinatorOutdated = &value
+	if different {
+		p.status.CoordinatorOutdatedState = "outdated"
+		p.status.CoordinatorOutdatedReason = "coordinator usa identidade diferente do binário em disco"
+		return
+	}
+	p.status.CoordinatorOutdatedState = "current"
+}
+
+func (p *prober) setCoordinatorOutdatedUnknown(reason string) {
+	p.status.CoordinatorOutdated = nil
+	p.status.CoordinatorOutdatedState = "unknown"
+	p.status.CoordinatorOutdatedReason = reason
+}
+
 func (p *prober) evaluateNeedsRestart() {
 	outdated := p.status.DaemonOutdated
 	changed := p.status.ConfigChanged
@@ -399,7 +637,7 @@ func (p *prober) evaluateNeedsRestart() {
 		p.status.NeedsRestartState = "needed"
 		var reasons []string
 		if outdated != nil && *outdated {
-			reasons = append(reasons, "daemon usa identidade diferente do binário atual")
+			reasons = append(reasons, "daemon usa identidade diferente do binário em disco")
 		}
 		if changed != nil && *changed {
 			reasons = append(reasons, "config mudou desde o start do daemon")
@@ -440,7 +678,7 @@ func identitiesDiffer(binaryCommit, daemonCommit, binaryVersion, daemonVersion s
 	binaryNorm := normalizeVersion(binaryVersion)
 	daemonNorm := normalizeVersion(daemonVersion)
 	if binaryNorm == "" || daemonNorm == "" {
-		return false, false, "identidade do binário/daemon indisponível"
+		return false, false, "identidade indisponível para comparação"
 	}
 	if binaryNorm == daemonNorm {
 		return false, true, ""
