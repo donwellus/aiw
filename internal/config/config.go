@@ -378,9 +378,32 @@ func Load(root, explicitPath string) (*Config, error) {
 		return cfg, nil
 	}
 
+	parsed, err := ParseBytes(absRoot, data)
+	if err != nil {
+		return nil, fmt.Errorf("config inválida em %s: %w", path, err)
+	}
+	parsed.Path = path
+	return parsed, nil
+}
+
+// ParseBytes interpreta um config YAML bruto aplicando expansão de ambiente,
+// defaults e validação. Não grava nada em disco.
+func ParseBytes(root string, data []byte) (*Config, error) {
+	if root == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		root = wd
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{Root: absRoot}
 	expanded := os.ExpandEnv(string(data))
 	if err := yaml.Unmarshal([]byte(expanded), cfg); err != nil {
-		return nil, fmt.Errorf("config inválida em %s: %w", path, err)
+		return nil, fmt.Errorf("config inválida: %w", err)
 	}
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {

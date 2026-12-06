@@ -241,7 +241,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `shell` e `subagent`.
 - Leitura: `aiw_situation`, `aiw_status`, `aiw_report`, `aiw_runs`,
   `aiw_run_show`, `aiw_events`, `aiw_diff`, `aiw_daemon_status`, `aiw_operations`,
-  `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`.
+  `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`,
+  `aiw_config_get`, `aiw_config_preview`.
+- Configuração: `aiw_config_get`/`aiw_config_preview` são leitura;
+  `aiw_config_apply` exige `preview_id`, `confirm=true`, motivo e confirmação no
+  OpenCode. O restart do daemon é uma etapa separada via `aiw_daemon_restart`.
 - `aiw_status` inclui `needs_approval` na lista ativa, com autor e motivo.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   `needs_approval` (autor/motivo) e demais buckets,
@@ -613,6 +617,37 @@ intake:
 ```
 
 Precedência de engine: `--engine` > `stages.<estágio>.engine` > `defaults.engine`.
+
+### Alteração de config validada (`aiw config`)
+
+O coordinator pode alterar apenas campos operacionais do `.aiw/config.yaml` por
+uma API tipada, validada e auditável. O config de uma worktree AIW é sempre
+redirecionado para a raiz principal; editar o config de uma worktree é proibido.
+
+```bash
+aiw config get                     # YAML redigido + path/hash/daemon/restart
+aiw config get --json
+aiw config preview --set delivery.pr=true --set defaults.workers=3
+aiw config preview --patch - < patch.json
+aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta workers"
+```
+
+- `preview` mostra diff, hashes, `preview_id`, `restart_required`, runs ativas e
+  avisos, sem alterar o arquivo. O preview expira em 30 minutos e é de uso único.
+- `apply` exige `preview_id`, `confirm` e motivo; grava backup em
+  `.aiw/control/config/backups/` e auditoria em `.aiw/control/config/changes/`,
+  usa lock em `.aiw/control/config/apply.lock` e escrita atômica. Comentários do
+  YAML são preservados.
+- O apply **não** reinicia o daemon. Use `aiw daemon restart` ou
+  `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
+  em execução ainda usa o hash antigo.
+- Allowlist resumida: `delivery.*` operacional, `defaults.workers/budget_usd/
+  timeout/max_*`/`claim_ttl`, `workspace.gates.<intake|spec|plan|review>` e
+  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`, `sources.*`,
+  `intake.*`, `default_source`, `defaults.engine`, `workspace.default_repo/
+  test_commands/max_test_concurrency/repo_map` e segredos são rejeitados.
+- No MCP, use `aiw_config_get`, `aiw_config_preview` e `aiw_config_apply`.
+  Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
 
 ### MCP para agentes
 

@@ -248,6 +248,22 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"inputSchema": issueDraftSchema(false),
 			"annotations": readOnly,
 		},
+		{
+			"name":        "config_get",
+			"title":       "Ler config redigido",
+			"description": "Retorna o config atual redigido, com path, hash, estado do daemon e restart_required.",
+			"inputSchema": objectSchema(map[string]any{}),
+			"annotations": readOnly,
+		},
+		{
+			"name":        "config_preview",
+			"title":       "Prévia de alteração do config",
+			"description": "Valida um patch tipado do config e retorna diff, hashes, runs ativas e restart_required sem aplicar nada.",
+			"inputSchema": objectSchema(map[string]any{
+				"set": map[string]any{"type": "object", "additionalProperties": true, "description": "Mapa path → valor"},
+			}, "set"),
+			"annotations": readOnly,
+		},
 	}
 	if !allowWrite {
 		return tools
@@ -450,6 +466,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			}, "operation_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
+		map[string]any{
+			"name":        "config_apply",
+			"title":       "Aplicar alteração do config",
+			"description": "Aplica um preview do config com lock, backup e auditoria. Exige preview_id, confirm=true e motivo. O restart é separado via daemon_restart.",
+			"inputSchema": objectSchema(map[string]any{
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por config_preview"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirmação explícita do apply"},
+				"reason":     map[string]any{"type": "string", "description": "Motivo da alteração"},
+			}, "preview_id", "confirm", "reason"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
+		},
 	)
 }
 
@@ -595,6 +622,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolClean(ctx, params.Arguments, true)
 	case "operation_cancel":
 		return s.toolOperationCancel(params.Arguments)
+	case "config_get":
+		return s.toolConfigGet()
+	case "config_preview":
+		return s.toolConfigPreview(params.Arguments)
+	case "config_apply":
+		return s.toolConfigApply(params.Arguments)
 	default:
 		return nil, &rpcError{Code: -32602, Message: "unknown tool", Data: params.Name}
 	}
@@ -602,7 +635,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
 		return true
 	default:
 		return false
