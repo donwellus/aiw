@@ -45,7 +45,6 @@ func NewRoot() *cobra.Command {
 		newWorkCommand(opts),
 		newDaemonCommand(opts),
 		newPauseCommand(opts),
-		newUnpauseCommand(opts),
 		newCancelCommand(opts),
 		newEvalCommand(opts),
 		newReleaseCommand(opts),
@@ -65,6 +64,10 @@ func NewRoot() *cobra.Command {
 	return root
 }
 
+// load resolve a raiz para o caminho canônico do repositório principal (via
+// worktree.CanonicalProjectRoot) e carrega a config a partir dele, remapeando
+// a config explícita do worktree para o arquivo correspondente no repo
+// principal quando aplicável.
 func (o *rootOptions) load() (*config.Config, error) {
 	root := o.root
 	if root == "" {

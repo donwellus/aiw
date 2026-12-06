@@ -17,6 +17,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pause"
@@ -48,6 +49,7 @@ type Options struct {
 	OnDelivery       func(*RunState) error
 	SyncBase         bool
 	AllowNeedsInput  bool
+	ResumeMode       bool
 }
 
 type Result struct {
@@ -64,12 +66,21 @@ type Result struct {
 }
 
 type Pipeline struct {
-	Cfg       *config.Config
-	Sources   *sources.Registry
-	Engines   *engine.Registry
-	Telemetry telemetry.Client
-	Log       *slog.Logger
-	Limiter   *engine.Limiter
+	Cfg           *config.Config
+	Sources       *sources.Registry
+	Engines       *engine.Registry
+	Telemetry     telemetry.Client
+	Log           *slog.Logger
+	Limiter       *engine.Limiter
+	CI            ci.LogProvider
+	CheckProvider CIProvider
+}
+
+func (p *Pipeline) ciProvider() ci.LogProvider {
+	if p.CI != nil {
+		return p.CI
+	}
+	return ci.NewGitHubProvider()
 }
 
 func New(cfg *config.Config) *Pipeline {
@@ -158,11 +169,9 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
 	opts.SyncBase = true
+	opts.ResumeMode = true
 	_ = os.Remove(filepath.Join(dir, PauseMarker))
 	_ = os.Remove(filepath.Join(dir, CancelMarker))
-	if _, err := os.Stat(run.Worktree); err != nil {
-		return nil, fmt.Errorf("worktree %s não encontrada: %w", run.Worktree, err)
-	}
 	if opts.EngineOverride == "" {
 		opts.EngineOverride = run.EngineOverride
 	}
@@ -177,6 +186,9 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 		opts.CreatePR = false
 	}
 	run.CreatePR = opts.CreatePR
+	if _, err := os.Stat(run.Worktree); err != nil {
+		return p.resumeWithoutWorktree(ctx, run, opts, dir)
+	}
 	run.Status = "running"
 	run.Error = ""
 	if err := saveRun(run, dir); err != nil {
@@ -184,6 +196,44 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	}
 	appendEvent(dir, "run.resume", map[string]any{"stage": run.Stage})
 	return p.runPipeline(ctx, run, opts)
+}
+
+func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opts Options, dir string) (*Result, error) {
+	merged := run.PRMerged
+	state := ""
+	if !merged && strings.TrimSpace(run.PRURL) != "" {
+		status, err := p.checkProvider().Checks(ctx, run)
+		if err == nil {
+			state = status.State
+			merged = strings.EqualFold(status.State, "MERGED")
+		}
+	}
+	if strings.TrimSpace(run.PRURL) != "" && !merged && state == "" {
+		state = "desconhecido"
+	}
+	if merged {
+		now := time.Now().UTC()
+		run.PRMerged = true
+		if run.MergedAt.IsZero() {
+			run.MergedAt = now
+		}
+		if run.Delivery == nil {
+			run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", ExternalID: prNumberFromURL(run.PRURL), URL: run.PRURL, Branch: run.Branch}
+		}
+		run.Delivery.Status = "merged"
+		if run.Delivery.MergedAt.IsZero() {
+			run.Delivery.MergedAt = now
+		}
+		run.Status = "running"
+		run.Error = ""
+		p.save(run, dir)
+		if err := p.markMergedRun(run, "worktree_missing_pr_merged"); err != nil {
+			return nil, err
+		}
+		p.writeBack(ctx, run, nil, opts)
+		return p.result(run, "concluída"), nil
+	}
+	return nil, fmt.Errorf("worktree %s ausente e PR %s não está MERGED (estado=%s)", run.Worktree, run.PRURL, state)
 }
 
 func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options) (*Result, error) {
@@ -294,9 +344,16 @@ func (p *Pipeline) syncBaseIfNeeded(ctx context.Context, run *RunState, trace te
 	if !opts.SyncBase {
 		return nil
 	}
-	if !IsPreImplementationStage(run.Stage) {
-		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "estágio pós-implementação"})
-		return nil
+	return p.syncBaseWorktree(ctx, run, trace, opts, budget, !IsPreImplementationStage(run.Stage))
+}
+
+func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, postImplementation bool) error {
+	if _, err := os.Stat(run.Worktree); err != nil {
+		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "worktree_missing"})
+		if postImplementation {
+			return nil
+		}
+		return fmt.Errorf("%w: worktree %s ausente: %v", ErrNeedsInput, run.Worktree, err)
 	}
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
 	changed, err := wt.Changed(ctx)
@@ -309,6 +366,10 @@ func (p *Pipeline) syncBaseIfNeeded(ctx context.Context, run *RunState, trace te
 		base.LastError = "worktree com alterações não commitadas"
 		base.UpdatedAt = time.Now().UTC()
 		p.save(run, p.runDir(run))
+		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "dirty_worktree"})
+		if postImplementation {
+			return nil
+		}
 		return fmt.Errorf("%w: %s", ErrNeedsInput, base.LastError)
 	}
 
@@ -1134,6 +1195,11 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		}
 	}
 
+	if err := p.ensureBaseInBranch(ctx, run, wt, trace, opts, budget); err != nil {
+		span.End(nil, err)
+		return err
+	}
+
 	driver := p.sourceDriver(run)
 	if driver == "github" && (opts.CreatePR || run.CreatePR) {
 		if run.PRURL == "" {
@@ -1143,7 +1209,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 			}
 		}
 		if p.autoMerge() {
-			if err := p.awaitAndMergePR(ctx, run, trace, budget); err != nil {
+			if err := p.awaitAndMergePR(ctx, run, trace, budget, opts.ResumeMode); err != nil {
 				span.End(nil, err)
 				return err
 			}
@@ -1176,14 +1242,17 @@ func (p *Pipeline) autoMerge() bool {
 }
 
 type prCheck struct {
-	TypeName   string `json:"__typename"`
-	Name       string `json:"name"`
-	Context    string `json:"context"`
-	Status     string `json:"status"`
-	State      string `json:"state"`
-	Conclusion string `json:"conclusion"`
-	DetailsURL string `json:"detailsUrl"`
-	TargetURL  string `json:"targetUrl"`
+	TypeName    string `json:"__typename"`
+	Name        string `json:"name"`
+	Context     string `json:"context"`
+	Status      string `json:"status"`
+	State       string `json:"state"`
+	Conclusion  string `json:"conclusion"`
+	DetailsURL  string `json:"detailsUrl"`
+	TargetURL   string `json:"targetUrl"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	CompletedAt string `json:"completed_at,omitempty"`
 }
 
 type prStatus struct {
@@ -1194,10 +1263,11 @@ type prStatus struct {
 	HeadRefName      string    `json:"headRefName"`
 	ReviewDecision   string    `json:"reviewDecision"`
 	HeadRefOid       string    `json:"headRefOid"`
+	BaseRefOid       string    `json:"baseRefOid,omitempty"`
 	StatusChecks     []prCheck `json:"statusCheckRollup"`
 }
 
-func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64) error {
+func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool) error {
 	poll := p.Cfg.Delivery.CIPollInterval.Std()
 	if poll <= 0 {
 		poll = 10 * time.Second
@@ -1218,19 +1288,38 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 		TaskID:     run.Task.ExternalID,
 	}
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
-	fixedHead := ""
-	if run.CIFix != nil {
-		fixedHead = strings.TrimSpace(run.CIFix.LastHead)
-	}
+	provider := p.checkProvider()
+	seenHeads := map[string]bool{}
 	p.setDeliveryStatus(run, "waiting_ci")
 
 retry:
 	for {
-		status, err := p.readPRStatus(ctx, run.PRURL)
+		status, err := provider.Checks(ctx, run)
 		if err != nil {
 			return err
 		}
-		if !staleHead(status, fixedHead) && p.resolveConflictsEnabled() && prHasConflict(status) {
+		external, err := p.reconcileHead(ctx, run, status, seenHeads)
+		if err != nil {
+			return err
+		}
+		if external {
+			continue
+		}
+		currentHead := ""
+		if run.CIFix != nil {
+			currentHead = strings.TrimSpace(run.CIFix.LastHead)
+		}
+		if resume && !strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
+			recheck, perr := p.applyResumePolicy(ctx, run, status, trace)
+			if perr != nil {
+				return perr
+			}
+			if recheck {
+				wt.BaseCommit = run.BaseCommit
+				continue
+			}
+		}
+		if !staleHead(status, currentHead) && p.resolveConflictsEnabled() && prHasConflict(status) {
 			p.setDeliveryStatus(run, "resolving_conflict")
 			handled, err := p.resolveMergeConflict(ctx, run, trace, wt, status, budget)
 			if err != nil {
@@ -1238,7 +1327,7 @@ retry:
 			}
 			if handled {
 				if head, err := wt.Head(ctx); err == nil {
-					fixedHead = head
+					p.setPushedHead(ctx, run, head)
 				}
 				p.setDeliveryStatus(run, "waiting_ci")
 				continue
@@ -1256,7 +1345,7 @@ retry:
 			if outcome.Handled {
 				if outcome.Fixed {
 					if head, err := wt.Head(ctx); err == nil {
-						fixedHead = head
+						p.setPushedHead(ctx, run, head)
 					}
 				}
 				continue
@@ -1265,9 +1354,16 @@ retry:
 				status.ReviewDecision = review.Decision
 			}
 		}
-		if fixedHead != "" && status.State != "MERGED" && status.HeadRefOid != fixedHead {
+		currentHead = ""
+		if run.CIFix != nil {
+			currentHead = strings.TrimSpace(run.CIFix.LastHead)
+		}
+		if staleHead(status, currentHead) {
 			status.Mergeable = "UNKNOWN"
 			p.setDeliveryStatus(run, "waiting_ci")
+			if time.Now().After(deadline) {
+				return p.pauseHeadSync(ctx, run, currentHead, status.HeadRefOid)
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -1279,23 +1375,64 @@ retry:
 			p.setDeliveryStatus(run, "remediating")
 			fixed, fixErr := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
 			if fixErr != nil {
+				if errors.Is(fixErr, ErrCITransient) {
+					p.setDeliveryStatus(run, "waiting_ci")
+					if time.Now().After(deadline) {
+						reason := p.ciTimeoutReason(run, failures[0])
+						return p.pauseCIFixKind(run, checkName(failures[0]), "timeout", reason, "")
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(poll):
+					}
+					continue
+				}
 				return fixErr
 			}
 			if fixed {
-				if run.CIFix != nil && run.CIFix.LastHead != "" {
-					fixedHead = run.CIFix.LastHead
-				} else if head, err := wt.RevParse(ctx, "HEAD"); err == nil {
-					fixedHead = strings.TrimSpace(head)
+				head := ""
+				if run.CIFix != nil {
+					head = strings.TrimSpace(run.CIFix.LastHead)
 				}
+				if head == "" {
+					if resolved, err := wt.RevParse(ctx, "HEAD"); err == nil {
+						head = strings.TrimSpace(resolved)
+					}
+				}
+				p.setPushedHead(ctx, run, head)
 				p.setDeliveryStatus(run, "waiting_ci")
 				continue
 			}
 		}
 		ready, pending, reason := p.evaluatePRStatus(status)
 		if reason != "" {
-			if strings.HasPrefix(reason, "check ") {
-				check := strings.TrimSuffix(strings.TrimPrefix(reason, "check "), " falhou")
-				return p.pauseCIFix(run, check, reason, "")
+			if strings.HasPrefix(reason, "check ") && strings.HasSuffix(reason, " falhou") {
+				name := strings.TrimSuffix(strings.TrimPrefix(reason, "check "), " falhou")
+				check, _ := findStatusCheck(status, name)
+				res, capErr := p.captureCIFailureLog(ctx, run, check)
+				switch {
+				case capErr == nil:
+					return p.pauseCIFixKind(run, name, "blocked", reason, res.Log)
+				case errors.Is(capErr, ci.ErrTransient):
+					p.setDeliveryStatus(run, "waiting_ci")
+					if time.Now().After(deadline) {
+						timeoutReason := p.ciTimeoutReason(run, check)
+						return p.pauseCIFixKind(run, name, "timeout", timeoutReason, "")
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(poll):
+					}
+					continue
+				case errors.Is(capErr, ci.ErrPermanent):
+					return p.pauseCIFixKind(run, name, "permanent",
+						"não foi possível obter o log do CI (permanente): "+capErr.Error(), "")
+				default:
+					return p.pauseCIFixKind(run, name, "blocked",
+						reason+" (log indisponível: "+capErr.Error()+")", "")
+				}
 			}
 			return fmt.Errorf("%w: entrega bloqueada: %s", ErrDeliveryPending, reason)
 		}
@@ -1333,12 +1470,25 @@ retry:
 	if err != nil {
 		return err
 	}
-	status, err := p.readPRStatus(ctx, run.PRURL)
+	status, err := provider.Checks(ctx, run)
 	if err != nil {
 		release()
 		return err
 	}
-	if fixedHead != "" && status.State != "MERGED" && status.HeadRefOid != "" && status.HeadRefOid != fixedHead {
+	external, err := p.reconcileHead(ctx, run, status, seenHeads)
+	if err != nil {
+		release()
+		return err
+	}
+	if external {
+		release()
+		goto retry
+	}
+	currentHead := ""
+	if run.CIFix != nil {
+		currentHead = strings.TrimSpace(run.CIFix.LastHead)
+	}
+	if staleHead(status, currentHead) {
 		status.Mergeable = "UNKNOWN"
 	}
 	ready, _, reason := p.evaluatePRStatus(status)
@@ -1376,7 +1526,7 @@ retry:
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		merged, _ := p.readPRStatus(ctx, run.PRURL)
+		merged, _ := provider.Checks(ctx, run)
 		if merged.State != "MERGED" {
 			release()
 			return fmt.Errorf("%w: merge do PR: %v: %s", ErrDeliveryPending, err, strings.TrimSpace(stderr.String()))
@@ -1406,17 +1556,29 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 		return fmt.Errorf("run %s não tem PR", runID)
 	}
 	if run.PRMerged {
-		return p.markMergedRun(run)
+		return p.markMergedRun(run, "manual")
+	}
+	if status, err := p.checkProvider().Checks(ctx, run); err == nil && strings.EqualFold(status.State, "MERGED") {
+		now := time.Now().UTC()
+		run.PRMerged = true
+		if run.MergedAt.IsZero() {
+			run.MergedAt = now
+		}
+		return p.markMergedRun(run, "pr_merged")
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge"})
 	defer trace.End(map[string]any{"run_id": run.ID, "pr_url": run.PRURL}, nil)
-	if err := p.awaitAndMergePR(ctx, run, trace, 0); err != nil {
+	if err := p.awaitAndMergePR(ctx, run, trace, 0, true); err != nil {
 		return err
 	}
-	return p.markMergedRun(run)
+	return p.markMergedRun(run, "pr_merged")
 }
 
-func (p *Pipeline) markMergedRun(run *RunState) error {
+func (p *Pipeline) markMergedRun(run *RunState, reasons ...string) error {
+	reason := ""
+	if len(reasons) > 0 {
+		reason = reasons[0]
+	}
 	run.Status = "succeeded"
 	run.Stage = "done"
 	run.Error = ""
@@ -1434,12 +1596,15 @@ func (p *Pipeline) markMergedRun(run *RunState) error {
 		return err
 	}
 	p.mirror(run)
-	appendEvent(p.runDir(run), "run.succeeded", map[string]any{"pr_url": run.PRURL, "manual": true})
+	if reason == "" {
+		reason = "manual"
+	}
+	appendEvent(p.runDir(run), "run.succeeded", map[string]any{"pr_url": run.PRURL, "manual": true, "reason": reason})
 	return nil
 }
 
 func (p *Pipeline) readPRStatus(ctx context.Context, prURL string) (prStatus, error) {
-	cmd := exec.CommandContext(ctx, "gh", "pr", "view", prURL, "--json", "state,mergeable,mergeStateStatus,baseRefName,headRefName,reviewDecision,headRefOid,statusCheckRollup")
+	cmd := exec.CommandContext(ctx, "gh", "pr", "view", prURL, "--json", "state,mergeable,mergeStateStatus,baseRefName,headRefName,reviewDecision,headRefOid,baseRefOid,statusCheckRollup")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1864,7 +2029,7 @@ func (p *Pipeline) mirror(run *RunState) {
 		run.Artifacts[rel] = filepath.Join(dest, rel)
 		return nil
 	})
-	if err != nil {
+	if err != nil && p.Log != nil {
 		p.Log.Warn("falha ao espelhar artefatos", "error", err)
 	}
 }
@@ -1951,7 +2116,7 @@ func (p *Pipeline) pauseRequested(runDir string, opts Options) bool {
 }
 
 func (p *Pipeline) save(run *RunState, dir string) {
-	if err := saveRun(run, dir); err != nil {
+	if err := saveRun(run, dir); err != nil && p.Log != nil {
 		p.Log.Warn("falha ao salvar run.json", "error", err)
 	}
 }

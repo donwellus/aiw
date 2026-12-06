@@ -70,6 +70,7 @@ type Defaults struct {
 	MaxReviewRounds int      `yaml:"max_review_rounds"`
 	MaxGateRounds   int      `yaml:"max_gate_rounds"`
 	Workers         int      `yaml:"workers"`
+	ControlWorkers  int      `yaml:"control_workers"`
 	ClaimTTL        Duration `yaml:"claim_ttl"`
 }
 
@@ -130,12 +131,25 @@ type DeliveryConfig struct {
 	MaxFixRounds      int      `yaml:"max_fix_rounds"`
 	CIFix             *bool    `yaml:"ci_fix"`
 	CIFixChecks       []string `yaml:"ci_fix_checks"`
+	CIFixTestFiles    []string `yaml:"ci_fix_test_files"`
 	MaxCIFixRounds    int      `yaml:"max_ci_fix_rounds"`
 	MergeConcurrency  int      `yaml:"merge_concurrency"`
 	ExternalReview    string   `yaml:"external_review"`
 	ExternalReply     string   `yaml:"external_reply"`
 	ResolveConflicts  string   `yaml:"resolve_conflicts"`
 	ConflictMaxRounds int      `yaml:"conflict_max_rounds"`
+	ResumePolicy      string   `yaml:"resume_policy"`
+}
+
+// ResumePolicyValue normaliza delivery.resume_policy. Valores desconhecidos
+// caem no default conservador "refresh".
+func (d DeliveryConfig) ResumePolicyValue() string {
+	switch strings.ToLower(strings.TrimSpace(d.ResumePolicy)) {
+	case "off", "wait", "rerun", "refresh":
+		return strings.ToLower(strings.TrimSpace(d.ResumePolicy))
+	default:
+		return "refresh"
+	}
 }
 
 func (d DeliveryConfig) PREnabled() bool {
@@ -157,6 +171,10 @@ func (d DeliveryConfig) CIFixEnabled() bool {
 		return false
 	}
 	return *d.CIFix
+}
+
+type SelfUpdateConfig struct {
+	Repo string `yaml:"repo"`
 }
 
 type IntakeConfig struct {
@@ -324,6 +342,7 @@ type Config struct {
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
+	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 
 	Path string `yaml:"-"`
 	Root string `yaml:"-"`
@@ -419,6 +438,9 @@ func (c *Config) applyDefaults() {
 	if c.Defaults.Workers == 0 {
 		c.Defaults.Workers = 2
 	}
+	if c.Defaults.ControlWorkers <= 0 {
+		c.Defaults.ControlWorkers = 1
+	}
 	if c.Defaults.ClaimTTL == 0 {
 		c.Defaults.ClaimTTL = Duration(2 * time.Hour)
 	}
@@ -511,6 +533,9 @@ func (c *Config) applyDefaults() {
 	if c.Delivery.ConflictMaxRounds == 0 {
 		c.Delivery.ConflictMaxRounds = 2
 	}
+	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
+		c.Delivery.ResumePolicy = "refresh"
+	}
 }
 
 func (c *Config) Validate() error {
@@ -566,6 +591,17 @@ func (c *Config) Validate() error {
 	case "auto", "off":
 	default:
 		return fmt.Errorf("delivery.resolve_conflicts inválido %q (use auto ou off)", c.Delivery.ResolveConflicts)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.ResumePolicy)) {
+	case "off", "wait", "rerun", "refresh":
+	default:
+		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
+	}
+	if err := validateCheckPatterns(c.Delivery.CIFixChecks); err != nil {
+		return err
+	}
+	if err := validateCIFixTestPatterns(c.Delivery.CIFixTestFiles); err != nil {
+		return err
 	}
 	return nil
 }
