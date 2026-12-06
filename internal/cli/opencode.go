@@ -34,6 +34,11 @@ func newOpencodeCommand(opts *rootOptions) *cobra.Command {
 				state = "já estava atualizado"
 			}
 			fmt.Fprintf(out, "agente: %s (%s)\n", result.AgentPath, state)
+			instructionsState := "atualizado"
+			if !result.InstructionsChanged {
+				instructionsState = "já estava atualizado"
+			}
+			fmt.Fprintf(out, "instruções: %s (%s)\n", result.InstructionsPath, instructionsState)
 			configState := "criado/atualizado"
 			if !result.ConfigChanged {
 				configState = "preservado"
@@ -43,7 +48,7 @@ func newOpencodeCommand(opts *rootOptions) *cobra.Command {
 				fmt.Fprintf(out, "%s\n", result.Message)
 			}
 			if !global {
-				fmt.Fprintln(out, "commite .opencode/agents/aiw-coordinator.md e opencode.jsonc no repositório")
+				fmt.Fprintln(out, "commite .opencode/agents/aiw-coordinator.md, .opencode/aiw-agents.md e opencode.jsonc no repositório")
 			}
 			return nil
 		},

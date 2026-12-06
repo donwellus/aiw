@@ -238,8 +238,14 @@ aiw daemon start --workers 2 --interval 60s # background
 aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 ```
 
-- O coordenador recomendado é um agente primário do OpenCode negando `edit`,
-  `shell` e `subagent`.
+- Três perfis: **Plan** e **Build** são as "mãos" (mantêm `bash`/`edit`/`webfetch`
+  e MCPs gerais) e só **leem** o AIW pelas tools read-only; **AIW-Coordinator**
+  opera o control plane (`aiw_*` + leitura de arquivos) negando `edit`, `bash` e
+  `subagent`. Pedidos de fluxo em Plan/Build recebem o redirect literal
+  **"use o AIW-Coordinator"**.
+- Handoff: Plan/Build produzem `investigation.md`, `issue-draft.json` e
+  `evidence/`; o coordinator faz `aiw_prepare_issue` (preview) → confirmação →
+  `aiw_create_issue`, com `attachments`.
 - Leitura: `aiw_situation`, `aiw_status`, `aiw_report`, `aiw_runs`,
   `aiw_run_show`, `aiw_events`, `aiw_diff`, `aiw_daemon_status`, `aiw_operations`,
   `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`,
@@ -260,11 +266,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `pull` do projeto. Nenhuma ação de build, reinício ou atualização é
   automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
-  clean, create_issue, close_issue, approve_issue, hold/unhold, set_dependencies, merge,
-  daemon_start e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
-  `set_dependencies`, `ignore_visual_reference`, `daemon_start` e
-  `daemon_restart` pedem confirmação no OpenCode; `clean_apply` também exige
-  `confirm=true`.
+  clean, create_issue, close_issue, approve_issue, hold/unhold, set_dependencies,
+  sync_branch, merge, daemon_start, daemon_stop e daemon_restart. `refine`,
+  `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`, `release`,
+  `clean_apply`, `config_apply`, `sync_branch`, `close_issue`, `approve_issue`,
+  `create_issue`, `approve`, `answer` e `ci_decision` pedem confirmação no
+  OpenCode; `pause`, `resume`, `cancel`, `operation_cancel`, `hold`, `unhold`,
+  `set_dependencies` e `ignore_visual_reference` são diretos. `clean_apply` e
+  `config_apply` também exigem `confirm=true`.
 - `aiw_create_issue` cria na fonte ativa do daemon. O coordinator recebe o
   pedido em texto livre, estrutura os campos, chama `aiw_prepare_issue` e só
   cria com o `preview_id`; o draft exato fica no cache do MCP, sem reenviar os
@@ -330,7 +339,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   resposta com `aiw_answer` e enfileira um rerun.
 - Workers continuam sendo runs do pipeline em worktrees isolados; o coordenador
   nunca trabalha nas tarefas.
-- Setup do coordinator: `aiw opencode install`; detalhes em
+- Setup: `aiw opencode install` grava `.opencode/agents/aiw-coordinator.md`,
+  `.opencode/aiw-agents.md` (instruções de redirect/handoff) e o
+  `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
   [docs/coordinator.md](docs/coordinator.md).
 - Ainda não expostos: prioridade e notificações proativas; dependências são
   same-source.

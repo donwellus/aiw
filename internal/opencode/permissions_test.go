@@ -1,0 +1,332 @@
+package opencode
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+type permissionRule struct {
+	Action   string `json:"action" yaml:"action"`
+	Resource string `json:"resource" yaml:"resource"`
+	Effect   string `json:"effect" yaml:"effect"`
+}
+
+type agentPermissions struct {
+	Permissions []permissionRule `json:"permissions" yaml:"permissions"`
+}
+
+type renderedConfig struct {
+	Instructions []string                    `json:"instructions"`
+	Agents       map[string]agentPermissions `json:"agents"`
+}
+
+var planBuildReadOnly = []string{
+	"aiw_situation",
+	"aiw_runs",
+	"aiw_status",
+	"aiw_report",
+	"aiw_diff",
+	"aiw_sources",
+	"aiw_questions",
+	"aiw_ci_status",
+	"aiw_ci_log",
+	"aiw_operations",
+	"aiw_operation_show",
+	"aiw_run_show",
+	"aiw_events",
+	"aiw_daemon_status",
+	"aiw_update_status",
+	"aiw_config_get",
+}
+
+var aiwWriteFlow = []string{
+	"aiw_answer",
+	"aiw_approve",
+	"aiw_approve_issue",
+	"aiw_cancel",
+	"aiw_ci_decision",
+	"aiw_clean_apply",
+	"aiw_clean_preview",
+	"aiw_close_issue",
+	"aiw_config_apply",
+	"aiw_config_preview",
+	"aiw_create_issue",
+	"aiw_daemon_restart",
+	"aiw_daemon_start",
+	"aiw_daemon_stop",
+	"aiw_hold",
+	"aiw_ignore_visual_reference",
+	"aiw_merge",
+	"aiw_operation_cancel",
+	"aiw_pause",
+	"aiw_prepare_issue",
+	"aiw_refine",
+	"aiw_refine_preview",
+	"aiw_release",
+	"aiw_resume",
+	"aiw_set_dependencies",
+	"aiw_sync_branch",
+	"aiw_unhold",
+	"aiw_unpause",
+}
+
+var coordinatorReadOnly = append(append([]string{}, planBuildReadOnly...),
+	"aiw_config_preview",
+	"aiw_clean_preview",
+	"aiw_refine_preview",
+	"aiw_prepare_issue",
+)
+
+var coordinatorAllowWrites = []string{
+	"aiw_pause",
+	"aiw_resume",
+	"aiw_cancel",
+	"aiw_operation_cancel",
+	"aiw_hold",
+	"aiw_unhold",
+	"aiw_set_dependencies",
+	"aiw_ignore_visual_reference",
+}
+
+var coordinatorAsk = []string{
+	"aiw_refine",
+	"aiw_unpause",
+	"aiw_merge",
+	"aiw_daemon_start",
+	"aiw_daemon_stop",
+	"aiw_daemon_restart",
+	"aiw_release",
+	"aiw_clean_apply",
+	"aiw_config_apply",
+	"aiw_sync_branch",
+	"aiw_close_issue",
+	"aiw_approve_issue",
+	"aiw_create_issue",
+	"aiw_approve",
+	"aiw_answer",
+	"aiw_ci_decision",
+}
+
+func matchPattern(pattern, value string) bool {
+	if pattern == "*" || pattern == "**" {
+		return true
+	}
+	if strings.HasSuffix(pattern, "*") {
+		return strings.HasPrefix(value, strings.TrimSuffix(pattern, "*"))
+	}
+	return pattern == value
+}
+
+func effectiveEffect(rules []permissionRule, tool string) string {
+	effect := "allow"
+	for _, rule := range rules {
+		if matchPattern(rule.Action, tool) && matchPattern(rule.Resource, tool) {
+			effect = rule.Effect
+		}
+	}
+	return effect
+}
+
+func hasRule(rules []permissionRule, action, effect string) bool {
+	for _, rule := range rules {
+		if rule.Action == action && rule.Effect == effect {
+			return true
+		}
+	}
+	return false
+}
+
+func renderTestConfig(t *testing.T) renderedConfig {
+	t.Helper()
+	rendered, err := renderConfig("/usr/bin/aiw", ".opencode/aiw-agents.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed renderedConfig
+	if err := json.Unmarshal([]byte(rendered), &parsed); err != nil {
+		t.Fatalf("config não é JSON válido: %v", err)
+	}
+	return parsed
+}
+
+func TestPlanBuildDenyAIWWrites(t *testing.T) {
+	parsed := renderTestConfig(t)
+	if len(parsed.Instructions) != 1 || parsed.Instructions[0] != ".opencode/aiw-agents.md" {
+		t.Fatalf("instructions = %v", parsed.Instructions)
+	}
+	for _, agent := range []string{"plan", "build"} {
+		permissions, ok := parsed.Agents[agent]
+		if !ok {
+			t.Fatalf("agente %q ausente no config", agent)
+		}
+		if !hasRule(permissions.Permissions, "aiw_*", "deny") {
+			t.Fatalf("%s: deny amplo aiw_* ausente", agent)
+		}
+		for _, tool := range aiwWriteFlow {
+			if effect := effectiveEffect(permissions.Permissions, tool); effect == "allow" {
+				t.Fatalf("%s: %s não deveria ser allow (efetivo %q)", agent, tool, effect)
+			}
+		}
+		for _, tool := range planBuildReadOnly {
+			if effect := effectiveEffect(permissions.Permissions, tool); effect != "allow" {
+				t.Fatalf("%s: %s deveria ser allow (efetivo %q)", agent, tool, effect)
+			}
+		}
+	}
+}
+
+func TestPlanBuildKeepGeneralTools(t *testing.T) {
+	parsed := renderTestConfig(t)
+	for _, agent := range []string{"plan", "build"} {
+		permissions, ok := parsed.Agents[agent]
+		if !ok {
+			t.Fatalf("agente %q ausente no config", agent)
+		}
+		for _, tool := range []string{"edit", "bash", "webfetch"} {
+			if effect := effectiveEffect(permissions.Permissions, tool); effect != "allow" {
+				t.Fatalf("%s: %s deveria ser allow (efetivo %q)", agent, tool, effect)
+			}
+			for _, rule := range permissions.Permissions {
+				if rule.Action == tool && rule.Effect == "deny" {
+					t.Fatalf("%s: deny inesperado para %s", agent, tool)
+				}
+			}
+		}
+	}
+}
+
+func coordinatorPermissions(t *testing.T) []permissionRule {
+	t.Helper()
+	content := string(coordinatorTemplate)
+	const delim = "---"
+	start := strings.Index(content, delim)
+	if start < 0 {
+		t.Fatal("frontmatter ausente")
+	}
+	rest := content[start+len(delim):]
+	end := strings.Index(rest, delim)
+	if end < 0 {
+		t.Fatal("frontmatter não terminado")
+	}
+	var frontmatter struct {
+		Permissions []permissionRule `yaml:"permissions"`
+	}
+	if err := yaml.Unmarshal([]byte(rest[:end]), &frontmatter); err != nil {
+		t.Fatalf("frontmatter inválido: %v", err)
+	}
+	return frontmatter.Permissions
+}
+
+func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
+	content := string(coordinatorTemplate)
+	if !strings.Contains(content, "<!-- aiw-coordinator: v10 -->") {
+		t.Fatal("marcador v10 ausente")
+	}
+	if CoordinatorVersion != "10" {
+		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
+	}
+	permissions := coordinatorPermissions(t)
+	for _, tool := range []string{"edit", "bash", "subagent"} {
+		if effect := effectiveEffect(permissions, tool); effect != "deny" {
+			t.Fatalf("%s deveria ser deny (efetivo %q)", tool, effect)
+		}
+	}
+	for _, tool := range coordinatorReadOnly {
+		if effect := effectiveEffect(permissions, tool); effect != "allow" {
+			t.Fatalf("%s deveria ser allow (efetivo %q)", tool, effect)
+		}
+	}
+	for _, tool := range coordinatorAllowWrites {
+		if effect := effectiveEffect(permissions, tool); effect != "allow" {
+			t.Fatalf("%s deveria ser allow (efetivo %q)", tool, effect)
+		}
+	}
+	for _, tool := range coordinatorAsk {
+		if effect := effectiveEffect(permissions, tool); effect != "ask" {
+			t.Fatalf("%s deveria ser ask (efetivo %q)", tool, effect)
+		}
+	}
+}
+
+func TestAgentsInstructionsRedirect(t *testing.T) {
+	content := string(agentsInstructionsTemplate)
+	required := []string{
+		"use o AIW-Coordinator",
+		"aiw_create_issue",
+		"aiw_close_issue",
+		"aiw_pause",
+		"aiw_resume",
+		"aiw_cancel",
+		"aiw_approve",
+		"aiw_refine",
+		"aiw_merge",
+		"aiw_daemon_start",
+		"aiw_daemon_stop",
+		"aiw_daemon_restart",
+		"aiw_config_apply",
+		"aiw_hold",
+		"aiw_unhold",
+		"aiw_set_dependencies",
+		"aiw_answer",
+		"aiw_ci_decision",
+		"aiw_sync_branch",
+		"aiw_prepare_issue",
+		"investigation.md",
+		"issue-draft.json",
+		"evidence/",
+		"attachments",
+		"opencode run",
+		"--agent",
+	}
+	for _, marker := range required {
+		if !strings.Contains(content, marker) {
+			t.Fatalf("marcador ausente nas instruções: %q", marker)
+		}
+	}
+}
+
+func TestNoGenericBridgeTool(t *testing.T) {
+	for name, content := range map[string]string{
+		"config":       configTemplate,
+		"coordinator":  string(coordinatorTemplate),
+		"instructions": string(agentsInstructionsTemplate),
+	} {
+		if strings.Contains(content, "aiw_gh") {
+			t.Fatalf("%s contém aiw_gh", name)
+		}
+	}
+}
+
+func TestRepositoryAssetsMatchTemplates(t *testing.T) {
+	rendered, err := renderConfig("aiw", ".opencode/aiw-agents.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(filepath.Join("..", "..", "opencode.jsonc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(config, []byte(rendered)) {
+		t.Fatal("opencode.jsonc diverge do template renderizado")
+	}
+	coordinator, err := os.ReadFile(filepath.Join("..", "..", ".opencode", "agents", "aiw-coordinator.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(coordinator, coordinatorTemplate) {
+		t.Fatal(".opencode/agents/aiw-coordinator.md diverge do template")
+	}
+	instructions, err := os.ReadFile(filepath.Join("..", "..", ".opencode", "aiw-agents.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(instructions, agentsInstructionsTemplate) {
+		t.Fatal(".opencode/aiw-agents.md diverge do template")
+	}
+}
