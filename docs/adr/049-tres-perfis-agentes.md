@@ -19,7 +19,7 @@ em Plan/Build podia ser executado por MCP em vez de encaminhado ao coordinator.
 
 ### 1. Boundary na camada de permissão do agente
 
-O `opencode.jsonc` gerado por `aiw opencode install` declara
+O `opencode.jsonc` gerado por `aiw install opencode` declara
 `agents.plan.permissions` e `agents.build.permissions` no formato V2
 (`Permission.Ruleset`: lista ordenada de `{action, resource, effect}`, última
 regra que casa vence):

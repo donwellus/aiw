@@ -58,7 +58,7 @@ func NewRoot() *cobra.Command {
 		newMergeCommand(opts),
 		newMCPCommand(opts),
 		newConfigCommand(opts),
-		newOpencodeCommand(opts),
+		newInstallCommand(opts),
 		newPRCommand(opts),
 		newApproveCommand(opts),
 		newResumeCommand(opts),

@@ -14,7 +14,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/engine"
-	opencodeinstall "github.com/donwellus/aiw/internal/opencode"
+	"github.com/donwellus/aiw/internal/install"
 	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
@@ -47,16 +47,13 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintf(out, "config: %s\n", cfg.Path)
 			fmt.Fprintf(out, "raiz:   %s\n\n", cfg.Root)
 
-			if coordinator, err := opencodeinstall.Inspect(cfg.Root); err != nil {
+			target, err := installTargets().Get("opencode")
+			if err != nil {
 				warn("coordinator OpenCode: %v", err)
-			} else if !coordinator.Installed {
-				warn("coordinator OpenCode ausente; rode aiw opencode install")
-			} else if !coordinator.Current {
-				if coordinator.Version == "" {
-					warn("coordinator OpenCode sem versão; rode aiw opencode install --force")
-				} else {
-					warn("coordinator OpenCode v%s desatualizado; esperado v%s", coordinator.Version, opencodeinstall.CoordinatorVersion)
-				}
+			} else if coordinator, err := target.Inspect(cmd.Context(), cfg.Root, install.Options{}); err != nil {
+				warn("coordinator OpenCode: %v", err)
+			} else if message := coordinatorWarning(coordinator); message != "" {
+				warn("%s", message)
 			} else {
 				ok("coordinator OpenCode v%s", coordinator.Version)
 			}
@@ -190,5 +187,24 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintln(out, "\nambiente pronto")
 			return nil
 		},
+	}
+}
+
+// coordinatorWarning produz a mensagem de warning do coordinator OpenCode a
+// partir do contrato genérico de inspeção. Retorna string vazia quando o
+// coordinator está instalado e atualizado.
+func coordinatorWarning(status install.Status) string {
+	switch {
+	case !status.Installed:
+		return "coordinator OpenCode ausente; rode aiw install opencode"
+	case !status.Current && status.Version == "":
+		return "coordinator OpenCode sem versão; rode aiw install opencode --force"
+	case !status.Current:
+		return fmt.Sprintf(
+			"coordinator OpenCode v%s desatualizado; esperado v%s; rode aiw install opencode --force",
+			status.Version, status.ExpectedVersion,
+		)
+	default:
+		return ""
 	}
 }

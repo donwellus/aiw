@@ -168,6 +168,7 @@ aiw resume <run-id>
 | Comando | Função |
 |---|---|
 | `aiw init` | cria `.aiw/config.yaml`, `tasks/` e tarefa de exemplo |
+| `aiw install <client>` | instala a integração do coordinator para um client (`opencode`) |
 | `aiw doctor` | valida engines, fontes, git, gh e Langfuse |
 | `aiw sync` | busca tarefas e grava snapshots em `.aiw/queue/` |
 | `aiw list [--all] [--eligible] [--status] [--json]` | lista tarefas e status (inbox ou histórico local) |
@@ -374,10 +375,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   resposta com `aiw_answer` e enfileira um rerun.
 - Workers continuam sendo runs do pipeline em worktrees isolados; o coordenador
   nunca trabalha nas tarefas.
-- Setup: `aiw opencode install` grava `.opencode/agents/aiw-coordinator.md`,
+- Setup: `aiw install opencode` grava `.opencode/agents/aiw-coordinator.md`,
   `.opencode/aiw-agents.md` (instruções de redirect/handoff) e o
   `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
-  [docs/coordinator.md](docs/coordinator.md).
+  [docs/coordinator.md](docs/coordinator.md). O install é client-only: não lê
+  `.aiw/config.yaml` nem inicia daemon.
 - Ainda não expostos: prioridade e notificações proativas; dependências são
   same-source.
 
