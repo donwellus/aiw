@@ -165,7 +165,7 @@ Leitura:
 | Ferramenta | Função |
 |---|---|
 | `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
-| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
+| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry) |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
