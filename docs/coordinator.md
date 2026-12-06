@@ -37,6 +37,21 @@ O daemon:
 - serializa operações da mesma run por lease e `resume_all` com todas as runs;
 - é obrigatório para `resume` assíncrono.
 
+Para aplicar mudanças de config sem reiniciar manualmente:
+
+```bash
+aiw daemon restart                            # usa os valores atuais do config
+aiw daemon restart --workers 3 --interval 30s # overrides explícitos
+```
+
+O restart reconstrói as flags gerenciadas com precedência
+`override > config > default` e preserva as flags não gerenciadas do processo
+antigo. A exceção é `--engine`: sem override ele não é emitido, então o pipeline
+continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
+`new_args` e `workers` aparecem na saída do CLI, em
+`.aiw/control/restarts/<id>.log` e em `latest.json` (exposto por
+`aiw_daemon_status` e `aiw_daemon_restart`).
+
 - `aiw daemon pause` deixa o daemon **idle** (processo vivo; `/status`, `/healthz` e
   webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
   (ou `aiw resume --all`). `aiw daemon stop` encerra o processo com drain.
@@ -44,7 +59,6 @@ O daemon:
 
 O teto efetivo de execução é `workers + control_workers` (pools separados); o
 limite `max_concurrency` por engine continua valendo para ambos.
-
 ## 2. Configure o MCP
 
 ```bash
@@ -129,7 +143,7 @@ Controle:
 | `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
-| `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode |
+| `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
 | `aiw_approve` | aprova gate intake/spec/plan |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |

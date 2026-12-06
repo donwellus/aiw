@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -155,8 +156,15 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"title":       "Reiniciar daemon",
 			"description": "Solicita restart drenado do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo sair.",
 			"inputSchema": objectSchema(map[string]any{
-				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
-				"timeout_seconds": map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
+				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
+				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
+				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Intervalo; default do config"},
+				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios (opcional)"},
+				"budget_usd":       map[string]any{"type": "number", "exclusiveMinimum": 0},
+				"max_tasks":        map[string]any{"type": "integer", "minimum": 0},
+				"source":           map[string]any{"type": "string"},
+				"force":            map[string]any{"type": "boolean"},
+				"timeout_seconds":  map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
@@ -1009,8 +1017,15 @@ func (s *Server) toolUpdateStatus() (any, *rpcError) {
 
 func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
-		Confirm        bool `json:"confirm"`
-		TimeoutSeconds int  `json:"timeout_seconds"`
+		Confirm         bool    `json:"confirm"`
+		Workers         int     `json:"workers"`
+		IntervalSeconds int     `json:"interval_seconds"`
+		Engine          string  `json:"engine"`
+		BudgetUSD       float64 `json:"budget_usd"`
+		MaxTasks        int     `json:"max_tasks"`
+		Source          string  `json:"source"`
+		Force           bool    `json:"force"`
+		TimeoutSeconds  int     `json:"timeout_seconds"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, invalidParams(err)
@@ -1021,6 +1036,19 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
 		return toolError("daemon não está ativo"), nil
+	}
+	overrides := daemonstart.Options{
+		Workers:   args.Workers,
+		Interval:  time.Duration(args.IntervalSeconds) * time.Second,
+		Engine:    args.Engine,
+		BudgetUSD: args.BudgetUSD,
+		MaxTasks:  args.MaxTasks,
+		Source:    args.Source,
+		Force:     args.Force,
+	}
+	plan, err := daemonrestart.BuildRestartPlan(s.cfg, info, overrides)
+	if err != nil {
+		return toolError(err.Error()), nil
 	}
 	binary, err := os.Executable()
 	if err != nil || strings.TrimSpace(binary) == "" {
@@ -1045,6 +1073,27 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		argv = append(argv, "--config", s.cfg.Path)
 	}
 	argv = append(argv, "daemon", "restart", "--request", id, "--timeout", (time.Duration(timeout) * time.Second).String())
+	if args.Workers > 0 {
+		argv = append(argv, "--workers", strconv.Itoa(args.Workers))
+	}
+	if args.IntervalSeconds > 0 {
+		argv = append(argv, "--interval", (time.Duration(args.IntervalSeconds) * time.Second).String())
+	}
+	if strings.TrimSpace(args.Source) != "" {
+		argv = append(argv, "--source", args.Source)
+	}
+	if strings.TrimSpace(args.Engine) != "" {
+		argv = append(argv, "--engine", args.Engine)
+	}
+	if args.BudgetUSD > 0 {
+		argv = append(argv, "--budget", strconv.FormatFloat(args.BudgetUSD, 'f', -1, 64))
+	}
+	if args.MaxTasks > 0 {
+		argv = append(argv, "--max-tasks", strconv.Itoa(args.MaxTasks))
+	}
+	if args.Force {
+		argv = append(argv, "--force")
+	}
 	cmd := exec.Command(binary, argv...)
 	cmd.Dir = s.cfg.Root
 	cmd.Env = os.Environ()
@@ -1058,6 +1107,9 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	value, err := toolResult(map[string]any{
 		"restart_id": id,
 		"old_pid":    info.PID,
+		"old_args":   plan.OldArgs,
+		"new_args":   plan.NewArgs,
+		"workers":    plan.Workers,
 		"log_path":   logPath,
 		"state_path": daemonrestart.StatePath(s.cfg, id),
 		"status":     "running",
