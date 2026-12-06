@@ -264,6 +264,17 @@ func appendEvent(dir, name string, meta map[string]any) {
 	_, _ = file.Write(append(data, '\n'))
 }
 
+// AppendEventDir grava um evento em <dir>/events.jsonl. É o mesmo formato de
+// appendEvent, exposto para componentes externos ao pipeline (ex.: eval-judge)
+// auditarem eventos sem depender de detalhes internos. Diretório vazio é
+// ignorado.
+func AppendEventDir(dir, name string, meta map[string]any) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	appendEvent(dir, name, meta)
+}
+
 // AppendRunEvent grava um evento no events.jsonl da run informada. É usado por
 // componentes externos ao pipeline (ex.: daemon/control) para registrar eventos
 // como network.restored.

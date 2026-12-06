@@ -18,6 +18,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/prompts"
 )
 
 const DefaultTimeout = 15 * time.Minute
@@ -43,10 +44,11 @@ type Spec struct {
 }
 
 type RestartPlan struct {
-	Spec    Spec
-	OldArgs []string
-	NewArgs []string
-	Workers int
+	Spec       Spec
+	OldArgs    []string
+	NewArgs    []string
+	Workers    int
+	PromptsDir string
 }
 
 // RunOptions controla o restart gracioso.
@@ -90,6 +92,13 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 		return failState(cfg, state, errors.New("daemon não está ativo"))
 	}
 	plan, err := BuildRestartPlan(cfg, info, opts.Overrides)
+	if err != nil {
+		return failState(cfg, state, err)
+	}
+	// Valida os prompts antes de escrever drain, sinalizar o daemon antigo ou
+	// escalar --force. Em erro o daemon antigo permanece vivo.
+	_, warnings, err := prompts.Load(plan.PromptsDir)
+	prompts.LogWarnings(nil, warnings)
 	if err != nil {
 		return failState(cfg, state, err)
 	}
@@ -287,7 +296,13 @@ func BuildRestartPlan(cfg *config.Config, info control.DaemonInfo, overrides dae
 	}
 	newArgs := append(append([]string(nil), managed...), raw...)
 	base.Args = newArgs
-	return RestartPlan{Spec: base, OldArgs: oldArgs, NewArgs: newArgs, Workers: resolved.Workers}, nil
+	return RestartPlan{
+		Spec:       base,
+		OldArgs:    oldArgs,
+		NewArgs:    newArgs,
+		Workers:    resolved.Workers,
+		PromptsDir: cfg.PromptDirectory(resolved.Source, resolved.Repo),
+	}, nil
 }
 
 func splitFlag(token string) (name, value string, hasValue bool) {

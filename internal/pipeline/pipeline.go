@@ -79,6 +79,8 @@ type Pipeline struct {
 	CI             ci.LogProvider
 	CheckProvider  CIProvider
 	NetworkBackoff *netcheck.Backoff
+
+	promptSet *prompts.Set
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -95,6 +97,15 @@ func (p *Pipeline) ciProvider() ci.LogProvider {
 }
 
 func New(cfg *config.Config) *Pipeline {
+	return NewWithPrompts(cfg, nil)
+}
+
+// NewWithPrompts cria um pipeline com um conjunto de prompts injetado. set nil
+// equivale ao conjunto embedded.
+func NewWithPrompts(cfg *config.Config, set *prompts.Set) *Pipeline {
+	if set == nil {
+		set = prompts.Embedded()
+	}
 	return &Pipeline{
 		Cfg:       cfg,
 		Sources:   sources.NewRegistry(cfg),
@@ -102,7 +113,17 @@ func New(cfg *config.Config) *Pipeline {
 		Telemetry: telemetry.New(cfg.Telemetry),
 		Log:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		Limiter:   engine.NewLimiter(),
+		promptSet: set,
 	}
+}
+
+// Prompts retorna o conjunto de prompts do pipeline. Pipelines montados sem o
+// set (ex.: control/resume) caem no conjunto embedded.
+func (p *Pipeline) Prompts() *prompts.Set {
+	if p == nil || p.promptSet == nil {
+		return prompts.Embedded()
+	}
+	return p.promptSet
 }
 
 func (p *Pipeline) WithLogger(logger *slog.Logger) *Pipeline {
@@ -616,7 +637,7 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 func (p *Pipeline) runArtifactStage(ctx context.Context, run *RunState, trace telemetry.Trace, stage, artifact string, budget float64, feedback string) error {
 	data := p.promptData(run)
 	data.Feedback = feedback
-	prompt, err := p.render(stage, data)
+	prompt, err := p.renderPrompt(run, stage, data)
 	if err != nil {
 		return err
 	}
@@ -928,7 +949,7 @@ func (p *Pipeline) runValidatedStage(ctx context.Context, run *RunState, trace t
 
 func (p *Pipeline) runValidator(ctx context.Context, run *RunState, trace telemetry.Trace, targetStage, validator string, budget float64) (bool, []string, error) {
 	data := p.promptData(run)
-	prompt, err := p.render(validator, data)
+	prompt, err := p.renderPrompt(run, validator, data)
 	if err != nil {
 		return false, nil, err
 	}
@@ -995,7 +1016,7 @@ func validatorArtifact(validator string) string {
 func (p *Pipeline) implement(ctx context.Context, run *RunState, trace telemetry.Trace, feedback string, budget float64) error {
 	data := p.promptData(run)
 	data.Feedback = feedback
-	prompt, err := p.render("implement", data)
+	prompt, err := p.renderPrompt(run, "implement", data)
 	if err != nil {
 		return err
 	}
@@ -1143,7 +1164,7 @@ func (p *Pipeline) correct(ctx context.Context, run *RunState, trace telemetry.T
 	data.Feedback = strings.Join(blocking, "\n")
 	data.ReviewRound = round
 	data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
-	prompt, err := p.render("correct", data)
+	prompt, err := p.renderPrompt(run, "correct", data)
 	if err != nil {
 		return err
 	}
@@ -1176,7 +1197,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	if round > 0 {
 		data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
 	}
-	prompt, err := p.render("review", data)
+	prompt, err := p.renderPrompt(run, "review", data)
 	if err != nil {
 		return "", err
 	}
@@ -2009,12 +2030,22 @@ func (p *Pipeline) humanFeedback(run *RunState, stage string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func (p *Pipeline) render(name string, data prompts.Data) (string, error) {
-	raw, err := fs.ReadFile(prompts.FS, name+".md")
-	if err != nil {
-		return "", fmt.Errorf("prompt %s não encontrado: %w", name, err)
+// renderPrompt seleciona o prompt do conjunto do pipeline, audita a seleção em
+// prompt.selected e renderiza com a semântica histórica (missingkey=zero).
+func (p *Pipeline) renderPrompt(run *RunState, name string, data prompts.Data) (string, error) {
+	sel, ok := p.Prompts().Selected(name)
+	if !ok {
+		return "", fmt.Errorf("prompt %s não encontrado", name)
 	}
-	tmpl, err := template.New(name).Option("missingkey=zero").Parse(string(raw))
+	if run != nil {
+		appendEvent(p.runDir(run), "prompt.selected", map[string]any{
+			"prompt": name,
+			"source": string(sel.Source),
+			"path":   sel.Path,
+			"sha256": sel.SHA256,
+		})
+	}
+	tmpl, err := template.New(name).Option("missingkey=zero").Parse(sel.Body)
 	if err != nil {
 		return "", fmt.Errorf("prompt %s inválido: %w", name, err)
 	}

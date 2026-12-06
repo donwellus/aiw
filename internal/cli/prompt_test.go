@@ -1,0 +1,110 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writePromptTestConfig(t *testing.T, root, repoPath string) {
+	t.Helper()
+	yaml := "engines:\n  fake:\n    driver: fake\ndefaults:\n  engine: fake\nsources:\n  folder:\n    driver: folder\n    path: ./tasks\n"
+	if repoPath != "" {
+		yaml += "    repo_path: " + repoPath + "\n"
+	}
+	yaml += "default_source: folder\n"
+	path := filepath.Join(root, ".aiw", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeInvalidPrompt(t *testing.T, repo string) string {
+	t.Helper()
+	dir := filepath.Join(repo, ".aiw", "prompts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "implement.md")
+	if err := os.WriteFile(path, []byte("{{ .NaoExiste }}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestEntrypointsRejectInvalidPrompt(t *testing.T) {
+	t.Run("daemon com --repo", func(t *testing.T) {
+		root := t.TempDir()
+		writePromptTestConfig(t, root, "")
+		repo := t.TempDir()
+		promptPath := writeInvalidPrompt(t, repo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "daemon", "--repo", repo})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("daemon com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
+		}
+	})
+
+	t.Run("work via source.repo_path", func(t *testing.T) {
+		root := t.TempDir()
+		repo := t.TempDir()
+		writePromptTestConfig(t, root, repo)
+		promptPath := writeInvalidPrompt(t, repo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "work"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("work com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
+		}
+	})
+
+	t.Run("run via source.repo_path", func(t *testing.T) {
+		root := t.TempDir()
+		repo := t.TempDir()
+		writePromptTestConfig(t, root, repo)
+		promptPath := writeInvalidPrompt(t, repo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "run", "--task", "tasks/001.md"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("run com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
+		}
+	})
+
+	t.Run("run com --repo vence source", func(t *testing.T) {
+		root := t.TempDir()
+		sourceRepo := t.TempDir()
+		overrideRepo := t.TempDir()
+		writePromptTestConfig(t, root, sourceRepo)
+		writeInvalidPrompt(t, sourceRepo)
+		overridePath := writeInvalidPrompt(t, overrideRepo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "run", "--repo", overrideRepo, "--task", "tasks/001.md"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("run com prompt inválido no --repo deveria falhar")
+		}
+		if !strings.Contains(err.Error(), overridePath) {
+			t.Fatalf("erro deveria nomear o --repo (%s): %v", fmt.Sprint(overridePath), err)
+		}
+	})
+}

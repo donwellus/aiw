@@ -1664,3 +1664,47 @@ func TestSetDependenciesReconcilesDivergentState(t *testing.T) {
 		t.Fatalf("blocked_by = %+v", record.BlockedBy)
 	}
 }
+
+func TestDaemonStartRejectsInvalidPrompt(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	cfg.DefaultSource = "folder"
+	cfg.Defaults.Workers = 1
+	cfg.Defaults.ControlWorkers = 1
+	cfg.Sources = map[string]config.SourceConfig{
+		"folder": {Driver: "folder", Path: "./tasks"},
+	}
+	promptsDir := filepath.Join(cfg.Root, ".aiw", "prompts")
+	if err := os.MkdirAll(promptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(promptsDir, "implement.md")
+	if err := os.WriteFile(promptPath, []byte("{{ .NaoExiste }}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_start","arguments":{"confirm":true,"source":"folder"}}}` + "\n"
+	response := serve(t, server, call)[0]
+	if response.Error != nil {
+		t.Fatalf("erro de protocolo inesperado: %+v", response.Error)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("daemon_start com prompt inválido deveria retornar isError")
+	}
+	text := ""
+	if len(result.Content) > 0 {
+		text = result.Content[0].Text
+	}
+	if !strings.Contains(text, promptPath) || !strings.Contains(text, "NaoExiste") {
+		t.Fatalf("erro sem caminho/motivo: %q", text)
+	}
+}
