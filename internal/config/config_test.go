@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -360,5 +362,63 @@ func TestDeliveryPRDefault(t *testing.T) {
 	cfg.Delivery.PR = &enabled
 	if !cfg.Delivery.PREnabled() {
 		t.Fatal("delivery.pr true não foi respeitado")
+	}
+}
+
+func TestFileHashUsesRawBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	raw := []byte("telemetry:\n  host: ${AIW_HASH_TEST}\n")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if before != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash = %s", before)
+	}
+	t.Setenv("AIW_HASH_TEST", "http://changed.test")
+	after, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("hash mudou com env: %s != %s", before, after)
+	}
+}
+
+func TestFileHashMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+	hash, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(nil)
+	if hash != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash de arquivo ausente = %s", hash)
+	}
+}
+
+func TestSelfUpdateRepoParsing(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("self_update:\n  repo: ../aiw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SelfUpdate.Repo != "../aiw" {
+		t.Fatalf("self_update.repo = %q", cfg.SelfUpdate.Repo)
+	}
+	if got, want := cfg.ResolvePath(cfg.SelfUpdate.Repo), filepath.Join(root, "..", "aiw"); got != want {
+		t.Fatalf("ResolvePath = %q, esperado %q", got, want)
 	}
 }

@@ -70,6 +70,7 @@ type Defaults struct {
 	MaxReviewRounds int      `yaml:"max_review_rounds"`
 	MaxGateRounds   int      `yaml:"max_gate_rounds"`
 	Workers         int      `yaml:"workers"`
+	ControlWorkers  int      `yaml:"control_workers"`
 	ClaimTTL        Duration `yaml:"claim_ttl"`
 }
 
@@ -157,6 +158,10 @@ func (d DeliveryConfig) CIFixEnabled() bool {
 		return false
 	}
 	return *d.CIFix
+}
+
+type SelfUpdateConfig struct {
+	Repo string `yaml:"repo"`
 }
 
 type IntakeConfig struct {
@@ -289,6 +294,7 @@ type Config struct {
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
+	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 
 	Path string `yaml:"-"`
 	Root string `yaml:"-"`
@@ -383,6 +389,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Defaults.Workers == 0 {
 		c.Defaults.Workers = 2
+	}
+	if c.Defaults.ControlWorkers <= 0 {
+		c.Defaults.ControlWorkers = 1
 	}
 	if c.Defaults.ClaimTTL == 0 {
 		c.Defaults.ClaimTTL = Duration(2 * time.Hour)
