@@ -218,6 +218,18 @@ func TestTruncateStatusText(t *testing.T) {
 	}
 }
 
+func TestPadStatus(t *testing.T) {
+	if got := padStatus("ab", 5); got != "ab   " {
+		t.Fatalf("padding curto = %q", got)
+	}
+	if got := padStatus("ação", 6); got != "ação  " {
+		t.Fatalf("padding por runas = %q", got)
+	}
+	if got := padStatus("abcdef", 5); got != "abcdef" {
+		t.Fatalf("padding não deveria cortar = %q", got)
+	}
+}
+
 func TestTerminalWidthFromColumns(t *testing.T) {
 	t.Setenv("COLUMNS", "137")
 	var out bytes.Buffer
