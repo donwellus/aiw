@@ -156,7 +156,7 @@ aiw resume <run-id>
 | `aiw release <run-id>` | libera claim/estado de uma execução morta |
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
 | `aiw status [run-id]` | sem id: tarefas em andamento; com id: estado, estágios e custo |
-| `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>]` | relatório read-only de todas as tarefas, custos, claims e alertas |
+| `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>] [--width N]` | relatório read-only de todas as tarefas, custos, claims e alertas |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
 | `aiw merge <run-id>` | mergeia PR existente ou faz entrega local |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
@@ -196,12 +196,16 @@ aiw report --yaml
 aiw report --md
 aiw report --html > report.html         # HTML autocontido
 aiw report --source folder --md         # inclui inbox/doing/done/failed do folder
+aiw report --width 120                  # força a largura da tabela de texto
 ```
 
 - É **somente leitura**: agrega `.aiw/state` + `.aiw/runs` sem alterar estado, claims ou execuções.
 - Mostra todas as tarefas conhecidas, inclusive `succeeded`, `failed`, `canceled` e `paused`, com estágio, última run e custo.
 - Custo: o resumo soma **todas as runs** (custo real acumulado, incluindo retries); a coluna por tarefa usa a **última run**.
 - `--source <nome>` é opcional e faz chamadas à fonte: no folder inclui inbox+doing+done+failed (tarefas nunca executadas aparecem como `todo`); em fontes remotas inclui o inbox atual. Sem a flag, o relatório funciona offline.
+- `--width N` controla a largura da tabela de texto; colunas opcionais entram conforme o espaço e o título ocupa o restante.
+- `--width 0` (default) usa a largura do terminal. Fora de um TTY, a largura vem de `COLUMNS`; sem TTY e sem `COLUMNS`, o fallback é `120`.
+- `--width` é ignorada por `--json`, `--yaml`, `--md` e `--html`.
 - `--json`, `--yaml`, `--md` e `--html` são mutuamente exclusivos; a tabela é o padrão.
 - Alertas incluem failed, needs_input, needs_approval, paused, pausa global, claims vencidos e estado apontando para run ausente.
 - `aiw status` continua sendo o resumo operacional curto; use `aiw report` para visão histórica/completa.
