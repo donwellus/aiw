@@ -7,10 +7,12 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/state"
 )
@@ -87,14 +89,14 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 	active := make([]state.TaskRecord, 0)
 	for _, record := range records {
 		switch record.Status {
-		case "running", "queued", "blocked", "pr_open", "paused", "needs_approval", "needs_input":
+		case "running", "queued", "blocked", "pr_open", "paused", "needs_approval", "needs_input", "waiting_network":
 			active = append(active, record)
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].UpdatedAt.After(active[j].UpdatedAt) })
 	out := cmd.OutOrStdout()
 	if len(active) == 0 {
-		fmt.Fprintln(out, "nenhuma tarefa em andamento (running/queued/blocked/pr_open/paused/needs_approval/needs_input)")
+		fmt.Fprintln(out, "nenhuma tarefa em andamento (running/queued/blocked/pr_open/paused/needs_approval/needs_input/waiting_network)")
 		return nil
 	}
 	runs := make(map[string]*pipeline.RunState, len(active))
@@ -112,5 +114,27 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 	}
 	renderStatusTable(out, rows, width)
 	fmt.Fprintf(out, "\n%d tarefa(s) em andamento\n", len(active))
+	waitingNetwork := 0
+	for _, record := range active {
+		if record.Status == "waiting_network" {
+			waitingNetwork++
+		}
+	}
+	if waitingNetwork > 0 {
+		if info, ok := control.ReadDaemonInfo(cfg); ok && info.Network != nil {
+			situation := "indisponível"
+			if info.Network.Available {
+				situation = "disponível"
+			}
+			fmt.Fprintf(out, "rede: %s", situation)
+			if info.Network.LastError != "" && !info.Network.Available {
+				fmt.Fprintf(out, " (%s)", info.Network.LastError)
+			}
+			if !info.Network.NextCheckAt.IsZero() && !info.Network.Available {
+				fmt.Fprintf(out, "; próxima checagem em %s", time.Until(info.Network.NextCheckAt).Round(time.Second))
+			}
+			fmt.Fprintln(out)
+		}
+	}
 	return nil
 }

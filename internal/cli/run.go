@@ -85,6 +85,14 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 				return nil
 			case "busy":
 				return fmt.Errorf("tarefa %s está em execução em outro processo", outcome.TaskID)
+			case "waiting_network":
+				fmt.Fprintf(output, "run %s aguardando conectividade de rede\n", outcome.RunID)
+				fmt.Fprintf(output, "artefatos: %s\n", outcome.RunDir)
+				if outcome.Reason != "" {
+					fmt.Fprintf(output, "%s\n", outcome.Reason)
+				}
+				fmt.Fprintf(output, "será retomada automaticamente; ou use aiw resume %s\n", outcome.RunID)
+				return nil
 			case "paused":
 				fmt.Fprintf(output, "run %s pausada aguardando aprovação\n", outcome.RunID)
 				fmt.Fprintf(output, "artefatos: %s\n", outcome.RunDir)

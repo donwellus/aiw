@@ -260,3 +260,23 @@ func TestStatusRowsIncludeAuthorAndReason(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 }
+
+func TestShowActiveIncludesWaitingNetwork(t *testing.T) {
+	cfg := &config.Config{Root: t.TempDir()}
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "1", Status: "waiting_network", RunID: "run-1", Title: "Rede"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := showActive(cmd, cfg, store, 120); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "waiting_network") {
+		t.Fatalf("saída sem waiting_network:\n%s", out.String())
+	}
+}

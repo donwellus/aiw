@@ -84,7 +84,7 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 					switch record.Status {
 					case "succeeded":
 						eligible = record.ContentHash != task.ContentHash
-					case "running", "paused", "needs_input", "blocked":
+					case "running", "waiting_network", "paused", "needs_input", "blocked":
 						eligible = false
 					}
 				}

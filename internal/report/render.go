@@ -304,7 +304,7 @@ func statusSummary(summary Summary) string {
 
 func statusClass(status string) string {
 	switch status {
-	case "succeeded", "failed", "running", "paused", "needs_input", "needs_approval", "todo", "canceled", "denied":
+	case "succeeded", "failed", "running", "waiting_network", "paused", "needs_input", "needs_approval", "todo", "canceled", "denied":
 		return status
 	default:
 		return "todo"

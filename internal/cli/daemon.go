@@ -36,6 +36,7 @@ type daemonStats struct {
 	lastCycle      time.Time
 	lastTasks      int
 	totals         map[string]int
+	network        *control.NetworkHealthInfo
 }
 
 func newDaemonStats(interval time.Duration, workers int, sourceName, dataDir string) *daemonStats {
@@ -76,6 +77,18 @@ func (s *daemonStats) cycle(tasks int) {
 	s.lastCycle = time.Now().UTC()
 }
 
+func (s *daemonStats) setNetwork(info *control.NetworkHealthInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.network = info
+}
+
+func (s *daemonStats) networkInfo() *control.NetworkHealthInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.network
+}
+
 func (s *daemonStats) snapshot(store *state.Store) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,9 +97,13 @@ func (s *daemonStats) snapshot(store *state.Store) map[string]any {
 		totals[key] = value
 	}
 	var running []string
+	waitingNetwork := 0
 	for _, record := range store.All() {
 		if record.Status == "running" {
 			running = append(running, record.Source+":"+record.ID)
+		}
+		if record.Status == "waiting_network" {
+			waitingNetwork++
 		}
 	}
 	return map[string]any{
@@ -104,6 +121,8 @@ func (s *daemonStats) snapshot(store *state.Store) map[string]any {
 		"running":          running,
 		"paused":           pause.Active(s.dataDir),
 		"claims":           store.Claims(),
+		"network":          s.network,
+		"waiting_network":  waitingNetwork,
 	}
 }
 
@@ -261,6 +280,22 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err := control.WriteDaemonInfo(cfg, daemonInfo); err != nil {
 				return err
 			}
+			networkProbe := buildNetworkProbe(cfg, resolvedSource, repoFlag)
+			if once {
+				stats.setNetwork(checkNetworkOnce(ctx, cfg, networkProbe, store, ops))
+			} else {
+				networkCtx, cancelNetwork := context.WithCancel(ctx)
+				var networkWG sync.WaitGroup
+				networkWG.Add(1)
+				go func() {
+					defer networkWG.Done()
+					runNetworkHealth(networkCtx, cfg, networkProbe, stats, store, ops)
+				}()
+				defer func() {
+					cancelNetwork()
+					networkWG.Wait()
+				}()
+			}
 			heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
 			var heartbeatWG sync.WaitGroup
 			heartbeatWG.Add(1)
@@ -273,7 +308,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					case <-heartbeatCtx.Done():
 						return
 					case <-ticker.C:
-						if err := control.WriteDaemonInfo(cfg, daemonInfo); err != nil {
+						current := daemonInfo
+						if info := stats.networkInfo(); info != nil {
+							current.Network = info
+						}
+						if err := control.WriteDaemonInfo(cfg, current); err != nil {
 							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: heartbeat: %v\n", err)
 						}
 					}
@@ -341,10 +380,16 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					if ctx.Err() != nil {
 						break
 					}
-					if once {
+					if collectNetworkWait(cfg, collectErr) {
+						fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: coleta aguardando rede: %v\n", collectErr)
+						if once {
+							stats.setNetwork(checkNetworkOnce(ctx, cfg, networkProbe, store, ops))
+						}
+					} else if once {
 						return collectErr
+					} else {
+						fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: %v\n", collectErr)
 					}
-					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: %v\n", collectErr)
 				}
 				for _, skip := range skips {
 					key := skip.TaskID + ":" + skip.Status + ":" + skip.Reason
