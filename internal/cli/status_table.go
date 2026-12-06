@@ -28,6 +28,7 @@ type statusRow struct {
 	PR             string
 	Author         string
 	ApprovalReason string
+	Error          string
 	UpdatedAt      time.Time
 	Title          string
 }
@@ -60,6 +61,7 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 		if run := runs[record.RunID]; run != nil {
 			row.Status = run.Status
 			row.Stage = run.Stage
+			row.Error = run.Error
 			if run.Delivery != nil {
 				row.Delivery = run.Delivery.Status
 			}
@@ -145,6 +147,9 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	if statusHasApprovalReason(rows) {
 		optional = append(optional, statusColumn{header: "MOTIVO", optional: "reason", width: 8, value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
+	if statusHasError(rows) {
+		optional = append(optional, statusColumn{header: "ERRO", optional: "error", width: 8, value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
+	}
 	optional = append(optional,
 		statusColumn{header: "RUN", optional: "run", width: 34, value: func(row statusRow) string { return row.RunID }},
 		statusColumn{header: "FONTE", optional: "source", width: 8, value: func(row statusRow) string { return row.Source }},
@@ -218,6 +223,15 @@ func statusHasAuthor(rows []statusRow) bool {
 func statusHasApprovalReason(rows []statusRow) bool {
 	for _, row := range rows {
 		if strings.TrimSpace(row.ApprovalReason) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func statusHasError(rows []statusRow) bool {
+	for _, row := range rows {
+		if strings.TrimSpace(row.Error) != "" {
 			return true
 		}
 	}
