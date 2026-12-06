@@ -91,7 +91,8 @@ Leitura:
 | `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
 | `aiw_status` | resumo, running/queued/paused/needs_input, claims, alertas, pausa e bloco `control` com `retained_operations` |
 | `aiw_report` | relatório completo ou `summary_only` |
-| `aiw_ci_status` | estado do loop de correção de CI, blockers e feedback |
+| `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
+| `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
 | `aiw_run_show` | run + eventos |
 | `aiw_events` | eventos recentes |
@@ -264,6 +265,12 @@ Coordenador:
   guardrails. Se a run pausar, use `aiw_ci_status` para mostrar o blocker e
   `aiw_ci_decision` só após confirmação humana; o coordinator não edita nem
   executa git.
+- O log de falha é persistido na pausa em `ci-failure-<check>.log` (espelhado
+  no diretório da run) e exposto no mapa `ci_logs`. Use `aiw_ci_log` para ler o
+  log completo; ele é read-only e, sem log persistido, pode buscar sob demanda
+  (`fetch=true`) sem alterar `run.json`/`CIFixState`. Em run ainda em progresso
+  a resposta traz `transient=true` e `retry_after_seconds`; não insista em loop
+  no coordinator.
 - `clean_apply` também exige `confirm=true` no MCP.
 - `manual_review` exige `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
