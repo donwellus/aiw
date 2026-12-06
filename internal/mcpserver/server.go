@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/taskcreate"
 )
@@ -25,15 +26,16 @@ var supportedVersions = map[string]bool{
 }
 
 type Server struct {
-	cfg        *config.Config
-	store      *state.Store
-	version    string
-	allowWrite bool
-	in         io.Reader
-	out        io.Writer
-	ready      bool
-	previewMu  sync.Mutex
-	previews   map[string]cachedIssuePreview
+	cfg         *config.Config
+	store       *state.Store
+	version     string
+	allowWrite  bool
+	in          io.Reader
+	out         io.Writer
+	ready       bool
+	previewMu   sync.Mutex
+	previews    map[string]cachedIssuePreview
+	updateProbe func(context.Context, selfupdate.Input) selfupdate.Status
 }
 
 type cachedIssuePreview struct {
@@ -43,13 +45,14 @@ type cachedIssuePreview struct {
 
 func New(cfg *config.Config, store *state.Store, version string, allowWrite bool, in io.Reader, out io.Writer) *Server {
 	return &Server{
-		cfg:        cfg,
-		store:      store,
-		version:    version,
-		allowWrite: allowWrite,
-		in:         in,
-		out:        out,
-		previews:   map[string]cachedIssuePreview{},
+		cfg:         cfg,
+		store:       store,
+		version:     version,
+		allowWrite:  allowWrite,
+		in:          in,
+		out:         out,
+		previews:    map[string]cachedIssuePreview{},
+		updateProbe: selfupdate.Probe,
 	}
 }
 

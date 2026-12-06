@@ -12,8 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/engine"
 	opencodeinstall "github.com/donwellus/aiw/internal/opencode"
+	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 )
@@ -68,6 +70,36 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 				warn("gh não encontrado (necessário apenas para delivery.pr: true)")
 			} else {
 				ok("gh disponível")
+			}
+
+			daemonInfo, daemonActive := control.DaemonActive(cfg, 15*time.Second)
+			update := selfupdate.Probe(context.Background(), selfupdate.Input{
+				Config:        cfg,
+				Daemon:        daemonInfo,
+				DaemonActive:  daemonActive,
+				BinaryVersion: versionString(),
+				BinaryCommit:  selfupdate.CurrentCommit(),
+			})
+			if update.DaemonOutdated != nil && *update.DaemonOutdated {
+				warn("daemon usa versão diferente do binário atual; restart necessário")
+			}
+			if update.ConfigChanged != nil && *update.ConfigChanged {
+				warn("config mudou desde o start do daemon; restart necessário para aplicar")
+			}
+			if update.AIWUpdateAvailable != nil && *update.AIWUpdateAvailable {
+				warn("AIW desatualizado em relação a origin/main; atualize manualmente (make install) e reinicie o daemon com confirmação")
+			}
+			if update.AIWUpdateState == "unknown" && update.AIWUpdateReason != "" {
+				warn("diagnóstico de atualização do AIW inconclusivo: %s", update.AIWUpdateReason)
+			}
+			if update.OriginMainState == "unknown" && update.OriginMainReason != "" {
+				warn("origem do projeto inconclusiva: %s", update.OriginMainReason)
+			}
+			if daemonActive && update.ConfigState == "unknown" && update.ConfigReason != "" {
+				warn("diagnóstico de config inconclusivo: %s", update.ConfigReason)
+			}
+			if daemonActive && update.DaemonOutdatedState == "unknown" && update.DaemonOutdatedReason != "" {
+				warn("diagnóstico de versão do daemon inconclusivo: %s", update.DaemonOutdatedReason)
 			}
 
 			engines := engine.NewRegistry(cfg)

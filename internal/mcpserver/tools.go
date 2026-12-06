@@ -105,6 +105,13 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": readOnly,
 		},
 		{
+			"name":        "update_status",
+			"title":       "Diagnóstico de atualização do AIW",
+			"description": "Diagnóstico read-only do binário, daemon, config e origin/main do AIW. Apenas informa; não executa build, reinício nem atualização.",
+			"inputSchema": objectSchema(map[string]any{}),
+			"annotations": readOnly,
+		},
+		{
 			"name":        "daemon_start",
 			"title":       "Iniciar daemon",
 			"description": "Inicia um daemon em background usando o root/config do repositório principal, após confirmação. Sessões em worktree AIW usam o repo principal. Falha se já houver daemon ativo e espera o heartbeat antes de retornar.",
@@ -465,6 +472,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolEvents(ctx, params.Arguments)
 	case "daemon_status":
 		return s.toolDaemonStatus()
+	case "update_status":
+		return s.toolUpdateStatus()
 	case "daemon_start":
 		return s.toolDaemonStart(params.Arguments)
 	case "daemon_restart":
@@ -847,11 +856,21 @@ func (s *Server) toolDaemonStatus() (any, *rpcError) {
 	if restart, ok := daemonrestart.Latest(s.cfg); ok {
 		value["restart"] = restart
 	}
+	value["update"] = s.probeUpdate(info, active)
 	result, err := toolResult(value)
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
 	return result, nil
+}
+
+func (s *Server) toolUpdateStatus() (any, *rpcError) {
+	info, active := control.DaemonActive(s.cfg, 15*time.Second)
+	value, err := toolResult(s.probeUpdate(info, active))
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
 }
 
 func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {

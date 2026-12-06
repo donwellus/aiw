@@ -15,6 +15,7 @@ import (
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/selfupdate"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
 )
@@ -59,7 +60,11 @@ func newTestServer(t *testing.T) (*Server, *config.Config, *state.Store) {
 	if err := os.WriteFile(filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl"), []byte(event), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return New(cfg, store, "test", false, strings.NewReader(""), &bytes.Buffer{}), cfg, store
+	server := New(cfg, store, "test", false, strings.NewReader(""), &bytes.Buffer{})
+	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
+		return selfupdate.Status{FetchState: "skipped"}
+	}
+	return server, cfg, store
 }
 
 func serve(t *testing.T, server *Server, input string) []testResponse {
@@ -713,5 +718,79 @@ func TestCreateIssueRequiresIncompleteAcknowledgement(t *testing.T) {
 	allowed := toolStructured(t, serve(t, server, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_issue","arguments":`+string(allowedPayload)+`}}`+"\n")[0])
 	if allowed["external_id"] == "" {
 		t.Fatalf("allowed = %+v", allowed)
+	}
+}
+
+func TestSituationAndDaemonStatusIncludeUpdate(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	yes := true
+	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
+		return selfupdate.Status{
+			FetchState:         "ok",
+			AIWUpdateState:     "available",
+			AIWUpdateAvailable: &yes,
+			OriginMainState:    "advanced",
+			OriginMainAdvanced: &yes,
+			ConfigState:        "changed",
+			ConfigChanged:      &yes,
+			NeedsBuildState:    "needed",
+			NeedsBuild:         &yes,
+			NeedsRestartState:  "needed",
+			NeedsRestart:       &yes,
+		}
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"daemon_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update_status","arguments":{}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 3 {
+		t.Fatalf("respostas = %d", len(responses))
+	}
+	for index := range responses {
+		result := toolStructured(t, responses[index])
+		var update map[string]any
+		if index == 2 {
+			update = result
+		} else {
+			var ok bool
+			update, ok = result["update"].(map[string]any)
+			if !ok {
+				t.Fatalf("resposta %d sem update: %+v", index, result)
+			}
+		}
+		for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "needs_build", "needs_restart"} {
+			if update[key] != true {
+				t.Fatalf("resposta %d update[%s] = %#v", index, key, update[key])
+			}
+		}
+	}
+}
+
+func TestSituationUpdateUnknownIsNull(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {
+		return selfupdate.Status{
+			FetchState:      "skipped",
+			AIWUpdateState:  "unknown",
+			OriginMainState: "unknown",
+			ConfigState:     "unknown",
+			NeedsBuildState: "unknown",
+		}
+	}
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("unknown não pode gerar erro JSON-RPC: %+v", response.Error)
+	}
+	result := toolStructured(t, response)
+	update, ok := result["update"].(map[string]any)
+	if !ok {
+		t.Fatalf("update ausente: %+v", result)
+	}
+	for _, key := range []string{"aiw_update_available", "origin_main_advanced", "config_changed", "needs_build", "needs_restart"} {
+		if update[key] != nil {
+			t.Fatalf("update[%s] = %#v, esperado null", key, update[key])
+		}
 	}
 }
