@@ -332,10 +332,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			defer drainTicker.Stop()
 
 		loop:
-			for {
-				if drain.Draining() {
-					break
-				}
+			for !drain.Draining() {
 				if draining.Active(cfg.DataDir()) {
 					drainState, _ := draining.Read(cfg.DataDir())
 					_ = daemonevents.Emit(ctx, cfg, p.Telemetry, daemonevents.Event{
