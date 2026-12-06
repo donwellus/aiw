@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/donwellus/aiw/internal/table"
 )
 
 type Format string
@@ -22,10 +24,25 @@ const (
 	FormatHTML  Format = "html"
 )
 
+// RenderOptions controls optional formatting details of a report render.
+type RenderOptions struct {
+	// Width is the target table width in runes. It only applies to the text
+	// (table) format; widths <= 0 fall back to 120.
+	Width int
+}
+
 func Render(w io.Writer, format Format, report *Report) error {
+	return RenderWithOptions(w, format, report, RenderOptions{})
+}
+
+func RenderWithOptions(w io.Writer, format Format, report *Report, opts RenderOptions) error {
 	switch format {
 	case FormatTable:
-		return renderTable(w, report)
+		width := opts.Width
+		if width <= 0 {
+			width = 120
+		}
+		return renderTable(w, report, width)
 	case FormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -47,7 +64,7 @@ func Render(w io.Writer, format Format, report *Report) error {
 	}
 }
 
-func renderTable(w io.Writer, report *Report) error {
+func renderTable(w io.Writer, report *Report, width int) error {
 	fmt.Fprintf(w, "Relatório aiw — %s\n", timestamp(report.GeneratedAt))
 	fmt.Fprintf(w, "Projeto: %s\n", report.Root)
 	fmt.Fprintf(w, "Pausa global: %s\n", yesNo(report.Paused))
@@ -63,22 +80,7 @@ func renderTable(w io.Writer, report *Report) error {
 	fmt.Fprintf(w, "  claims: %d ativos (%d vencidos)\n", report.Summary.ActiveClaims, report.Summary.StaleClaims)
 
 	fmt.Fprintln(w, "\nTAREFAS")
-	writer := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(writer, "ID\tFONTE\tSTATUS\tLOCAL\tESTÁGIO\tÚLTIMA RUN\tCUSTO\tATUALIZADO\tTÍTULO")
-	for _, task := range report.Tasks {
-		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\tUS$ %.4f\t%s\t%s\n",
-			task.ID,
-			firstNonEmpty(task.Source, "-"),
-			task.Status,
-			firstNonEmpty(task.Location, "-"),
-			firstNonEmpty(task.Stage, "-"),
-			firstNonEmpty(task.RunID, "-"),
-			task.CostUSD,
-			timestamp(task.UpdatedAt),
-			compact(task.Title, 72),
-		)
-	}
-	writer.Flush()
+	renderTaskTable(w, report.Tasks, width)
 
 	if len(report.Claims) > 0 {
 		fmt.Fprintln(w, "\nCLAIMS")
@@ -112,6 +114,77 @@ func renderTable(w io.Writer, report *Report) error {
 		fmt.Fprintf(w, "  [%s] %s%s: %s\n", alert.Level, alert.Kind, context, alert.Message)
 	}
 	return nil
+}
+
+// renderTaskTable prints the task table using the full width, padding the last
+// cell so every line has exactly width runes.
+func renderTaskTable(out io.Writer, tasks []Task, width int) {
+	columns, titleWidth := taskLayout(tasks, width)
+
+	widths := make([]int, len(columns))
+	headers := make([]string, len(columns))
+	for i, column := range columns {
+		widths[i] = column.Width
+		headers[i] = column.Header
+	}
+	if table.RuneLen(headers[len(headers)-1]) > titleWidth {
+		headers[len(headers)-1] = table.Truncate(headers[len(headers)-1], titleWidth)
+	}
+	table.PrintLine(out, headers, widths, true)
+
+	for _, task := range tasks {
+		cells := make([]string, len(columns))
+		for i, column := range columns {
+			cells[i] = column.Value(task)
+		}
+		cells[len(cells)-1] = table.Truncate(task.Title, titleWidth)
+		table.PrintLine(out, cells, widths, true)
+	}
+}
+
+// taskLayout selects the columns that fit in width. Essential columns are ID
+// and STATUS; optional columns are added in order while at least 20 runes
+// remain for the title. The title is always the last column.
+func taskLayout(tasks []Task, width int) ([]table.Column[Task], int) {
+	essential := []table.Column[Task]{
+		{Header: "ID", Value: func(task Task) string { return task.ID }},
+		{Header: "STATUS", Value: func(task Task) string { return task.Status }},
+	}
+	table.MeasureColumns(essential, tasks)
+
+	optional := []table.Column[Task]{
+		{Header: "FONTE", Optional: "source", Value: func(task Task) string {
+			return firstNonEmpty(task.Source, "-")
+		}},
+		{Header: "LOCAL", Optional: "location", Value: func(task Task) string {
+			return firstNonEmpty(task.Location, "-")
+		}},
+		{Header: "ESTÁGIO", Optional: "stage", Value: func(task Task) string {
+			return firstNonEmpty(task.Stage, "-")
+		}},
+		{Header: "ÚLTIMA RUN", Optional: "run", Value: func(task Task) string {
+			return firstNonEmpty(task.RunID, "-")
+		}},
+		{Header: "CUSTO", Optional: "cost", Value: func(task Task) string {
+			return fmt.Sprintf("US$ %.4f", task.CostUSD)
+		}},
+		{Header: "ATUALIZADO", Optional: "updated", Value: func(task Task) string {
+			return timestamp(task.UpdatedAt)
+		}},
+	}
+	table.MeasureColumns(optional, tasks)
+
+	columns := table.SelectOptional(essential, optional, width, 22)
+	titleWidth := width - table.ColumnsWidth(columns) - 2
+	if titleWidth < 20 {
+		titleWidth = 20
+	}
+	columns = append(columns, table.Column[Task]{
+		Header: "TÍTULO",
+		Width:  titleWidth,
+		Value:  func(task Task) string { return task.Title },
+	})
+	return columns, titleWidth
 }
 
 func renderMarkdown(w io.Writer, report *Report) error {
@@ -323,15 +396,6 @@ func yesNo(value bool) string {
 		return "sim"
 	}
 	return "não"
-}
-
-func compact(value string, limit int) string {
-	value = strings.Join(strings.Fields(value), " ")
-	if limit <= 0 || len([]rune(value)) <= limit {
-		return value
-	}
-	runes := []rune(value)
-	return string(runes[:limit-1]) + "…"
 }
 
 func mdEscape(value string) string {

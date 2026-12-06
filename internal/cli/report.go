@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
@@ -18,6 +19,7 @@ func newReportCommand(opts *rootOptions) *cobra.Command {
 	var asMD bool
 	var asHTML bool
 	var sourceName string
+	var width int
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "Gera um relatório completo do estado atual",
@@ -55,7 +57,8 @@ func newReportCommand(opts *rootOptions) *cobra.Command {
 			case asHTML:
 				format = report.FormatHTML
 			}
-			return report.Render(cmd.OutOrStdout(), format, built)
+			out := cmd.OutOrStdout()
+			return report.RenderWithOptions(out, format, built, report.RenderOptions{Width: resolveReportWidth(out, width)})
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "saída JSON")
@@ -63,8 +66,18 @@ func newReportCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&asMD, "md", false, "saída Markdown")
 	cmd.Flags().BoolVar(&asHTML, "html", false, "saída HTML autocontida")
 	cmd.Flags().StringVar(&sourceName, "source", "", "inclui snapshot da fonte (folder: histórico completo; remoto: inbox)")
+	cmd.Flags().IntVar(&width, "width", 0, "largura da tabela (0 = terminal)")
 	cmd.MarkFlagsMutuallyExclusive("json", "yaml", "md", "html")
 	return cmd
+}
+
+// resolveReportWidth returns the explicit width when positive, otherwise the
+// terminal width (TTY, then COLUMNS, then 120).
+func resolveReportWidth(out io.Writer, width int) int {
+	if width > 0 {
+		return width
+	}
+	return terminalWidth(out)
 }
 
 func collectReportSource(cfg *config.Config, name string) (string, []report.SourceTask, error) {

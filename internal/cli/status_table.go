@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/term"
 
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
+	"github.com/donwellus/aiw/internal/table"
 )
 
 type statusRow struct {
@@ -33,12 +33,7 @@ type statusRow struct {
 	Title          string
 }
 
-type statusColumn struct {
-	header   string
-	width    int
-	optional string
-	value    func(statusRow) string
-}
+type statusColumn = table.Column[statusRow]
 
 func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.RunState) []statusRow {
 	rows := make([]statusRow, 0, len(records))
@@ -101,11 +96,11 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 	columns, titleWidth := statusLayout(rows, width)
 	widths := make([]int, len(columns))
 	for i := range columns {
-		widths[i] = columns[i].width
+		widths[i] = columns[i].Width
 	}
 	headers := make([]string, len(columns))
 	for i := range columns {
-		headers[i] = columns[i].header
+		headers[i] = columns[i].Header
 	}
 	titleHeader := "TÍTULO"
 	if runeLen(titleHeader) > titleWidth {
@@ -116,7 +111,7 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 	for _, row := range rows {
 		cells := make([]string, len(columns))
 		for column := 0; column < len(columns)-1; column++ {
-			cells[column] = columns[column].value(row)
+			cells[column] = columns[column].Value(row)
 		}
 		cells[len(columns)-1] = truncateStatusText(row.Title, titleWidth)
 		printStatusLine(out, cells, widths)
@@ -126,60 +121,43 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 
 func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	columns := []statusColumn{
-		{header: "TAREFA", width: 6, value: func(row statusRow) string { return row.ID }},
-		{header: "STATUS", width: 8, value: func(row statusRow) string { return row.Status }},
-		{header: "ESTÁGIO", width: 9, value: func(row statusRow) string { return formatStatusStage(row) }},
-		{header: "CUSTO", width: 10, value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
+		{Header: "TAREFA", Width: 6, Value: func(row statusRow) string { return row.ID }},
+		{Header: "STATUS", Width: 8, Value: func(row statusRow) string { return row.Status }},
+		{Header: "ESTÁGIO", Width: 9, Value: func(row statusRow) string { return formatStatusStage(row) }},
+		{Header: "CUSTO", Width: 10, Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
 	}
-	for i := range columns {
-		columns[i].width = max(columns[i].width, runeLen(columns[i].header))
-		for _, row := range rows {
-			columns[i].width = max(columns[i].width, runeLen(columns[i].value(row)))
-		}
-	}
+	table.MeasureColumns(columns, rows)
 	optional := make([]statusColumn, 0, 8)
 	if statusHasDependencies(rows) {
-		optional = append(optional, statusColumn{header: "DEPS", optional: "deps", width: 4, value: func(row statusRow) string { return row.DependsOn }})
+		optional = append(optional, statusColumn{Header: "DEPS", Optional: "deps", Width: 4, Value: func(row statusRow) string { return row.DependsOn }})
 	}
 	if statusHasAuthor(rows) {
-		optional = append(optional, statusColumn{header: "AUTOR", optional: "author", width: 6, value: func(row statusRow) string { return statusCell(row.Author) }})
+		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Width: 6, Value: func(row statusRow) string { return statusCell(row.Author) }})
 	}
 	if statusHasApprovalReason(rows) {
-		optional = append(optional, statusColumn{header: "MOTIVO", optional: "reason", width: 8, value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
+		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
 	if statusHasError(rows) {
-		optional = append(optional, statusColumn{header: "ERRO", optional: "error", width: 8, value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
+		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
 	}
 	optional = append(optional,
-		statusColumn{header: "RUN", optional: "run", width: 34, value: func(row statusRow) string { return row.RunID }},
-		statusColumn{header: "FONTE", optional: "source", width: 8, value: func(row statusRow) string { return row.Source }},
-		statusColumn{header: "ATUALIZADO", optional: "updated", width: 16, value: func(row statusRow) string {
+		statusColumn{Header: "RUN", Optional: "run", Width: 34, Value: func(row statusRow) string { return row.RunID }},
+		statusColumn{Header: "FONTE", Optional: "source", Width: 8, Value: func(row statusRow) string { return row.Source }},
+		statusColumn{Header: "ATUALIZADO", Optional: "updated", Width: 16, Value: func(row statusRow) string {
 			if row.UpdatedAt.IsZero() {
 				return "-"
 			}
 			return row.UpdatedAt.Local().Format("2006-01-02 15:04")
 		}},
-		statusColumn{header: "PR", optional: "pr", width: 6, value: func(row statusRow) string { return row.PR }},
+		statusColumn{Header: "PR", Optional: "pr", Width: 6, Value: func(row statusRow) string { return row.PR }},
 	)
-	for i := range optional {
-		optional[i].width = max(optional[i].width, runeLen(optional[i].header))
-		for _, row := range rows {
-			optional[i].width = max(optional[i].width, runeLen(optional[i].value(row)))
-		}
-	}
-	baseWidth := statusColumnsWidth(columns)
-	for _, column := range optional {
-		candidateWidth := baseWidth + column.width + 2
-		if width-candidateWidth >= 60 {
-			columns = append(columns, column)
-			baseWidth = candidateWidth
-		}
-	}
-	titleWidth := width - baseWidth - 2
+	table.MeasureColumns(optional, rows)
+	columns = table.SelectOptional(columns, optional, width, 60)
+	titleWidth := width - table.ColumnsWidth(columns) - 2
 	if titleWidth < 20 {
 		titleWidth = 20
 	}
-	columns = append(columns, statusColumn{header: "TÍTULO", width: titleWidth, value: func(row statusRow) string { return row.Title }})
+	columns = append(columns, statusColumn{Header: "TÍTULO", Width: titleWidth, Value: func(row statusRow) string { return row.Title }})
 	return columns, titleWidth
 }
 
@@ -246,49 +224,16 @@ func statusCell(value string) string {
 	return value
 }
 
-func statusColumnsWidth(columns []statusColumn) int {
-	total := 0
-	for i, column := range columns {
-		if i > 0 {
-			total += 2
-		}
-		total += column.width
-	}
-	return total
-}
-
 func printStatusLine(out io.Writer, cells []string, widths []int) {
-	for i, cell := range cells {
-		if i > 0 {
-			fmt.Fprint(out, "  ")
-		}
-		if i == len(cells)-1 {
-			fmt.Fprintln(out, cell)
-			continue
-		}
-		fmt.Fprint(out, padStatus(cell, widths[i]))
-	}
+	table.PrintLine(out, cells, widths, false)
 }
 
 func padStatus(value string, width int) string {
-	if runeLen(value) >= width {
-		return value
-	}
-	return value + strings.Repeat(" ", width-runeLen(value))
+	return table.Pad(value, width)
 }
 
 func truncateStatusText(text string, width int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if text == "" {
-		return "-"
-	}
-	if width <= 0 || runeLen(text) <= width {
-		return text
-	}
-	if width <= 1 {
-		return "…"
-	}
-	return string([]rune(text)[:width-1]) + "…"
+	return table.Truncate(text, width)
 }
 
 func statusTitle(title string) string {
@@ -312,7 +257,7 @@ func prLabel(url string) string {
 }
 
 func runeLen(value string) int {
-	return utf8.RuneCountInString(value)
+	return table.RuneLen(value)
 }
 
 func terminalWidth(out io.Writer) int {
