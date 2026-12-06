@@ -146,6 +146,7 @@ aiw resume <run-id>
 | `aiw work --workers N [--auto]` | processa tarefas elegíveis em paralelo |
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
+| `aiw daemon stop [--force] [--timeout 5m]` | encerra o daemon (drain por padrão) |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
 | `aiw intake <run-id>` | mostra intake e perguntas de uma execução |
 | `aiw pause [run-id]` | sem id: pausa global (`.aiw/PAUSE`); com id: pausa uma execução |
@@ -241,6 +242,14 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `aiw_clean_preview`, `aiw_refine_preview`, `aiw_sources`, `aiw_prepare_issue`.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
+- `aiw_situation`, `aiw_daemon_status` e `aiw_update_status` expõem um bloco
+  `update` read-only sobre binário, daemon, `origin/main` do AIW e hash do
+  config. `needs_build` indica que o binário está atrás de `origin/main`;
+  `config_changed`/`needs_restart` indicam config ou daemon desatualizados.
+  Ambos se restringem à instalação/daemon do AIW. Estados `unknown` vêm com
+  `reason`; `origin_main_advanced` é apenas informativo e nunca recomenda
+  `pull` do projeto. Nenhuma ação de build, reinício ou atualização é
+  automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
   clean, create_issue, close_issue, hold/unhold, set_dependencies, merge,
   daemon_start e daemon_restart. `refine`, `close_issue`, `release`, `hold`, `unhold`,
@@ -274,9 +283,16 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   auditável e enfileira rerun; não é possível dispensar download de imagem real.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
-  evidência da spec e guardrails. Casos ambíguos/security pausam com
-  `ci-blockers.md`, exposto por `aiw_ci_status`; `aiw_ci_decision` registra a
-  decisão humana e retoma o delivery.
+  evidência da spec e guardrails. A remediação aguarda o workflow estabilizar
+  respeitando `delivery.ci_timeout`/`ci_poll_interval`, usa `gh run view --job
+  <id> --log-failed` quando o job é identificável e só pausa por falha real,
+  erro permanente (URL/auth/404) ou timeout, nunca apenas por log ainda
+  indisponível. Cada entrada de `delivery.ci_fix_checks` é um
+  literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
+  com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
+  `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Casos
+  ambíguos/security pausam com `ci-blockers.md`, exposto por `aiw_ci_status`;
+  `aiw_ci_decision` registra a decisão humana e retoma o delivery.
   No folder, a task vai para `done_dir`; se já estiver em `done`, a operação é
   idempotente, e os anexos permanecem em `tasks/attachments/<task-id>/`.
 - Imagens referenciadas na issue são baixadas para
@@ -371,13 +387,20 @@ Limitações atuais do pool: `tasks/` é local ao clone; conectores remotos e ev
 
 ```bash
 aiw daemon --workers 2 --interval 60s
-aiw daemon start --workers 2 --interval 60s   # inicia em background
+aiw daemon --workers 2 --control-workers 3 --interval 60s
+aiw daemon start --workers 2 --control-workers 3 --interval 60s   # inicia em background
 aiw daemon start --status-addr 127.0.0.1:8788
+aiw daemon stop                               # drain (SIGINT) e encerra o processo
+aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
+aiw daemon stop --timeout 30s                 # limita a espera do drain
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
 aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ```
 
+- `aiw daemon stop` encerra o processo com drain; `--force` encerra sem aguardar os runs (carência de 5s antes do `SIGKILL`) e `--timeout` limita a espera do drain.
+- `pause` apenas deixa o daemon idle; `stop` encerra o processo. Para aplicar uma nova configuração, use `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`). `restart` reutiliza os args antigos gravados em `daemon.json`.
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
+- `--control-workers` (default `defaults.control_workers`, `1`) define quantas operações de controle (`resume`/`refine`/`merge`) rodam em paralelo. Operações da mesma run são serializadas por lease; `resume_all` serializa com todas. O teto efetivo é `workers + control_workers`; `max_concurrency` por engine continua valendo para o pool e o executor.
 - Sem resumo global fixo: imprime uma linha por tarefa concluída e uma linha por ciclo quando há trabalho.
 - `/status` traz um resumo vivo (ciclos, totais por status, runs em andamento, claims); `/healthz` responde `ok`.
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
@@ -453,7 +476,11 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
   - runs em andamento pausam no próximo boundary;
   - `work` e `run` recusam iniciar novas tarefas;
   - `daemon` fica **idle** (não coleta), mantendo status/webhooks, e volta quando o marker some;
-  - `resume <run-id>` é bloqueado; use `resume --all` para limpar o marker e retomar paused/canceladas.
+  - operações de controle retidas: `resume`, `resume_all`, `refine` e `merge` ficam `queued`, sem perda nem falha, e são liberadas automaticamente quando a pausa some;
+  - `aiw unpause` remove a pausa global e libera as operações enfileiradas; `aiw_situation`/`aiw_status` mostram `control.retained_operations`;
+  - MCP `aiw_resume` (run único ou `all=true`) enfileira e fica retido até `aiw_unpause`;
+  - CLI `aiw resume <run-id>` continua bloqueado e síncrono: use `aiw unpause` (ou `aiw resume --all`, que é síncrono e explícito);
+  - `aiw resume --all` remove a pausa global e retoma no CLI; a operação assíncrona `resume_all` não limpa mais a pausa.
 - Em `work`/`daemon`, o **primeiro SIGINT** drena: para de enfileirar, termina o estágio atual e pausa a run antes do próximo; `--drain-timeout` (default 5m) limita estágios longos.
 - **Segundo SIGINT** ou timeout força o cancelamento; runs canceladas podem ser retomadas com `aiw resume`.
 - Tarefas ainda não iniciadas permanecem no inbox/fila.
@@ -497,6 +524,7 @@ defaults:
   max_review_rounds: 2
   max_gate_rounds: 2
   workers: 2
+  control_workers: 1
   claim_ttl: 2h
 
 stages:
@@ -534,7 +562,7 @@ delivery:
   ci_poll_interval: 10s
   max_fix_rounds: 3
   ci_fix: true
-  ci_fix_checks: [verify]
+  ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
   max_ci_fix_rounds: 3
   merge_concurrency: 1
   external_review: ignore      # ignore | consume | require (grupo)

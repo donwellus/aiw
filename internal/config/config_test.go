@@ -1,8 +1,12 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -264,6 +268,78 @@ delivery:
 	}
 }
 
+func baseValidConfig() *Config {
+	cfg := &Config{}
+	cfg.applyDefaults()
+	return cfg
+}
+
+func TestValidateCIFixChecksPatterns(t *testing.T) {
+	valid := [][]string{
+		{"test*"},
+		{"[abc]"},
+		{"re:^test"},
+		{"verify"},
+		{""},
+	}
+	for _, patterns := range valid {
+		cfg := baseValidConfig()
+		cfg.Delivery.CIFixChecks = patterns
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("padrões %v deveriam ser válidos: %v", patterns, err)
+		}
+	}
+
+	invalid := [][]string{{"test["}, {"re:["}}
+	for _, patterns := range invalid {
+		cfg := baseValidConfig()
+		cfg.Delivery.CIFixChecks = patterns
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatalf("padrões %v deveriam ser rejeitados", patterns)
+		}
+		if !strings.Contains(err.Error(), "delivery.ci_fix_checks") || !strings.Contains(err.Error(), patterns[0]) {
+			t.Fatalf("mensagem inesperada: %v", err)
+		}
+	}
+}
+
+func TestValidateCIFixChecksNoMutation(t *testing.T) {
+	cfg := baseValidConfig()
+	cfg.Delivery.CIFixChecks = []string{"test["}
+	before := append([]string(nil), cfg.Delivery.CIFixChecks...)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("esperava erro")
+	}
+	if !reflect.DeepEqual(cfg.Delivery.CIFixChecks, before) {
+		t.Fatalf("slice mutado: %v -> %v", before, cfg.Delivery.CIFixChecks)
+	}
+}
+
+func TestLoadRejectsInvalidCIFixCheck(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  ci_fix_checks: ["test["]
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, ""); err == nil {
+		t.Fatal("esperava erro para ci_fix_checks inválido")
+	}
+}
+
 func TestDeliveryMergeDefault(t *testing.T) {
 	cfg, err := Load(t.TempDir(), "")
 	if err != nil {
@@ -286,5 +362,63 @@ func TestDeliveryPRDefault(t *testing.T) {
 	cfg.Delivery.PR = &enabled
 	if !cfg.Delivery.PREnabled() {
 		t.Fatal("delivery.pr true não foi respeitado")
+	}
+}
+
+func TestFileHashUsesRawBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	raw := []byte("telemetry:\n  host: ${AIW_HASH_TEST}\n")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if before != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash = %s", before)
+	}
+	t.Setenv("AIW_HASH_TEST", "http://changed.test")
+	after, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("hash mudou com env: %s != %s", before, after)
+	}
+}
+
+func TestFileHashMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+	hash, err := FileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(nil)
+	if hash != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash de arquivo ausente = %s", hash)
+	}
+}
+
+func TestSelfUpdateRepoParsing(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, DefaultConfigPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("self_update:\n  repo: ../aiw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SelfUpdate.Repo != "../aiw" {
+		t.Fatalf("self_update.repo = %q", cfg.SelfUpdate.Repo)
+	}
+	if got, want := cfg.ResolvePath(cfg.SelfUpdate.Repo), filepath.Join(root, "..", "aiw"); got != want {
+		t.Fatalf("ResolvePath = %q, esperado %q", got, want)
 	}
 }

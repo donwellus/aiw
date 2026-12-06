@@ -39,6 +39,8 @@ type CIFixState struct {
 	LastDecision string    `json:"last_decision,omitempty"`
 	LastError    string    `json:"last_error,omitempty"`
 	BlockersPath string    `json:"blockers_path,omitempty"`
+	LastRunID    string    `json:"last_run_id,omitempty"`
+	LastJobID    string    `json:"last_job_id,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at,omitempty"`
 }
 

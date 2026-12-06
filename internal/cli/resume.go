@@ -89,7 +89,7 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 			}
 
 			if pause.Active(cfg.DataDir()) {
-				return errors.New("pausa global ativa; use aiw resume --all")
+				return errors.New("pausa global ativa; use aiw unpause (ou aiw resume --all)")
 			}
 			outcome, runErr := run.Resume(ctx, args[0], pipeline.Options{
 				AutoApprove: auto,

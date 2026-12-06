@@ -27,7 +27,14 @@ func runGit(t *testing.T, dir string, args ...string) string {
 
 func newRepo(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	return newRepoAt(t, t.TempDir())
+}
+
+func newRepoAt(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	runGit(t, dir, "init", "-b", "main")
 	runGit(t, dir, "config", "user.email", "test@example.com")
 	runGit(t, dir, "config", "user.name", "Test")
@@ -37,6 +44,15 @@ func newRepo(t *testing.T) string {
 	runGit(t, dir, "add", "-A")
 	runGit(t, dir, "commit", "-m", "initial")
 	return dir
+}
+
+func canonicalPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", path, err)
+	}
+	return resolved
 }
 
 func assertIdentity(t *testing.T, dir string) {
@@ -59,7 +75,7 @@ func TestCanonicalProjectRootFromAIWWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != repo {
+	if canonicalPath(t, got) != canonicalPath(t, repo) {
 		t.Fatalf("root = %q, esperado %q", got, repo)
 	}
 	got, err = CanonicalProjectRoot(ctx, repo)
@@ -68,6 +84,42 @@ func TestCanonicalProjectRootFromAIWWorktree(t *testing.T) {
 	}
 	if got != "" {
 		t.Fatalf("root do repo principal = %q, esperado vazio", got)
+	}
+}
+
+func TestCanonicalProjectRootFromSymlinkedRepo(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	newRepoAt(t, real)
+
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	wantRoot := canonicalPath(t, real)
+	if canonicalPath(t, link) != wantRoot {
+		t.Fatalf("symlink não aponta para o repo real: %q", link)
+	}
+
+	wt, err := Create(ctx, link, filepath.Join(link, ".aiw"), "run-symlink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := CanonicalProjectRoot(ctx, wt.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != wantRoot {
+		t.Fatalf("root = %q, esperado canônico %q", got, wantRoot)
+	}
+
+	got, err = CanonicalProjectRoot(ctx, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("root do repo principal via symlink = %q, esperado vazio", got)
 	}
 }
 
