@@ -1260,3 +1260,398 @@ func TestStatusIncludesControlOperations(t *testing.T) {
 		t.Fatalf("control_workers = %+v", summary)
 	}
 }
+
+func newFolderTestServer(t *testing.T) (*Server, *config.Config, *state.Store) {
+	t.Helper()
+	server, cfg, store := newTestServer(t)
+	server.allowWrite = true
+	cfg.DefaultSource = "folder"
+	enabled := true
+	cfg.Sources = map[string]config.SourceConfig{
+		"folder": {Driver: "folder", Path: "./tasks", DoneDir: "./tasks/done", WriteBack: &enabled},
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.Root, "tasks", "done"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return server, cfg, store
+}
+
+func writeFolderTask(t *testing.T, cfg *config.Config, dir, id, title string) string {
+	t.Helper()
+	path := filepath.Join(cfg.Root, dir, id+".md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "---\nid: " + id + "\ntitle: " + title + "\n---\ncorpo\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func callSetDependencies(t *testing.T, server *Server, id string, deps []string) map[string]any {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{"issue_id": id, "depends_on": deps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_dependencies","arguments":` + string(payload) + `}}` + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 1 || responses[0].Error != nil {
+		t.Fatalf("respostas = %+v", responses)
+	}
+	return toolStructured(t, responses[0])
+}
+
+func stringSlice(t *testing.T, value any) []string {
+	t.Helper()
+	raw, ok := value.([]any)
+	if !ok {
+		t.Fatalf("valor não é array: %#v", value)
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		text, ok := item.(string)
+		if !ok {
+			t.Fatalf("item não é string: %#v", item)
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func TestSetDependenciesPersistsLocalState(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-1", Status: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{"70"})
+	if result["blocked"] != true || result["state_updated"] != true {
+		t.Fatalf("result = %+v", result)
+	}
+	if blockedBy := stringSlice(t, result["blocked_by"]); len(blockedBy) != 1 || blockedBy[0] != "70" {
+		t.Fatalf("blocked_by = %+v", result["blocked_by"])
+	}
+	if reason, _ := result["reason"].(string); !strings.Contains(reason, "#70 ainda não concluída") {
+		t.Fatalf("reason = %q", reason)
+	}
+
+	record, found := store.Get("folder", "task-1")
+	if !found {
+		t.Fatal("registro não persistido")
+	}
+	if record.Status != "blocked" || len(record.DependsOn) != 1 || record.DependsOn[0] != "70" {
+		t.Fatalf("record = %+v", record)
+	}
+	if len(record.BlockedBy) != 1 || record.BlockedBy[0] != "70" || record.BlockedReason == "" {
+		t.Fatalf("bloqueio não persistido: %+v", record)
+	}
+
+	tasksDir := filepath.Join(cfg.StateDir(), "tasks")
+	entries, err := os.ReadDir(tasksDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %+v, err=%v", entries, err)
+	}
+	data, err := os.ReadFile(filepath.Join(tasksDir, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"depends_on"`) || !strings.Contains(string(data), `"blocked_by"`) {
+		t.Fatalf("json sem dependências: %s", data)
+	}
+}
+
+func TestSetDependenciesUpdatesSituationBlocked(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-1", Status: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+	callSetDependencies(t, server, "task-1", []string{"70"})
+
+	responses := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`+"\n")
+	result := toolStructured(t, responses[0])
+	blocked, ok := result["blocked"].([]any)
+	if !ok || len(blocked) != 1 {
+		t.Fatalf("blocked = %#v", result["blocked"])
+	}
+	entry, _ := blocked[0].(map[string]any)
+	if entry["id"] != "task-1" || entry["blocked_reason"] == "" {
+		t.Fatalf("blocked[0] = %#v", entry)
+	}
+	if blockedBy := stringSlice(t, entry["blocked_by"]); len(blockedBy) != 1 || blockedBy[0] != "70" {
+		t.Fatalf("blocked_by = %#v", entry["blocked_by"])
+	}
+}
+
+func TestSetDependenciesRemovalUnblocks(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{
+		Source:        "folder",
+		ID:            "task-1",
+		Status:        "blocked",
+		DependsOn:     []string{"70"},
+		BlockedBy:     []string{"70"},
+		BlockedReason: "#70 ainda não concluída",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{})
+	if result["blocked"] != false || result["state_updated"] != true {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(stringSlice(t, result["blocked_by"])) != 0 {
+		t.Fatalf("blocked_by = %+v", result["blocked_by"])
+	}
+	if reason, _ := result["reason"].(string); reason != "" {
+		t.Fatalf("reason = %q", reason)
+	}
+	if deps := stringSlice(t, result["depends_on"]); len(deps) != 0 {
+		t.Fatalf("depends_on = %+v", result["depends_on"])
+	}
+
+	record, _ := store.Get("folder", "task-1")
+	if record.Status != "todo" || len(record.DependsOn) != 0 || len(record.BlockedBy) != 0 || record.BlockedReason != "" {
+		t.Fatalf("record = %+v", record)
+	}
+
+	responses := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`+"\n")
+	situation := toolStructured(t, responses[0])
+	if blocked, _ := situation["blocked"].([]any); len(blocked) != 0 {
+		t.Fatalf("blocked = %#v", situation["blocked"])
+	}
+}
+
+func TestSetDependenciesQueuedPreserved(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks/done", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-1", Status: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{"70"})
+	if result["blocked"] != false {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(stringSlice(t, result["blocked_by"])) != 0 {
+		t.Fatalf("blocked_by = %+v", result["blocked_by"])
+	}
+	record, _ := store.Get("folder", "task-1")
+	if record.Status != "queued" || len(record.BlockedBy) != 0 || record.BlockedReason != "" {
+		t.Fatalf("record = %+v", record)
+	}
+}
+
+func TestSetDependenciesMissingDependencyBlocks(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-1", Status: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{"999"})
+	if result["blocked"] != true {
+		t.Fatalf("result = %+v", result)
+	}
+	if blockedBy := stringSlice(t, result["blocked_by"]); len(blockedBy) != 1 || blockedBy[0] != "999" {
+		t.Fatalf("blocked_by = %+v", result["blocked_by"])
+	}
+	if reason, _ := result["reason"].(string); !strings.Contains(reason, "dependência #999 não encontrada") {
+		t.Fatalf("reason = %q", reason)
+	}
+	record, _ := store.Get("folder", "task-1")
+	if record.Status != "blocked" || !strings.Contains(record.BlockedReason, "dependência #999 não encontrada") {
+		t.Fatalf("record = %+v", record)
+	}
+}
+
+func TestSetDependenciesDoneDependencyUnblocks(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks/done", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{
+		Source:        "folder",
+		ID:            "task-1",
+		Status:        "blocked",
+		DependsOn:     []string{"70"},
+		BlockedBy:     []string{"70"},
+		BlockedReason: "#70 ainda não concluída",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{"70"})
+	if result["blocked"] != false {
+		t.Fatalf("result = %+v", result)
+	}
+	record, _ := store.Get("folder", "task-1")
+	if record.Status != "todo" || len(record.BlockedBy) != 0 || record.BlockedReason != "" {
+		t.Fatalf("record = %+v", record)
+	}
+}
+
+func TestSetDependenciesMaterializesUncollectedTask(t *testing.T) {
+	server, cfg, _ := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-2", "Tarefa 2")
+
+	result := callSetDependencies(t, server, "task-2", []string{"999"})
+	if result["blocked"] != true || result["state_updated"] != true {
+		t.Fatalf("result = %+v", result)
+	}
+	record, found := server.store.Get("folder", "task-2")
+	if !found {
+		t.Fatal("registro não materializado")
+	}
+	if record.Title != "Tarefa 2" || record.ContentHash == "" {
+		t.Fatalf("record = %+v", record)
+	}
+	if !strings.HasPrefix(record.Key, "folder:") || !strings.HasSuffix(record.Key, ":task-2") {
+		t.Fatalf("key = %q", record.Key)
+	}
+	if record.Status != "blocked" {
+		t.Fatalf("status = %q", record.Status)
+	}
+	entry := filepath.Join(cfg.StateDir(), "tasks")
+	entries, err := os.ReadDir(entry)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("entries = %+v, err=%v", entries, err)
+	}
+}
+
+func TestSetDependenciesIdempotent(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-1", Status: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+	callSetDependencies(t, server, "task-1", []string{"70"})
+	before, _ := store.Get("folder", "task-1")
+
+	result := callSetDependencies(t, server, "task-1", []string{"70"})
+	if result["state_updated"] != false {
+		t.Fatalf("result = %+v", result)
+	}
+	after, _ := store.Get("folder", "task-1")
+	if !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("updated_at mudou: %v -> %v", before.UpdatedAt, after.UpdatedAt)
+	}
+}
+
+func TestSetDependenciesPreservesNonEligible(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{
+		Key:           "folder:custom:task-1",
+		Source:        "folder",
+		ID:            "task-1",
+		Title:         "Tarefa 1",
+		ContentHash:   "hash",
+		Status:        "running",
+		RunID:         "run-1",
+		BlockedBy:     []string{"old"},
+		BlockedReason: "motivo antigo",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{"70"})
+	if result["state_updated"] != true || result["blocked"] != false {
+		t.Fatalf("result = %+v", result)
+	}
+	record, _ := store.Get("folder", "task-1")
+	if record.Status != "running" || record.RunID != "run-1" {
+		t.Fatalf("record = %+v", record)
+	}
+	if len(record.DependsOn) != 1 || record.DependsOn[0] != "70" {
+		t.Fatalf("depends_on = %+v", record.DependsOn)
+	}
+	if len(record.BlockedBy) != 1 || record.BlockedBy[0] != "old" || record.BlockedReason != "motivo antigo" {
+		t.Fatalf("bloqueio alterado: %+v", record)
+	}
+
+	second := callSetDependencies(t, server, "task-1", []string{"70"})
+	if second["state_updated"] != false {
+		t.Fatalf("segunda chamada = %+v", second)
+	}
+}
+
+func TestSetDependenciesSourceWithoutEditor(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	t.Setenv("JIRA_API_TOKEN", "x")
+	cfg.DefaultSource = "jira"
+	cfg.Sources = map[string]config.SourceConfig{
+		"jira": {Driver: "jira", BaseURL: "http://example.invalid", Project: "X"},
+	}
+	tasksDir := filepath.Join(cfg.StateDir(), "tasks")
+	before, err := os.ReadDir(tasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_dependencies","arguments":{"issue_id":"task-1","depends_on":["70"]}}}` + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 1 || responses[0].Error != nil {
+		t.Fatalf("respostas = %+v", responses)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(responses[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, "não suporta dependências") {
+		t.Fatalf("result = %+v", result)
+	}
+	after, err := os.ReadDir(tasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != len(after) {
+		t.Fatalf("estado local alterado: antes=%d depois=%d", len(before), len(after))
+	}
+}
+
+func TestSetDependenciesReconcilesDivergentState(t *testing.T) {
+	server, cfg, store := newFolderTestServer(t)
+	writeFolderTask(t, cfg, "tasks", "task-1", "Tarefa 1")
+	writeFolderTask(t, cfg, "tasks", "70", "Dependência 70")
+	if err := store.Put(state.TaskRecord{
+		Key:           "folder:custom:task-1",
+		Source:        "folder",
+		ID:            "task-1",
+		Title:         "Tarefa 1",
+		ContentHash:   "hash",
+		Status:        "blocked",
+		DependsOn:     []string{"old"},
+		BlockedBy:     []string{"old"},
+		BlockedReason: "#old ainda não concluída",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := callSetDependencies(t, server, "task-1", []string{"70"})
+	if result["blocked"] != true || result["state_updated"] != true {
+		t.Fatalf("result = %+v", result)
+	}
+	record, _ := store.Get("folder", "task-1")
+	if len(record.DependsOn) != 1 || record.DependsOn[0] != "70" {
+		t.Fatalf("depends_on = %+v", record.DependsOn)
+	}
+	if len(record.BlockedBy) != 1 || record.BlockedBy[0] != "70" {
+		t.Fatalf("blocked_by = %+v", record.BlockedBy)
+	}
+}
