@@ -138,6 +138,18 @@ type DeliveryConfig struct {
 	ExternalReply     string   `yaml:"external_reply"`
 	ResolveConflicts  string   `yaml:"resolve_conflicts"`
 	ConflictMaxRounds int      `yaml:"conflict_max_rounds"`
+	ResumePolicy      string   `yaml:"resume_policy"`
+}
+
+// ResumePolicyValue normaliza delivery.resume_policy. Valores desconhecidos
+// caem no default conservador "refresh".
+func (d DeliveryConfig) ResumePolicyValue() string {
+	switch strings.ToLower(strings.TrimSpace(d.ResumePolicy)) {
+	case "off", "wait", "rerun", "refresh":
+		return strings.ToLower(strings.TrimSpace(d.ResumePolicy))
+	default:
+		return "refresh"
+	}
 }
 
 func (d DeliveryConfig) PREnabled() bool {
@@ -483,6 +495,9 @@ func (c *Config) applyDefaults() {
 	if c.Delivery.ConflictMaxRounds == 0 {
 		c.Delivery.ConflictMaxRounds = 2
 	}
+	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
+		c.Delivery.ResumePolicy = "refresh"
+	}
 }
 
 func (c *Config) Validate() error {
@@ -519,6 +534,11 @@ func (c *Config) Validate() error {
 	case "auto", "off":
 	default:
 		return fmt.Errorf("delivery.resolve_conflicts inválido %q (use auto ou off)", c.Delivery.ResolveConflicts)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.ResumePolicy)) {
+	case "off", "wait", "rerun", "refresh":
+	default:
+		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
 	}
 	if err := validateCheckPatterns(c.Delivery.CIFixChecks); err != nil {
 		return err

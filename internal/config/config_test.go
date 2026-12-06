@@ -268,6 +268,50 @@ delivery:
 	}
 }
 
+func TestResumePolicyConfigValidation(t *testing.T) {
+	load := func(value string) (*Config, error) {
+		root := t.TempDir()
+		path := filepath.Join(root, DefaultConfigPath)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  resume_policy: ` + value + "\n"
+		if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load(root, "")
+	}
+
+	cfg, err := load("")
+	if err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	if got := cfg.Delivery.ResumePolicyValue(); got != "refresh" {
+		t.Fatalf("default resume_policy = %q, esperado refresh", got)
+	}
+	for _, value := range []string{"off", "wait", "rerun", "refresh", " REFRESH "} {
+		cfg, err := load(strings.TrimSpace(value))
+		if err != nil {
+			t.Fatalf("resume_policy %q deveria ser válido: %v", value, err)
+		}
+		want := strings.ToLower(strings.TrimSpace(value))
+		if got := cfg.Delivery.ResumePolicyValue(); got != want {
+			t.Fatalf("resume_policy %q -> %q", value, got)
+		}
+	}
+	if _, err := load("invalid"); err == nil || !strings.Contains(err.Error(), "delivery.resume_policy inválido") {
+		t.Fatalf("esperava erro de validação, obtive %v", err)
+	}
+}
+
 func baseValidConfig() *Config {
 	cfg := &Config{}
 	cfg.applyDefaults()

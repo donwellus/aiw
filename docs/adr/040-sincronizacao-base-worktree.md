@@ -39,3 +39,26 @@ não existe na base da run, exigindo cancelamento/rerun manual.
   base sincronizada.
 - Conflitos reais continuam exigindo humano, mas com artefatos padronizados e
   visíveis no `aiw_situation`.
+
+## Sync pós-implementação e push refletido no PR/CI (ADR 047)
+
+O sync de base deixou de ser exclusivo dos estágios pré-implementação. Com
+`sync_base` ativo (resume), `implement`, `test`, `review` e `deliver` também
+trazem a base para a branch quando o worktree está limpo. Worktree sujo registra
+`base.sync.skipped reason=dirty_worktree` e não falha o resume.
+
+Em `deliver`, após o commit das alterações pendentes, `ensureBaseInBranch`
+verifica se a base está contida no `HEAD`, aplica o mesmo fluxo de sync/conflito
+e reflete o resultado no PR:
+
+- quando a branch local tem commits à frente do remoto, faz push real e emite
+  `base.sync.pushed` + `ci.head.pushed`;
+- quando não é possível empurrar, usa `gh pr update-branch` (sem `--rebase`,
+  `--admin` ou force-push) uma vez por SHA;
+- aguarda o head do PR convergir (push) ou um head novo com check para o novo
+  SHA (update-branch), reconciliando o head como externo;
+- sem PR (`run.PRURL == ""`) retorna sem consultar o remoto; o `createPR` faz o
+  push.
+
+Assim o novo evento de CI passa a refletir a base efetivamente presente na
+branch, e não apenas o estado local do worktree.

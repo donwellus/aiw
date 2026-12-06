@@ -836,7 +836,7 @@ func TestSyncBranchAwaitAndMergePRUsesSyncedHead(t *testing.T) {
 	payload := `{"state":"OPEN","mergeable":"MERGEABLE","headRefOid":"` + newHead + `"}`
 	installFakeGH(t, payload, false)
 
-	if err := f.pipeline.awaitAndMergePR(ctx, f.run, nil, 0); err != nil {
+	if err := f.pipeline.awaitAndMergePR(ctx, f.run, nil, 0, false); err != nil {
 		t.Fatalf("awaitAndMergePR travou no fixedHead ou falhou: %v", err)
 	}
 	if !f.run.PRMerged {
