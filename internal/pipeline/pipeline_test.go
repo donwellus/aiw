@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/source/folder"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -533,6 +534,75 @@ func TestRunDrainPausesAtStageBoundary(t *testing.T) {
 		if stage.Status != "pending" {
 			t.Fatalf("nenhum estágio deveria iniciar: %+v", run.Stages)
 		}
+	}
+}
+
+func TestRunDrainFilePausesAtStageBoundary(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{DrainFile: true})
+	if !errors.Is(err, ErrPauseRequested) {
+		t.Fatalf("esperava ErrPauseRequested, obtive %v", err)
+	}
+	run, err := LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "paused" {
+		t.Fatalf("status = %q", run.Status)
+	}
+	for _, stage := range run.Stages {
+		if stage.Status != "pending" {
+			t.Fatalf("nenhum estágio deveria iniciar: %+v", run.Stages)
+		}
+	}
+}
+
+func TestDrainFileIgnoredWithoutOption(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{})
+	if errors.Is(err, ErrPauseRequested) {
+		t.Fatal("drain residual não deveria pausar sem Options.DrainFile")
+	}
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Status != "succeeded" {
+		t.Fatalf("status = %q", res.Status)
+	}
+}
+
+func TestDrainFileReversibility(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{DrainFile: true})
+	if !errors.Is(err, ErrPauseRequested) {
+		t.Fatalf("esperava ErrPauseRequested, obtive %v", err)
+	}
+	if err := draining.Clear(cfg.DataDir()); err != nil {
+		t.Fatal(err)
+	}
+	p2 := New(cfg)
+	p2.Telemetry = telemetry.NewRecorder()
+	resumed, err := p2.Resume(context.Background(), res.RunID, Options{AutoApprove: true, DrainFile: true})
+	if err != nil {
+		t.Fatalf("Resume após limpar drain: %v", err)
+	}
+	if resumed.Status != "succeeded" {
+		t.Fatalf("status após resume = %q", resumed.Status)
 	}
 }
 

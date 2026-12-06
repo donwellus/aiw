@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/runner"
@@ -31,6 +33,14 @@ type Executor struct {
 
 	pauseMu sync.Mutex
 	paused  bool
+
+	// gate serializa a checagem de draining com o claim e o incremento de
+	// active, fechando a corrida TOCTOU entre o claim e o critério de
+	// conclusão do drain consultado pelo daemon.
+	gate    sync.Mutex
+	exiting bool
+
+	active atomic.Int64
 
 	// operationRunner é uma seam de teste; em produção permanece nil.
 	operationRunner func(context.Context, *Operation) (map[string]any, error)
@@ -100,15 +110,52 @@ func (e *Executor) tick(ctx context.Context) {
 	e.paused = false
 	e.pauseMu.Unlock()
 
+	e.gate.Lock()
+	if e.exiting || draining.Active(e.cfg.DataDir()) {
+		e.gate.Unlock()
+		return
+	}
 	operation, err := e.ops.ClaimNext()
 	if err != nil {
+		e.gate.Unlock()
 		e.log.Warn("falha ao processar fila de controle", "error", err)
 		return
 	}
 	if operation == nil {
+		e.gate.Unlock()
 		return
 	}
+	e.active.Add(1)
+	e.gate.Unlock()
+	defer e.active.Add(-1)
 	e.execute(ctx, operation)
+}
+
+// Active retorna o número de operações de controle em execução.
+func (e *Executor) Active() int {
+	return int(e.active.Load())
+}
+
+// BeginDrain confirma atomicamente, sob o mesmo gate do claim, que não há
+// operação em execução e bloqueia novos claims. O daemon só pode encerrar
+// quando BeginDrain retorna true, garantindo que nenhuma operação seja
+// claimada depois da decisão de saída.
+func (e *Executor) BeginDrain() bool {
+	e.gate.Lock()
+	defer e.gate.Unlock()
+	if e.active.Load() != 0 {
+		return false
+	}
+	e.exiting = true
+	return true
+}
+
+// AbortDrain volta a permitir claims após um drain cancelado (timeout sem
+// --force).
+func (e *Executor) AbortDrain() {
+	e.gate.Lock()
+	e.exiting = false
+	e.gate.Unlock()
 }
 
 func (e *Executor) onPause(ctx context.Context) {

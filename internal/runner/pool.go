@@ -81,6 +81,13 @@ func (p *Pool) SetPaused(paused bool) {
 	p.cond.Broadcast()
 }
 
+// Active retorna o número de jobs executando no momento.
+func (p *Pool) Active() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.active
+}
+
 func (p *Pool) Stop() {
 	p.stopOnce.Do(func() {
 		p.mu.Lock()

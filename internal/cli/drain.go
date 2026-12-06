@@ -13,6 +13,7 @@ type drainState struct {
 	drain     chan struct{}
 	done      chan struct{}
 	sigs      chan os.Signal
+	term      chan os.Signal
 	cancel    context.CancelFunc
 	once      sync.Once
 	pauseOnce sync.Once
@@ -24,15 +25,24 @@ func newDrainState(timeout time.Duration) (*drainState, context.Context) {
 		drain:  make(chan struct{}),
 		done:   make(chan struct{}),
 		sigs:   make(chan os.Signal, 2),
+		term:   make(chan os.Signal, 1),
 		cancel: cancel,
 	}
-	signal.Notify(state.sigs, os.Interrupt, syscall.SIGTERM)
+	// SIGINT mantém o drain gracioso one-shot (work/Ctrl+C).
+	signal.Notify(state.sigs, os.Interrupt)
+	// SIGTERM é cancelamento imediato, usado pelo caminho --force.
+	signal.Notify(state.term, syscall.SIGTERM)
 	go func() {
 		select {
+		case <-state.term:
+			cancel()
+			return
 		case <-state.sigs:
 			state.Pause()
 			select {
 			case <-state.sigs:
+				cancel()
+			case <-state.term:
 				cancel()
 			case <-time.After(timeout):
 				cancel()
@@ -61,6 +71,7 @@ func (d *drainState) Close() {
 	d.once.Do(func() {
 		close(d.done)
 		signal.Stop(d.sigs)
+		signal.Stop(d.term)
 		d.cancel()
 	})
 }

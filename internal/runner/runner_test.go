@@ -230,6 +230,45 @@ func TestPoolProcessesQuickJobWhileLongRuns(t *testing.T) {
 	close(releaseLong)
 }
 
+func TestPoolActiveTracksAndPausedBlocksPending(t *testing.T) {
+	run, _ := newTestRunner(t)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	run.execute = func(ctx context.Context, req Request) Outcome {
+		started <- struct{}{}
+		<-release
+		return Outcome{TaskID: req.Task.ExternalID, Status: "succeeded"}
+	}
+	pool := run.StartPool(context.Background(), 1, 0, nil, nil)
+	defer func() {
+		pool.Stop()
+		pool.Wait()
+	}()
+	if !pool.Submit(Job{Task: testTask("a"), Repo: "/tmp"}, nil) {
+		t.Fatal("não submeteu job a")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("job a não iniciou")
+	}
+	if got := pool.Active(); got != 1 {
+		t.Fatalf("Active = %d, quer 1", got)
+	}
+	pool.SetPaused(true)
+	if pool.Submit(Job{Task: testTask("b"), Repo: "/tmp"}, nil) {
+		t.Fatal("Submit deveria falhar com pool pausado")
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for pool.Active() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := pool.Active(); got != 0 {
+		t.Fatalf("Active = %d, quer 0", got)
+	}
+}
+
 func TestMarkQueued(t *testing.T) {
 	run, store := newTestRunner(t)
 	task := testTask("queued")

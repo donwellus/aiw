@@ -21,6 +21,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/daemonstop"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/report"
 	"github.com/donwellus/aiw/internal/runview"
@@ -116,7 +117,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_status",
 			"title":       "Status do daemon",
-			"description": "Mostra se o daemon está ativo e seu heartbeat.",
+			"description": "Mostra se o daemon está ativo, seu heartbeat e se há drain em andamento.",
 			"inputSchema": objectSchema(map[string]any{}),
 			"annotations": readOnly,
 		},
@@ -154,7 +155,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_restart",
 			"title":       "Reiniciar daemon",
-			"description": "Solicita restart drenado do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo sair.",
+			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até a fronteira de estágio e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
@@ -171,7 +172,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_stop",
 			"title":       "Parar daemon",
-			"description": "Encerra o daemon com drain por padrão, após confirmação. Use force para não aguardar runs e timeout_seconds para limitar a espera do drain.",
+			"description": "Encerra o daemon drenando por padrão, após confirmação. O drain aguarda runs até a fronteira de estágio e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
 				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},
@@ -1050,6 +1051,10 @@ func (s *Server) toolDaemonStatus() (any, *rpcError) {
 	if restart, ok := daemonrestart.Latest(s.cfg); ok {
 		value["restart"] = restart
 	}
+	value["draining"] = draining.Active(s.cfg.DataDir())
+	if state, ok := draining.Read(s.cfg.DataDir()); ok {
+		value["drain"] = state
+	}
 	value["update"] = s.probeUpdate(info, active)
 	result, err := toolResult(value)
 	if err != nil {
@@ -1096,7 +1101,6 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		BudgetUSD: args.BudgetUSD,
 		MaxTasks:  args.MaxTasks,
 		Source:    args.Source,
-		Force:     args.Force,
 	}
 	plan, err := daemonrestart.BuildRestartPlan(s.cfg, info, overrides)
 	if err != nil {
