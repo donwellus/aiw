@@ -437,6 +437,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global no modo idle")
 	cmd.AddCommand(newDaemonStartCommand(opts))
 	cmd.AddCommand(newDaemonRestartCommand(opts))
+	cmd.AddCommand(newDaemonStopCommand(opts))
 	return cmd
 }
 

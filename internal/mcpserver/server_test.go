@@ -216,7 +216,7 @@ func TestWriteTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "diff", "ci_status", "ci_decision", "questions", "situation"} {
+	for _, want := range []string{"pause", "unpause", "merge", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "daemon_start", "diff", "ci_status", "ci_decision", "questions", "situation"} {
 		if !names[want] {
 			t.Fatalf("tool %q ausente", want)
 		}
@@ -439,6 +439,40 @@ func TestDaemonStartRequiresConfirmation(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatal("start sem confirm deveria falhar")
+	}
+}
+
+func TestDaemonStopRequiresConfirmation(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_stop","arguments":{}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("erro de protocolo inesperado: %+v", response.Error)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("stop sem confirm deveria falhar")
+	}
+}
+
+func TestDaemonStopIdempotent(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.allowWrite = true
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_stop","arguments":{"confirm":true}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("erro de protocolo inesperado: %+v", response.Error)
+	}
+	result := toolStructured(t, response)
+	if result["pid"] != float64(0) {
+		t.Fatalf("pid = %+v", result["pid"])
+	}
+	if result["removed_state"] != false {
+		t.Fatalf("removed_state = %+v", result["removed_state"])
 	}
 }
 
