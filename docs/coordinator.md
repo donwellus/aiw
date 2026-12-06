@@ -122,6 +122,7 @@ Controle:
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
 | `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
+| `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode |
 | `aiw_approve` | aprova gate intake/spec/plan |
@@ -153,6 +154,24 @@ aiw_operation_show {operation_id: "op-..."}
 → status: succeeded
 → result.status: succeeded
 ```
+
+`sync_branch` também é assíncrono e não mergeia. Ele só deixa a run pronta
+para `resume`/`merge`:
+
+```text
+aiw_sync_branch {run_id: "run-x", confirm: true, strategy: "merge"}
+→ operation.id: op-...
+
+aiw_operation_show {operation_id: "op-..."}
+→ result.result: synced | already_current | already_merged | conflict | failed
+→ result.old_head / result.new_head / result.commits / result.conflict_files
+```
+
+Use `strategy=rebase` apenas com `force=true` (force-with-lease); `force` com
+`strategy=merge` é rejeitado. O sync atualiza `run.json` somente após push
+bem-sucedido, roda os testes antes do push e falha fechado em conflito,
+worktree ausente/suja, fetch/push com erro ou run não pausada (exceto quando o
+PR já está mergeado).
 
 ## Exemplo de conversa
 
@@ -226,7 +245,7 @@ Coordenador:
 ## Segurança
 
 - O agente nega `edit`, `shell` e `subagent`.
-- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
+- `refine`, `close_issue`, `ci_decision`, `unpause`, `merge`, `sync_branch`, `daemon_start`, `daemon_restart`, `release`, `hold`, `unhold`, `set_dependencies`, `ignore_visual_reference` e `clean_apply` pedem confirmação no OpenCode.
 - A criação de issue usa a fonte ativa do daemon; o texto livre precisa ser
   estruturado antes de `prepare_issue`. Campos faltantes só podem ser omitidos
   com `allow_incomplete=true` e `acknowledged_missing` exato.

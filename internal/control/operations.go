@@ -23,11 +23,12 @@ const (
 	StatusFailed    = "failed"
 	StatusCanceled  = "canceled"
 
-	ActionResume    = "resume"
-	ActionResumeAll = "resume_all"
-	ActionRerun     = "rerun"
-	ActionRefine    = "refine"
-	ActionMerge     = "merge"
+	ActionResume     = "resume"
+	ActionResumeAll  = "resume_all"
+	ActionRerun      = "rerun"
+	ActionRefine     = "refine"
+	ActionMerge      = "merge"
+	ActionSyncBranch = "sync_branch"
 )
 
 type Operation struct {
@@ -77,7 +78,7 @@ func (s *OperationStore) Dir() string {
 }
 
 func (s *OperationStore) Enqueue(action, runID string, args map[string]any) (*Operation, error) {
-	if action != ActionResume && action != ActionResumeAll && action != ActionRerun && action != ActionRefine && action != ActionMerge {
+	if action != ActionResume && action != ActionResumeAll && action != ActionRerun && action != ActionRefine && action != ActionMerge && action != ActionSyncBranch {
 		return nil, fmt.Errorf("ação de operação desconhecida: %s", action)
 	}
 	operation := &Operation{
