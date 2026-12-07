@@ -76,6 +76,9 @@ func (s *Service) Prepare(ctx context.Context, draft source.TaskDraft) (*Preview
 	if len(draft.DependsOn) > 0 && !src.Caps().Dependencies {
 		return nil, fmt.Errorf("fonte %s não suporta dependências", name)
 	}
+	if len(draft.Attachments) > 0 && !src.Caps().Attachments {
+		return nil, fmt.Errorf("fonte %s (%s) não suporta anexos", name, driver)
+	}
 	if err := validateAttachments(draft); err != nil {
 		return nil, err
 	}

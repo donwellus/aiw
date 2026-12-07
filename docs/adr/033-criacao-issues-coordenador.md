@@ -44,3 +44,11 @@ Negativas e riscos:
 - Linear/Jira/Trello dependem de implementações futuras de `TaskCreator`.
 - Criação intencionalmente incompleta ainda exige acompanhamento humano no
   intake.
+
+## Atualização
+
+- 2026-12-07: o driver Linear passou a implementar `source.TaskCreator` e
+  `Caps.Create`, cobrindo team (key), project (nome dentro do time), labels
+  (ausentes são criados no time) e assignee (e-mail ou nome). Jira e Trello
+  continuam futuros. Attachments, priority e dependências seguem fora de
+  escopo (anexos falham; prioridade é ignorada).
