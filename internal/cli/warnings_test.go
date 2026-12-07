@@ -10,8 +10,14 @@ import (
 	"github.com/donwellus/aiw/internal/configedit"
 )
 
+// legacyCLIConfig cobre a migração de sources/default_source/
+// workspace.test_commands/delivery.pr. `doctor` valida todos os engines
+// configurados, inclusive os defaults claude/opencode; fixá-los como fake
+// mantém o teste independente de binários externos (ausentes no CI).
 const legacyCLIConfig = `engines:
   fake: {driver: fake}
+  claude: {driver: fake}
+  opencode: {driver: fake}
 defaults:
   engine: fake
 telemetry:
