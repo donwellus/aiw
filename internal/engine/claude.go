@@ -48,36 +48,12 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 		defer cancel()
 	}
 
-	model := req.Model
-	if model == "" {
-		model = c.cfg.Model
-	}
-	args := []string{"-p", "--output-format", "json"}
-	if c.cfg.PermissionMode != "" {
-		args = append(args, "--permission-mode", c.cfg.PermissionMode)
-	}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-	if req.SessionID != "" {
-		args = append(args, "--session-id", req.SessionID)
-	}
-	if c.mcpPath != "" {
-		args = append(args, "--mcp-config", c.mcpPath)
-	}
-	allowed := append([]string{}, c.cfg.AllowedTools...)
-	for _, mcpName := range c.mcpNames {
-		allowed = append(allowed, "mcp__"+mcpName)
-	}
-	if len(allowed) > 0 {
-		args = append(args, "--allowedTools", strings.Join(allowed, ","))
-	}
-	args = append(args, c.cfg.ExtraArgs...)
-	args = append(args, req.Prompt)
+	args := c.claudeArgs(req)
 
 	cmd := exec.CommandContext(cctx, c.cfg.Bin, args...)
 	cmd.Dir = req.Workdir
 	cmd.Env = append(os.Environ(), req.Env...)
+	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -85,7 +61,7 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 	err := cmd.Run()
 	result := Result{
 		Raw:      stdout.Bytes(),
-		Command:  displayCommand(c.cfg.Bin, args[:len(args)-1]),
+		Command:  displayCommand(c.cfg.Bin, args),
 		Duration: time.Since(start),
 	}
 	parsed, parseErr := parseClaudeOutput(stdout.Bytes())
@@ -119,6 +95,41 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 		return result, fmt.Errorf("claude retornou erro no estágio %s: %s", req.Stage, truncate(parsed.Result, 2000))
 	}
 	return result, nil
+}
+
+// claudeArgs monta o argv do Claude CLI. O prompt NÃO entra no argv: é enviado
+// por stdin em Run. Invariante: --allowedTools é variádico no Claude CLI e por
+// isso deve ser SEMPRE o último grupo; novos argumentos entram antes dele.
+func (c *Claude) claudeArgs(req Request) []string {
+	model := req.Model
+	if model == "" {
+		model = c.cfg.Model
+	}
+	args := []string{"-p", "--output-format", "json"}
+	if c.cfg.PermissionMode != "" {
+		args = append(args, "--permission-mode", c.cfg.PermissionMode)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	if req.SessionID != "" {
+		args = append(args, "--session-id", req.SessionID)
+	}
+	if c.mcpPath != "" {
+		args = append(args, "--mcp-config", c.mcpPath)
+	}
+	args = append(args, c.cfg.ExtraArgs...)
+
+	allowed := make([]string, 0, len(c.cfg.AllowedTools)+len(c.mcpNames))
+	allowed = append(allowed, c.cfg.AllowedTools...)
+	for _, mcpName := range c.mcpNames {
+		allowed = append(allowed, "mcp__"+mcpName)
+	}
+	if len(allowed) > 0 {
+		args = append(args, "--allowedTools")
+		args = append(args, allowed...)
+	}
+	return args
 }
 
 type claudeUsage struct {
