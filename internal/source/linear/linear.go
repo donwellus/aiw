@@ -23,6 +23,35 @@ var checklistPattern = regexp.MustCompile(`(?m)^\s*[-*]\s+\[[ xX]\]\s+(.+)$`)
 
 const issueFields = `id identifier title description url createdAt updatedAt state { name } labels { nodes { name } } assignee { name } comments { nodes { body createdAt user { name } } }`
 
+const createdIssueFields = `id identifier title description url createdAt updatedAt state { name } labels { nodes { name } } assignee { name }`
+
+const teamCreateMetaQuery = `query TeamCreateMeta($team: String!) {
+  teams(filter: {key: {eq: $team}}) {
+    nodes {
+      id
+      key
+      name
+      projects(first: 250) { nodes { id name } }
+      labels(first: 250) { nodes { id name } }
+      members(first: 250) { nodes { id name displayName email } }
+    }
+  }
+}`
+
+const createLabelMutation = `mutation CreateIssueLabel($teamId: String!, $name: String!) {
+  issueLabelCreate(input: {teamId: $teamId, name: $name}) {
+    success
+    issueLabel { id name }
+  }
+}`
+
+const createIssueMutation = `mutation CreateIssue($input: IssueCreateInput!) {
+  issueCreate(input: $input) {
+    success
+    issue { ` + createdIssueFields + ` }
+  }
+}`
+
 type Driver struct {
 	name     string
 	cfg      config.SourceConfig
@@ -35,6 +64,27 @@ type Driver struct {
 
 	mu       sync.Mutex
 	stateIDs map[string]string
+	teamMeta *teamMeta
+	labelIDs map[string]string
+}
+
+type namedNode struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type memberNode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+}
+
+type teamMeta struct {
+	ID       string
+	Projects []namedNode
+	Labels   []namedNode
+	Members  []memberNode
 }
 
 type issue struct {
@@ -117,13 +167,372 @@ func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
 		apiKey:   apiKey,
 		http:     &http.Client{Timeout: 30 * time.Second},
 		stateIDs: map[string]string{},
+		labelIDs: map[string]string{},
 	}, nil
 }
 
 func (d *Driver) Name() string { return d.name }
 
+var _ source.TaskCreator = (*Driver)(nil)
+
 func (d *Driver) Caps() source.Caps {
-	return source.Caps{Comments: true, Pagination: true, WriteBack: true}
+	return source.Caps{Comments: true, Pagination: true, WriteBack: true, Create: true}
+}
+
+func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*source.Task, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(draft.Title)
+	if title == "" {
+		return nil, errors.New("título da issue é obrigatório")
+	}
+	if len(draft.Attachments) > 0 {
+		return nil, errors.New("fonte linear não suporta anexos")
+	}
+	body := source.RenderTaskBody(draft)
+
+	meta, err := d.resolveTeamMeta(ctx)
+	if err != nil {
+		return nil, err
+	}
+	projectID, err := d.resolveProject(meta)
+	if err != nil {
+		return nil, err
+	}
+	assignee, err := d.resolveAssignee(meta, draft.Assignee)
+	if err != nil {
+		return nil, err
+	}
+	requested := normalizeLabelNames(draft.Labels)
+	labelIDs, err := d.resolveLabelIDs(ctx, meta, requested)
+	if err != nil {
+		return nil, err
+	}
+
+	input := map[string]any{
+		"teamId":      meta.ID,
+		"title":       title,
+		"description": body,
+	}
+	if projectID != "" {
+		input["projectId"] = projectID
+	}
+	if len(labelIDs) > 0 {
+		input["labelIds"] = labelIDs
+	}
+	if assignee != nil && strings.TrimSpace(assignee.ID) != "" {
+		input["assigneeId"] = assignee.ID
+	}
+
+	var data struct {
+		IssueCreate struct {
+			Success bool  `json:"success"`
+			Issue   issue `json:"issue"`
+		} `json:"issueCreate"`
+	}
+	if err := d.graphql(ctx, createIssueMutation, map[string]any{"input": input}, &data); err != nil {
+		return nil, err
+	}
+	if !data.IssueCreate.Success {
+		return nil, errors.New("linear: issueCreate retornou success=false")
+	}
+	created := data.IssueCreate.Issue
+	if strings.TrimSpace(created.ID) == "" || strings.TrimSpace(created.Identifier) == "" {
+		return nil, errors.New("linear: issueCreate sem id/identifier")
+	}
+
+	labels := make([]string, 0, len(created.Labels.Nodes))
+	for _, node := range created.Labels.Nodes {
+		if name := strings.TrimSpace(node.Name); name != "" {
+			labels = append(labels, name)
+		}
+	}
+	if len(labels) == 0 && len(requested) > 0 {
+		labels = append([]string(nil), requested...)
+	}
+
+	assigneeName := ""
+	if created.Assignee != nil {
+		assigneeName = strings.TrimSpace(created.Assignee.Name)
+	}
+	if assigneeName == "" && assignee != nil {
+		assigneeName = canonicalMemberName(*assignee)
+	}
+
+	taskTitle := strings.TrimSpace(created.Title)
+	if taskTitle == "" {
+		taskTitle = title
+	}
+	now := time.Now().UTC()
+	createdAt := created.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := created.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+
+	return &source.Task{
+		SchemaVersion: 1,
+		Source:        d.name,
+		ExternalID:    created.Identifier,
+		Title:         taskTitle,
+		Description:   body,
+		Acceptance:    draft.Acceptance,
+		Labels:        labels,
+		Assignee:      assigneeName,
+		Status:        created.State.Name,
+		URLs:          []string{created.URL},
+		RepoHint:      d.repoPath,
+		CreatedAt:     createdAt,
+		UpdatedAt:     updatedAt,
+		ContentHash:   source.HashContent(title, body, draft.Acceptance),
+		ProviderMeta: map[string]string{
+			"id":    created.ID,
+			"team":  d.team,
+			"state": created.State.Name,
+		},
+	}, nil
+}
+
+func (d *Driver) cachedTeamMeta() *teamMeta {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.teamMeta == nil {
+		return nil
+	}
+	copied := *d.teamMeta
+	copied.Projects = append([]namedNode(nil), d.teamMeta.Projects...)
+	copied.Labels = append([]namedNode(nil), d.teamMeta.Labels...)
+	copied.Members = append([]memberNode(nil), d.teamMeta.Members...)
+	return &copied
+}
+
+func (d *Driver) storeTeamMeta(meta *teamMeta) {
+	d.mu.Lock()
+	d.teamMeta = meta
+	d.mu.Unlock()
+}
+
+func (d *Driver) cachedLabelID(name string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id, ok := d.labelIDs[key]
+	return id, ok
+}
+
+func (d *Driver) rememberLabel(name, id string) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.labelIDs == nil {
+		d.labelIDs = map[string]string{}
+	}
+	d.labelIDs[key] = id
+	if d.teamMeta == nil {
+		return
+	}
+	for _, node := range d.teamMeta.Labels {
+		if strings.EqualFold(strings.TrimSpace(node.Name), strings.TrimSpace(name)) {
+			return
+		}
+	}
+	d.teamMeta.Labels = append(d.teamMeta.Labels, namedNode{ID: id, Name: name})
+}
+
+func (d *Driver) resolveTeamMeta(ctx context.Context) (*teamMeta, error) {
+	if meta := d.cachedTeamMeta(); meta != nil {
+		return meta, nil
+	}
+	var data struct {
+		Teams struct {
+			Nodes []struct {
+				ID       string `json:"id"`
+				Key      string `json:"key"`
+				Name     string `json:"name"`
+				Projects struct {
+					Nodes []namedNode `json:"nodes"`
+				} `json:"projects"`
+				Labels struct {
+					Nodes []namedNode `json:"nodes"`
+				} `json:"labels"`
+				Members struct {
+					Nodes []memberNode `json:"nodes"`
+				} `json:"members"`
+			} `json:"nodes"`
+		} `json:"teams"`
+	}
+	if err := d.graphql(ctx, teamCreateMetaQuery, map[string]any{"team": d.team}, &data); err != nil {
+		return nil, err
+	}
+	if len(data.Teams.Nodes) == 0 {
+		return nil, fmt.Errorf("time %s não encontrado no Linear", d.team)
+	}
+	if len(data.Teams.Nodes) > 1 {
+		return nil, fmt.Errorf("time %s ambíguo no Linear", d.team)
+	}
+	node := data.Teams.Nodes[0]
+	if strings.TrimSpace(node.ID) == "" {
+		return nil, fmt.Errorf("time %s não encontrado no Linear", d.team)
+	}
+	meta := &teamMeta{
+		ID:       node.ID,
+		Projects: node.Projects.Nodes,
+		Labels:   node.Labels.Nodes,
+		Members:  node.Members.Nodes,
+	}
+	d.storeTeamMeta(meta)
+	return meta, nil
+}
+
+func filterNamed(nodes []namedNode, match func(name string) bool) []namedNode {
+	matches := make([]namedNode, 0)
+	for _, node := range nodes {
+		if match(node.Name) {
+			matches = append(matches, node)
+		}
+	}
+	return matches
+}
+
+func (d *Driver) resolveProject(meta *teamMeta) (string, error) {
+	wanted := strings.TrimSpace(d.project)
+	if wanted == "" {
+		return "", nil
+	}
+	matches := filterNamed(meta.Projects, func(name string) bool {
+		return strings.TrimSpace(name) == wanted
+	})
+	if len(matches) == 0 {
+		matches = filterNamed(meta.Projects, func(name string) bool {
+			return strings.EqualFold(strings.TrimSpace(name), wanted)
+		})
+	}
+	switch {
+	case len(matches) == 0:
+		return "", fmt.Errorf("projeto %q não encontrado no time %s", wanted, d.team)
+	case len(matches) > 1:
+		return "", fmt.Errorf("projeto %q ambíguo no time %s", wanted, d.team)
+	}
+	return matches[0].ID, nil
+}
+
+func (d *Driver) resolveAssignee(meta *teamMeta, wanted string) (*memberNode, error) {
+	wanted = strings.TrimSpace(wanted)
+	if wanted == "" {
+		return nil, nil
+	}
+	matches := make([]memberNode, 0)
+	for _, member := range meta.Members {
+		if strings.EqualFold(strings.TrimSpace(member.Email), wanted) {
+			matches = append(matches, member)
+		}
+	}
+	if len(matches) == 0 {
+		seen := make(map[string]bool, len(meta.Members))
+		for _, member := range meta.Members {
+			nameMatch := strings.EqualFold(strings.TrimSpace(member.Name), wanted)
+			displayMatch := strings.EqualFold(strings.TrimSpace(member.DisplayName), wanted)
+			if !nameMatch && !displayMatch {
+				continue
+			}
+			key := member.ID
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(member.Name) + "\x00" + strings.TrimSpace(member.DisplayName) + "\x00" + strings.TrimSpace(member.Email))
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			matches = append(matches, member)
+		}
+	}
+	switch {
+	case len(matches) == 0:
+		return nil, fmt.Errorf("assignee %q não encontrado no time %s", wanted, d.team)
+	case len(matches) > 1:
+		return nil, fmt.Errorf("assignee %q ambíguo no time %s", wanted, d.team)
+	}
+	member := matches[0]
+	return &member, nil
+}
+
+func canonicalMemberName(member memberNode) string {
+	if name := strings.TrimSpace(member.Name); name != "" {
+		return name
+	}
+	if name := strings.TrimSpace(member.DisplayName); name != "" {
+		return name
+	}
+	return strings.TrimSpace(member.Email)
+}
+
+func normalizeLabelNames(labels []string) []string {
+	seen := make(map[string]bool, len(labels))
+	result := make([]string, 0, len(labels))
+	for _, label := range labels {
+		name := strings.TrimSpace(label)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, name)
+	}
+	return result
+}
+
+func (d *Driver) resolveLabelIDs(ctx context.Context, meta *teamMeta, requested []string) ([]string, error) {
+	ids := make([]string, 0, len(requested))
+	for _, name := range requested {
+		if id, ok := d.cachedLabelID(name); ok && strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+			continue
+		}
+		matches := filterNamed(meta.Labels, func(candidate string) bool {
+			return strings.EqualFold(strings.TrimSpace(candidate), name)
+		})
+		if len(matches) > 1 {
+			return nil, fmt.Errorf("label %q ambíguo no time %s", name, d.team)
+		}
+		if len(matches) == 1 && strings.TrimSpace(matches[0].ID) != "" {
+			d.rememberLabel(matches[0].Name, matches[0].ID)
+			ids = append(ids, matches[0].ID)
+			continue
+		}
+		id, err := d.createLabel(ctx, meta.ID, name)
+		if err != nil {
+			return nil, err
+		}
+		d.rememberLabel(name, id)
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func (d *Driver) createLabel(ctx context.Context, teamID, name string) (string, error) {
+	var data struct {
+		IssueLabelCreate struct {
+			Success    bool `json:"success"`
+			IssueLabel struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"issueLabel"`
+		} `json:"issueLabelCreate"`
+	}
+	if err := d.graphql(ctx, createLabelMutation, map[string]any{"teamId": teamID, "name": name}, &data); err != nil {
+		return "", fmt.Errorf("erro ao criar label %q no time %s: %w", name, d.team, err)
+	}
+	if !data.IssueLabelCreate.Success || strings.TrimSpace(data.IssueLabelCreate.IssueLabel.ID) == "" {
+		return "", fmt.Errorf("erro ao criar label %q no time %s", name, d.team)
+	}
+	return data.IssueLabelCreate.IssueLabel.ID, nil
 }
 
 func (d *Driver) List(ctx context.Context, filter source.Filter) ([]source.Ref, error) {

@@ -317,7 +317,8 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `allow_incomplete=true` e `acknowledged_missing` exato.
 - `attachments` aceita paths locais de imagens, mas exige
   `attachments_authorized=true`; GitHub usa `gh issue create --attach` e folder
-  copia para `tasks/attachments/<task-id>/`.
+  copia para `tasks/attachments/<task-id>/`. Fontes sem suporte a anexos (ex.:
+  Linear) falham já no preview com “não suporta anexos”.
 - `aiw_close_issue` fecha a issue/tarefa com motivo. Se houver run ativa, exige
   `cancel_run=true`, cancela primeiro e só fecha quando o cancelamento estiver
   confirmado; `closed=false` significa que ainda há cancelamento pendente.
@@ -874,6 +875,30 @@ aiw daemon --source linear --interval 60s
 - Write-back move o estado para `running_state`/`done_state`/`failed_state` e comenta run/branch/PR/custo; `needs_input`/cancelado vão para `pending_state`.
 - `aiw doctor` valida a API key, o viewer e o time.
 - O time é obrigatório; `states` filtra o que entra na fila; `repo_path` mapeia para o checkout local.
+- `Caps.Create`: a fonte cria issues pelo fluxo `aiw_prepare_issue` →
+  `aiw_create_issue` do coordinator/MCP (`source.TaskCreator`).
+- Resolução na criação: `team` é a **key** obrigatória; `project` é opcional e
+  resolvido pelo nome dentro do time (match exato e, só se não houver, fallback
+  case-insensitive); labels são nomes (ausentes são criados no time via
+  `issueLabelCreate`); `assignee` aceita e-mail (preferencial) ou nome e precisa
+  resolver para exatamente um membro.
+- Exemplo de draft criado pelo coordinator:
+
+  ```json
+  {
+    "title": "Adicionar cache de sessão",
+    "description": "O login está lento em produção.",
+    "acceptance": ["Login abaixo de 200ms"],
+    "labels": ["aiw", "backend"],
+    "assignee": "ana@example.com"
+  }
+  ```
+
+  O corpo enviado vem de descrição + `## Critérios de aceite` +
+  `## Campos pendentes`; dependências não são escritas no Linear.
+
+- Limitações: sem anexos (erro explícito no preview), `priority` é ignorada
+  (não é enviada nem devolvida) e dependências/relations não são suportadas.
 
 #### Jira
 
