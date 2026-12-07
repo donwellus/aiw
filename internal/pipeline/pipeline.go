@@ -1875,8 +1875,7 @@ func isLinearIdentifier(id string) bool {
 		return false
 	}
 	for i := 0; i < len(prefix); i++ {
-		c := prefix[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+		if !isASCIIAlnum(prefix[i]) {
 			return false
 		}
 	}
@@ -1886,6 +1885,10 @@ func isLinearIdentifier(id string) bool {
 		}
 	}
 	return true
+}
+
+func isASCIIAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 func (p *Pipeline) gate(ctx context.Context, run *RunState, name string, trace telemetry.Trace, autoApprove bool) error {
