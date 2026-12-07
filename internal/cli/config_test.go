@@ -16,10 +16,12 @@ const cliConfigBase = `engines:
     driver: fake
 defaults:
   engine: fake
-sources:
-  folder:
-    driver: folder
-default_source: folder
+tasks:
+  driver: folder
+codebase:
+  path: .
+delivery:
+  mode: local
 `
 
 func writeCLIConfig(t *testing.T, content string) string {
@@ -37,14 +39,20 @@ func writeCLIConfig(t *testing.T, content string) string {
 
 func runCLI(t *testing.T, stdin string, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := runCLIStreams(t, stdin, args...)
+	return stdout, err
+}
+
+func runCLIStreams(t *testing.T, stdin string, args ...string) (string, string, error) {
+	t.Helper()
 	cmd := NewRoot()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr) // nunca SetErr(&stdout)
 	cmd.SetIn(strings.NewReader(stdin))
 	cmd.SetArgs(args)
 	err := cmd.Execute()
-	return out.String(), err
+	return stdout.String(), stderr.String(), err
 }
 
 func TestConfigGetRedacted(t *testing.T) {
@@ -62,14 +70,17 @@ telemetry:
   provider: langfuse
   public_key: pk-cli
   secret_key: sk-cli
-sources:
-  folder:
-    driver: folder
-default_source: folder
+tasks:
+  driver: folder
+codebase:
+  path: .
 `)
-	out, err := runCLI(t, "", "--root", root, "config", "get", "--json")
+	out, stderr, err := runCLIStreams(t, "", "--root", root, "config", "get", "--json")
 	if err != nil {
 		t.Fatalf("config get: %v\n%s", err, out)
+	}
+	if strings.Contains(stderr, "aviso:") {
+		t.Fatalf("config novo não deveria gerar warnings: %s", stderr)
 	}
 	for _, secret := range []string{"cli-secret", "pk-cli", "sk-cli"} {
 		if strings.Contains(out, secret) {
@@ -92,7 +103,7 @@ func TestConfigPreviewDoesNotModify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCLI(t, "", "--root", root, "config", "preview", "--set", "delivery.method=merge", "--json")
+	out, _, err := runCLIStreams(t, "", "--root", root, "config", "preview", "--set", "delivery.method=merge", "--json")
 	if err != nil {
 		t.Fatalf("config preview: %v\n%s", err, out)
 	}
@@ -118,7 +129,7 @@ func TestConfigPreviewPatchThenSet(t *testing.T) {
 	if err := os.WriteFile(patchPath, []byte(`{"set":{"delivery.method":"merge","delivery.pr":true}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCLI(t, "", "--root", root, "config", "preview", "--patch", patchPath, "--set", "delivery.method=rebase", "--json")
+	out, _, err := runCLIStreams(t, "", "--root", root, "config", "preview", "--patch", patchPath, "--set", "delivery.method=rebase", "--json")
 	if err != nil {
 		t.Fatalf("config preview: %v\n%s", err, out)
 	}
@@ -163,7 +174,7 @@ func TestConfigApplyRequiresFlags(t *testing.T) {
 
 func TestConfigApplyWritesBackup(t *testing.T) {
 	root := writeCLIConfig(t, cliConfigBase)
-	out, err := runCLI(t, "", "--root", root, "config", "preview", "--set", "delivery.pr=true", "--json")
+	out, _, err := runCLIStreams(t, "", "--root", root, "config", "preview", "--set", "delivery.pr=true", "--json")
 	if err != nil {
 		t.Fatalf("preview: %v\n%s", err, out)
 	}
@@ -171,7 +182,7 @@ func TestConfigApplyWritesBackup(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &preview); err != nil {
 		t.Fatal(err)
 	}
-	out, err = runCLI(t, "", "--root", root, "config", "apply", "--preview-id", preview.PreviewID, "--confirm", "--reason", "teste", "--json")
+	out, _, err = runCLIStreams(t, "", "--root", root, "config", "apply", "--preview-id", preview.PreviewID, "--confirm", "--reason", "teste", "--json")
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, out)
 	}

@@ -14,7 +14,7 @@ func newDaemonUnpauseCommand(opts *rootOptions) *cobra.Command {
 		Short: "Remove a pausa global sem retomar runs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

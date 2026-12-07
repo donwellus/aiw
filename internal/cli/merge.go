@@ -16,7 +16,7 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 		Short: "Adota uma run com PR existente, valida CI e faz merge",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

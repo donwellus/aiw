@@ -18,7 +18,7 @@ func newPRCommand(opts *rootOptions) *cobra.Command {
 		Short: "Adota um PR existente para uma run",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

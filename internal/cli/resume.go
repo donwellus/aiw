@@ -26,7 +26,7 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 		Short: "Retoma uma execução ou, com --all, limpa a pausa global e retoma as pausadas/canceladas",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

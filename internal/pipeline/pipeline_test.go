@@ -33,16 +33,16 @@ defaults:
   max_review_rounds: 1
 telemetry:
   provider: noop
-sources:
-  folder:
-    driver: folder
-    path: ./tasks
-    done_dir: ./tasks/done
-    failed_dir: ./tasks/failed
-default_source: folder
+tasks:
+  driver: folder
+  path: ./tasks
+  done_dir: ./tasks/done
+  failed_dir: ./tasks/failed
+codebase:
+  path: ./demo
+  test_commands: ["true"]
 workspace:
   default_repo: ./demo
-  test_commands: ["true"]
   gates:
 ` + gates + `delivery:
   merge: auto

@@ -158,6 +158,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sourceName, err = cfg.SourceAlias(sourceName)
+			if err != nil {
+				return err
+			}
+			printConfigWarnings(cmd, cfg)
 			set, err := loadPromptSet(cmd, cfg, sourceName, repoFlag)
 			if err != nil {
 				return err
@@ -193,10 +198,6 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedSource := sourceName
-			if resolvedSource == "" {
-				resolvedSource = cfg.DefaultSource
-			}
 			run := runner.New(cfg, store, p)
 			drain, ctx := newDrainState(drainTimeout)
 			defer drain.Close()
@@ -207,7 +208,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			}
 			wake := make(chan struct{}, 1)
 			if webhookAddr != "" {
-				sc, err := cfg.SourceConfig(resolvedSource)
+				sc, err := cfg.SourceConfig(sourceName)
 				if err != nil {
 					return err
 				}
@@ -301,7 +302,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					"control_workers": resolvedControlWorkers,
 				},
 			})
-			networkProbe := buildNetworkProbe(cfg, resolvedSource, repoFlag)
+			networkProbe := buildNetworkProbe(cfg, sourceName, repoFlag)
 			if once {
 				stats.setNetwork(checkNetworkOnce(ctx, cfg, networkProbe, store, ops))
 			} else {

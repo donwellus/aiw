@@ -43,7 +43,7 @@ func newSyncBranchExecutor(t *testing.T) (*Executor, *config.Config, *OperationS
 	cfg := &config.Config{
 		Root:     repo,
 		Defaults: config.Defaults{ClaimTTL: config.Duration(time.Hour)},
-		Workspace: config.WorkspaceConfig{
+		Codebase: config.CodebaseConfig{
 			TestCommands: []string{"true"},
 		},
 		Sources: map[string]config.SourceConfig{

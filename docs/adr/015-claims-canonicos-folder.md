@@ -32,3 +32,12 @@ Negativas e riscos:
 - ClaimKey por caminho não cobre symlinks/NFS/múltiplas máquinas; `doing/` compartilhado continua sendo o mecanismo para esse caso.
 - Registros antigos sem `key` dependem do fallback por ID/localização.
 - Estado continua auditando por source; a visão ativa deduplica.
+
+## Nota (2026-12-07, #81 / ADR 053)
+
+O caso de múltiplas sources `folder` (aliases) para a mesma pasta deixou de ser
+suportado pelo loader: cada root aceita **um único tasks** e `--source` passou a
+ser estrito. A decisão de claim canônico por caminho continua valendo para runs,
+claims e estados legados já existentes; novas configurações não podem declarar
+dois aliases no mesmo root. Ver
+`docs/adr/053-config-tasks-codebase-delivery.md`.
