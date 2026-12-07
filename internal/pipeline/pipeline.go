@@ -1833,26 +1833,59 @@ func prNumberFromURL(url string) string {
 func (p *Pipeline) prBody(run *RunState, spec string) string {
 	body := fmt.Sprintf("## Tarefa\n\n%s (%s)\n\n## Run\n\n- id: %s\n- branch: %s\n- custo: US$ %.2f\n\n## Spec\n\n%s\n",
 		run.Task.Title, run.Task.ExternalID, run.ID, run.Branch, run.Usage.CostUSD, truncateForPrompt(spec, 8000))
-	if closing := p.prClosingLine(run); closing != "" {
-		body += "\n" + closing + "\n"
+	if link := p.prLinkLine(run); link != "" {
+		body += "\n" + link + "\n"
 	}
 	return body
 }
 
-func (p *Pipeline) prClosingLine(run *RunState) string {
+func (p *Pipeline) prLinkLine(run *RunState) string {
 	sourceName := run.Source
 	if sourceName == "" {
 		sourceName = run.Task.Source
 	}
 	sc, err := p.Cfg.SourceConfig(sourceName)
-	if err != nil || sc.Driver != "github" {
+	if err != nil {
 		return ""
 	}
-	id := strings.TrimPrefix(strings.TrimSpace(run.Task.ExternalID), "#")
-	if _, err := strconv.Atoi(id); err != nil {
+	id := strings.TrimSpace(run.Task.ExternalID)
+	switch sc.Driver {
+	case "github":
+		id = strings.TrimPrefix(id, "#")
+		if _, err := strconv.Atoi(id); err != nil {
+			return ""
+		}
+		return "Closes #" + id
+	case "linear":
+		if !isLinearIdentifier(id) {
+			return ""
+		}
+		return "Fixes " + id
+	default:
 		return ""
 	}
-	return "Closes #" + id
+}
+
+// isLinearIdentifier aceita <prefixo>-<sufixo> no formato canônico do Linear
+// (ex.: ENG-123), com prefixo ASCII alfanumérico não vazio e sufixo apenas
+// dígitos. É deliberadamente mais estrita que linear.fetchByIdentifier.
+func isLinearIdentifier(id string) bool {
+	prefix, suffix, ok := strings.Cut(id, "-")
+	if !ok || prefix == "" || suffix == "" {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Pipeline) gate(ctx context.Context, run *RunState, name string, trace telemetry.Trace, autoApprove bool) error {
