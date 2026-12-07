@@ -110,8 +110,8 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 	if strings.Contains(rendered, "{{") {
 		t.Fatal("placeholder não renderizado")
 	}
-	if !strings.Contains(rendered, "<!-- aiw-coordinator: v1 -->") {
-		t.Fatal("marcador v1 ausente")
+	if !strings.Contains(rendered, "<!-- aiw-coordinator: v2 -->") {
+		t.Fatal("marcador v2 ausente")
 	}
 
 	for _, required := range []string{
@@ -155,6 +155,15 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		".claude/agents",
 		"Nunca edite arquivos",
 		"confirma",
+		"eixos independentes",
+		"8 critérios",
+		"escalad",
+		"split",
+		"#77",
+		"#81",
+		"#82",
+		"#83",
+		"cancel_run=true",
 	} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("corpo da skill sem %q", required)

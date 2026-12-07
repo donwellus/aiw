@@ -62,4 +62,22 @@ func TestDocumentation(t *testing.T) {
 			t.Fatalf("%s sem referência a aiw install claude", rel)
 		}
 	}
+
+	coordinator := readDoc(t, repo, "docs/coordinator.md")
+	for _, fragment := range []string{
+		"## Escopo grande e split",
+		"#77",
+		"#81",
+		"#82",
+		"#83",
+		"#78",
+		"depends_on",
+		"cancel_run=true",
+		"aiw:hold",
+		"over-splitting",
+	} {
+		if !strings.Contains(coordinator, fragment) {
+			t.Fatalf("docs/coordinator.md sem %q", fragment)
+		}
+	}
 }

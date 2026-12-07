@@ -225,10 +225,10 @@ func coordinatorPermissions(t *testing.T) []permissionRule {
 
 func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	content := string(coordinatorTemplate)
-	if !strings.Contains(content, "<!-- aiw-coordinator: v10 -->") {
-		t.Fatal("marcador v10 ausente")
+	if !strings.Contains(content, "<!-- aiw-coordinator: v11 -->") {
+		t.Fatal("marcador v11 ausente")
 	}
-	if CoordinatorVersion != "10" {
+	if CoordinatorVersion != "11" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
 	permissions := coordinatorPermissions(t)
@@ -250,6 +250,29 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	for _, tool := range coordinatorAsk {
 		if effect := effectiveEffect(permissions, tool); effect != "ask" {
 			t.Fatalf("%s deveria ser ask (efetivo %q)", tool, effect)
+		}
+	}
+}
+
+func TestCoordinatorTemplateLargeScopeSplit(t *testing.T) {
+	content := string(coordinatorTemplate)
+	for _, marker := range []string{
+		"eixos independentes",
+		"8 critérios",
+		"escalad",
+		"split",
+		"#77",
+		"#81",
+		"#82",
+		"#83",
+		"#78",
+		"depends_on",
+		"cancel_run=true",
+		"aiw:hold",
+		"over-splitting",
+	} {
+		if !strings.Contains(content, marker) {
+			t.Fatalf("template do coordinator sem marcador de escopo/split: %q", marker)
 		}
 	}
 }

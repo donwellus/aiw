@@ -388,6 +388,98 @@ Coordenador:
   Cancelamento solicitado; a tarefa será devolvida ao inbox.
 ```
 
+## Escopo grande e split
+
+Sintoma típico: uma issue mistura migração de config, delivery, CLI/MCP,
+worktree e docs; o gate `spec` rejeita com blockers de eixos diferentes e
+escala após `max_gate_rounds`. Continuar refinando só amplia o artefato; o
+caminho correto é dividir em issues menores.
+
+### Heurísticas antes de criar a issue
+
+Divida quando qualquer um for verdadeiro:
+
+- a issue toca **mais de 2 eixos independentes**: `config`, `pipeline/delivery`,
+  `CLI/MCP`, `worktree/remote`, `docs/testes`;
+- tem **mais de 8 critérios de aceite** (9 ou mais);
+- mistura **migração + refactor + comportamento novo + testes + docs**;
+- exige decisões de contrato em vários arquivos/subsistemas.
+
+A proposta é uma issue por **fatia entregável**, com `depends_on` explícito; o
+contexto comum é compartilhado e não duplica o escopo executável. Divida por
+entregável, **não por arquivo**; na dúvida, mantenha uma issue coesa.
+
+### Gate `spec` escalado: refine ou split?
+
+Use `aiw_situation` para ler o `gate` da task e `aiw_run_show`/`aiw_events`
+para confirmar `gate.escalated`/`validation.rejected` após `max_gate_rounds`.
+`aiw_status`/`aiw_report` não expõem `gate` nem `blockers`; use-os só para o
+estado geral.
+
+- blockers em **eixos diferentes** → proponha **split**; não proponha outro
+  refine;
+- blockers no **mesmo eixo** e concretos → **refine** normal
+  (`aiw_refine_preview` → confirmação → `aiw_refine`);
+- dúvida ou blockers vagos → mostre a análise e peça decisão humana; não divida
+  silenciosamente nem encadeie refine.
+
+### Procedimento de split
+
+1. **Registrar o motivo**: explique no histórico da issue/run por que o split
+   foi escolhido (eixos/blockers que cruzaram), de forma auditável; não apenas
+   altere labels.
+2. **Cancelar a run ativa**: chame `aiw_cancel {run_id}` e acompanhe
+   `aiw_operations`/`aiw_operation_show` até o cancelamento concluir. `pause`
+   só segura a run; o fechamento exige run terminal.
+3. **Fechar/substituir a issue original**: `aiw_close_issue {issue_id, reason,
+   cancel_run=true}`. Se retornar `closed=false` por cancelamento pendente, não
+   diga que fechou: aguarde e tente de novo. Nunca feche antes do cancelamento
+   confirmado.
+4. **Criar as fatias menores**: em cada fatia monte `title`, `description`
+   (contexto comum + blockers/decisões preservados), `acceptance`, `depends_on`,
+   `labels`, `priority`, `assignee` e `repo`; rode `aiw_prepare_issue`, mostre o
+   preview e os campos faltantes, obtenha confirmação e só então
+   `aiw_create_issue {preview_id}`. Campos faltantes exigem
+   `allow_incomplete=true` + `acknowledged_missing` exato.
+5. **Definir dependências**: use `depends_on` no draft e/ou
+   `aiw_set_dependencies {issue_id, depends_on}` na mesma source. Não use
+   `aiw:hold` para fases sequenciais.
+6. **Atualizar dependentes**: aponte as issues dependentes para a fatia correta
+   (ex.: #78 passa a depender de #81, #82 e #83), inclusive no corpo/comentário
+   quando necessário, sem referências cross-source.
+7. **Preservar decisões e blockers**: os corpos das novas issues carregam os
+   blockers do gate e as decisões já tomadas; o contexto comum é referenciado,
+   não copiado como escopo executável.
+8. **Garantir que a issue substituída não seja coletável**: o close efetivo é o
+   caminho preferido; se o close não concluir, use `aiw:hold` (`aiw_hold`) +
+   comentário como fallback temporário. Não mantenha close e hold como
+   duplicação permanente.
+
+### Exemplo: #77 → #81/#82/#83
+
+A #77 (`Config por root: tasks + codebase + delivery (nomenclatura final;
+substitui #76)`) misturou 5 eixos e 9 critérios de aceite e escalou no gate
+`spec`. Foi fechada como substituída e dividida em:
+
+- #81 `Config: tasks + codebase + delivery (modelo, migração e normalização) —
+  parte 1/3`;
+- #82 `Codebase: resolução, remote/provider e base da worktree — parte 2/3`
+  (depende de #81);
+- #83 `Delivery por codebase: gate por mode/provider, control/resume e fixtures
+  de PR — parte 3/3` (depende de #81 e #82).
+
+A #78 (`Delivery delegated: auto-merge nativo após aprovação e review externo
+sem bloquear worker`) passou a depender de #81, #82 e #83.
+
+### Checklist anti-over-splitting
+
+- A mudança é um único entregável coeso? Se sim, mantenha uma issue.
+- Cada fatia pode ser concluída e validada de forma independente?
+- A divisão é por entregável, não por arquivo?
+- Cada fatia tem critérios de aceite próprios e dependências declaradas?
+- O contexto comum é referenciado, não copiado como escopo executável?
+- Na dúvida entre uma issue coesa e várias, mantenha uma issue.
+
 ## Segurança
 
 - O agente nega `edit`, `bash` e `subagent`; só usa `aiw_*` e leitura de

@@ -13,7 +13,7 @@ import (
 	"github.com/donwellus/aiw/internal/install"
 )
 
-const CoordinatorVersion = "10"
+const CoordinatorVersion = "11"
 
 //go:embed templates/agents/aiw-coordinator.md
 var coordinatorTemplate []byte

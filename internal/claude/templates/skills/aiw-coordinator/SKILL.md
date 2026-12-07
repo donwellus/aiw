@@ -135,6 +135,38 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   do cancelamento confirmado.
 - `mcp__aiw__approve_issue` também exige confirmação humana explícita.
 
+## Escopo grande e split
+
+- Antes de criar issue, avalie o escopo e divida em fatias entregáveis quando a
+  issue toca **mais de 2 eixos independentes** (config, pipeline/delivery,
+  CLI/MCP, worktree/remote, docs/testes), tem **mais de 8 critérios de aceite**
+  (9 ou mais), mistura migração + refactor + comportamento novo + testes + docs,
+  ou exige decisões de contrato em vários arquivos/subsistemas. Proponha uma
+  issue por fatia entregável, com `depends_on` explícito e contexto comum
+  compartilhado, sem duplicar o escopo executável. Divida por entregável, não
+  por arquivo; na dúvida, mantenha uma issue coesa.
+- Quando o gate `spec` estiver escalado, confirme em `mcp__aiw__situation`
+  (campo `gate`) e em `mcp__aiw__run_show`/`mcp__aiw__events` (`gate.escalated`
+  e `validation.rejected` após `max_gate_rounds`). Use `mcp__aiw__status` só
+  para estado geral; não atribua a ele o gate nem os blockers.
+- Blockers de **eixos diferentes** → proponha **split**; blockers do **mesmo
+  eixo** e concretos → refine normal (`mcp__aiw__refine_preview` → confirmação
+  → `mcp__aiw__refine`). Em dúvida ou blockers vagos, mostre a análise e peça
+  decisão humana; nunca divida silenciosamente.
+- Procedimento de split: registre o **motivo** no histórico; cancele a run com
+  `mcp__aiw__cancel`; feche a issue com `mcp__aiw__close_issue` e
+  `cancel_run=true` (se `closed=false`, não diga que fechou); crie as fatias com
+  `mcp__aiw__prepare_issue` → confirmação → `mcp__aiw__create_issue`; ajuste
+  `depends_on` com `mcp__aiw__set_dependencies`; atualize os dependentes;
+  preserve blockers/decisões nos corpos; garanta que a issue substituída não
+  seja coletável (close efetivo ou `mcp__aiw__hold` como fallback).
+- Exemplo: #77 escalou no gate `spec` e foi dividida em #81, #82 (depende de
+  #81) e #83 (depende de #81 e #82); a #78 passou a depender de #81, #82 e #83.
+- Checklist anti-over-splitting: entregável único coeso? cada fatia validável
+  sozinha? divisão por entregável, não por arquivo? critérios e dependências
+  próprios? contexto comum referenciado, não copiado? Na dúvida, mantenha uma
+  issue.
+
 ## Pausa, hold e dependências
 
 - Podem ser usados após confirmação explícita: `mcp__aiw__pause`,
