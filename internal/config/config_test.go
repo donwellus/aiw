@@ -791,3 +791,104 @@ func TestPromptDirectoryPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestParseEnginePricing(t *testing.T) {
+	data := []byte(`engines:
+  opencode:
+    driver: opencode
+    pricing:
+      opencode-go/deepseek-v4.1-flash:
+        input_per_mtok: 0.14
+        output_per_mtok: 0.28
+      "provider/model#max":
+        input_per_mtok: 0.10
+        output_per_mtok: 0.20
+defaults:
+  engine: opencode
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+	cfg, err := ParseBytes(t.TempDir(), data)
+	if err != nil {
+		t.Fatalf("ParseBytes: %v", err)
+	}
+	pricing := cfg.Engines["opencode"].Pricing
+	got, ok := pricing["opencode-go/deepseek-v4.1-flash"]
+	if !ok {
+		t.Fatalf("pricing do modelo ausente: %+v", pricing)
+	}
+	if got.InputPerMTok != 0.14 || got.OutputPerMTok != 0.28 {
+		t.Fatalf("pricing = %+v", got)
+	}
+	withVariant, ok := pricing["provider/model#max"]
+	if !ok {
+		t.Fatalf("chave com variante ausente: %+v", pricing)
+	}
+	if withVariant.InputPerMTok != 0.10 || withVariant.OutputPerMTok != 0.20 {
+		t.Fatalf("pricing com variante = %+v", withVariant)
+	}
+}
+
+func TestParseEnginePricingRejectsNegative(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  string
+		model string
+	}{
+		{
+			name:  "input negativo",
+			body:  "        input_per_mtok: -0.01\n        output_per_mtok: 0.28\n",
+			model: "provider/model",
+		},
+		{
+			name:  "output negativo",
+			body:  "        input_per_mtok: 0.14\n        output_per_mtok: -1\n",
+			model: "provider/model",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(`engines:
+  opencode:
+    driver: opencode
+    pricing:
+      ` + tc.model + `:
+` + tc.body + `defaults:
+  engine: opencode
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+			_, err := ParseBytes(t.TempDir(), data)
+			if err == nil {
+				t.Fatal("esperava erro de validação para pricing negativo")
+			}
+			if !strings.Contains(err.Error(), "engines.opencode.pricing."+tc.model) {
+				t.Fatalf("erro = %v; esperado mencionar a chave do modelo", err)
+			}
+			if !strings.Contains(err.Error(), "negativos") {
+				t.Fatalf("erro = %v; esperado mencionar negativos", err)
+			}
+		})
+	}
+}
+
+func TestParseEnginePricingAllowsZero(t *testing.T) {
+	data := []byte(`engines:
+  opencode:
+    driver: opencode
+    pricing:
+      provider/model:
+        input_per_mtok: 0
+        output_per_mtok: 0
+defaults:
+  engine: opencode
+sources:
+  folder: {driver: folder}
+default_source: folder
+`)
+	if _, err := ParseBytes(t.TempDir(), data); err != nil {
+		t.Fatalf("zero deveria ser permitido: %v", err)
+	}
+}

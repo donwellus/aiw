@@ -600,6 +600,13 @@ engines:
     bin: opencode
     max_concurrency: 2
     # auto_approve: true   # apenas em worktree isolado; libera edições no headless
+    # pricing:             # opt-in; usado só quando o custo reportado é 0
+    #   opencode-go/deepseek-v4.1-flash:
+    #     input_per_mtok: 0.14
+    #     output_per_mtok: 0.28
+    #   "provider/model#max":   # chaves com "#" precisam de aspas
+    #     input_per_mtok: 0.10
+    #     output_per_mtok: 0.20
   fake:
     driver: fake
 
@@ -772,6 +779,12 @@ engines:
 
 - `claude`: modo headless `claude -p --output-format json`; custo/tokens vêm do JSON.
 - `opencode`: `opencode run --format json --dir <worktree>`; parsing tolerante de eventos NDJSON.
+  - Custo e tokens são **somados** de todos os eventos `step_finish` emitidos (não é usado máximo nem um total final). Se o `step_finish` final não for emitido, o total fica parcial.
+  - O provider/OpenCode pode reportar custo `0` (assinatura, promoção ou preço ausente); o AIW copia esse `0` fielmente.
+  - `engines.opencode.pricing.<modelo>.input_per_mtok/output_per_mtok` é **opt-in** e só se aplica quando o custo reportado é exatamente `0`, com a fórmula `(input/1e6)*input_per_mtok + (output/1e6)*output_per_mtok`. Custo reportado `> 0` é preservado.
+  - A busca usa a chave exata (`provider/model#variant`) e, se ausente, a chave sem variante. Chaves com `#` devem ser citadas no YAML.
+  - Sem pricing configurado, o custo permanece `0` e o guard de budget (`budget_usd`) não é afetado.
+  - O modelo registrado é o solicitado/configurado (string completa), com `model_variant` quando houver `#variant`; o modelo default implícito do opencode **não** é inferido.
 - `exec`: qualquer CLI via `command` com placeholders `{{prompt}}`, `{{workdir}}`, `{{model}}`, `{{stage}}` e `prompt_via: arg|stdin`.
 - `fake`: simulador para testes do pipeline, sem custo.
 

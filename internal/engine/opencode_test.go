@@ -1,0 +1,289 @@
+package engine
+
+import (
+	"context"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/donwellus/aiw/internal/config"
+)
+
+func assertCost(t *testing.T, got, want float64) {
+	t.Helper()
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("cost = %v; esperado %v", got, want)
+	}
+}
+
+func TestParseOpencodeEventsSumsStepFinish(t *testing.T) {
+	raw := []byte(`{"type":"session","sessionID":"ses_123"}
+{"type":"text","text":"Analisando o repositório"}
+{"type":"step_finish","part":{"type":"step-finish","cost":0.001,"tokens":{"input":120,"output":30,"reasoning":9,"cache":{"read":7,"write":3}}}}
+{"type":"step_finish","part":{"type":"step-finish","cost":0.002,"tokens":{"input":80,"output":20}}}
+`)
+	acc := parseOpencodeEvents(raw)
+	if acc.sessionID != "ses_123" {
+		t.Fatalf("sessionID = %q", acc.sessionID)
+	}
+	assertCost(t, acc.cost, 0.003)
+	if acc.inputTokens != 200 || acc.outputTokens != 50 {
+		t.Fatalf("tokens = %d/%d; esperado 200/50", acc.inputTokens, acc.outputTokens)
+	}
+	if acc.text() == "" {
+		t.Fatal("texto não extraído")
+	}
+}
+
+func TestParseOpencodeEventsLegacyStepFinish(t *testing.T) {
+	raw := []byte(`{"type":"session","sessionID":"ses_1"}
+{"type":"step_finish","cost":0.001,"tokens":{"input":120,"output":30}}
+{"type":"step_finish","cost":0.002,"tokens":{"input":80,"output":20}}
+`)
+	acc := parseOpencodeEvents(raw)
+	assertCost(t, acc.cost, 0.003)
+	if acc.inputTokens != 200 || acc.outputTokens != 50 {
+		t.Fatalf("tokens = %d/%d; esperado 200/50", acc.inputTokens, acc.outputTokens)
+	}
+}
+
+func TestParseOpencodeEventsIgnoresNonStepFinishUsage(t *testing.T) {
+	raw := []byte(`{"type":"session","sessionID":"ses_1"}
+{"type":"text","text":"mensagem","cost":99,"tokens":{"input":999},"usage":{"input":999}}
+{"type":"step_finish","part":{"type":"step-finish","cost":0.003,"tokens":{"input":10,"output":5}},"cost":9,"tokens":{"input":900,"output":900}}
+{"type":"tool_result","part":{"type":"tool","cost":7,"tokens":{"input":777}}}
+`)
+	acc := parseOpencodeEvents(raw)
+	assertCost(t, acc.cost, 0.003)
+	if acc.inputTokens != 10 || acc.outputTokens != 5 {
+		t.Fatalf("tokens = %d/%d; esperado 10/5", acc.inputTokens, acc.outputTokens)
+	}
+}
+
+func TestParseOpencodeEventsPartialWithoutFinalStepFinish(t *testing.T) {
+	t.Run("um step_finish sem final", func(t *testing.T) {
+		raw := []byte(`{"type":"session","sessionID":"ses_1"}
+{"type":"step_finish","part":{"type":"step-finish","cost":0.004,"tokens":{"input":40,"output":10}}}
+{"type":"text","text":"Concluído"}
+`)
+		acc := parseOpencodeEvents(raw)
+		assertCost(t, acc.cost, 0.004)
+		if acc.inputTokens != 40 || acc.outputTokens != 10 {
+			t.Fatalf("tokens = %d/%d; esperado 40/10", acc.inputTokens, acc.outputTokens)
+		}
+		if acc.text() == "" {
+			t.Fatal("texto não extraído")
+		}
+	})
+
+	t.Run("nenhum step_finish", func(t *testing.T) {
+		raw := []byte(`{"type":"session","sessionID":"ses_2"}
+{"type":"text","text":"sem usage"}
+`)
+		acc := parseOpencodeEvents(raw)
+		assertCost(t, acc.cost, 0)
+		if acc.inputTokens != 0 || acc.outputTokens != 0 {
+			t.Fatalf("tokens = %d/%d; esperado 0/0", acc.inputTokens, acc.outputTokens)
+		}
+		if acc.sessionID != "ses_2" {
+			t.Fatalf("sessionID = %q", acc.sessionID)
+		}
+		if acc.text() != "sem usage" {
+			t.Fatalf("texto = %q", acc.text())
+		}
+	})
+}
+
+func TestParseOpencodeEventsTokensPrecedenceOverUsage(t *testing.T) {
+	raw := []byte(`{"type":"step_finish","cost":0.001,"tokens":{"input":10,"output":5},"usage":{"input":100,"output":50}}`)
+	acc := parseOpencodeEvents(raw)
+	if acc.inputTokens != 10 || acc.outputTokens != 5 {
+		t.Fatalf("tokens = %d/%d; esperado 10/5 (tokens tem precedência)", acc.inputTokens, acc.outputTokens)
+	}
+}
+
+func TestResolveOpencodeModel(t *testing.T) {
+	tests := []struct {
+		name        string
+		reqModel    string
+		cfgModel    string
+		acc         *opencodeAcc
+		wantModel   string
+		wantVariant string
+	}{
+		{name: "req com variante", reqModel: "provider/model#max", wantModel: "provider/model#max", wantVariant: "max"},
+		{name: "cfg com variante", cfgModel: "provider/model#max", wantModel: "provider/model#max", wantVariant: "max"},
+		{name: "vazio", wantModel: "", wantVariant: ""},
+		{
+			name:        "evento provider+model+variant",
+			acc:         &opencodeAcc{providerID: "p", modelID: "m", variant: "high"},
+			wantModel:   "p/m#high",
+			wantVariant: "high",
+		},
+		{name: "evento só model", acc: &opencodeAcc{modelID: "m"}, wantModel: "m", wantVariant: ""},
+		{name: "req tem precedência sobre cfg", reqModel: "a/b", cfgModel: "c/d", wantModel: "a/b", wantVariant: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotModel, gotVariant := resolveOpencodeModel(tc.reqModel, tc.cfgModel, tc.acc)
+			if gotModel != tc.wantModel || gotVariant != tc.wantVariant {
+				t.Fatalf("resolve = (%q, %q); esperado (%q, %q)", gotModel, gotVariant, tc.wantModel, tc.wantVariant)
+			}
+		})
+	}
+}
+
+func TestEstimatePricingCost(t *testing.T) {
+	base := map[string]config.ModelPricing{
+		"provider/model":      {InputPerMTok: 0.14, OutputPerMTok: 0.28},
+		"provider/model#max":  {InputPerMTok: 0.10, OutputPerMTok: 0.20},
+		"provider/other":      {InputPerMTok: 0.14, OutputPerMTok: 0.28},
+		"provider/other#max":  {InputPerMTok: 0.10, OutputPerMTok: 0.20},
+		"provider/zero-price": {},
+	}
+	tests := []struct {
+		name         string
+		pricing      map[string]config.ModelPricing
+		model        string
+		inputTokens  int
+		outputTokens int
+		want         float64
+	}{
+		{
+			name:         "formula base",
+			pricing:      base,
+			model:        "provider/model",
+			inputTokens:  1_000_000,
+			outputTokens: 1_000_000,
+			want:         0.42,
+		},
+		{
+			name:         "chave exata tem precedência",
+			pricing:      base,
+			model:        "provider/model#max",
+			inputTokens:  1_000_000,
+			outputTokens: 1_000_000,
+			want:         0.30,
+		},
+		{
+			name:         "fallback para chave sem variante",
+			pricing:      base,
+			model:        "provider/other#high",
+			inputTokens:  1_000_000,
+			outputTokens: 1_000_000,
+			want:         0.42,
+		},
+		{
+			name:         "sem pricing",
+			pricing:      nil,
+			model:        "provider/model",
+			inputTokens:  1_000_000,
+			outputTokens: 1_000_000,
+			want:         0,
+		},
+		{
+			name:         "modelo vazio",
+			pricing:      base,
+			model:        "",
+			inputTokens:  1_000_000,
+			outputTokens: 1_000_000,
+			want:         0,
+		},
+		{
+			name:         "preço zero explícito",
+			pricing:      base,
+			model:        "provider/zero-price",
+			inputTokens:  1_000_000,
+			outputTokens: 1_000_000,
+			want:         0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := estimatePricingCost(tc.pricing, tc.model, tc.inputTokens, tc.outputTokens)
+			assertCost(t, got, tc.want)
+		})
+	}
+}
+
+func writeOpencodeFakeBin(t *testing.T, lines ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "opencode-fake.sh")
+	body := "#!/bin/sh\n"
+	for _, line := range lines {
+		body += "printf '%s\\n' '" + line + "'\n"
+	}
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+func TestOpencodeRunPricingAndModel(t *testing.T) {
+	pricing := map[string]config.ModelPricing{
+		"provider/model": {InputPerMTok: 0.14, OutputPerMTok: 0.28},
+	}
+
+	t.Run("fallback aplicado com custo 0", func(t *testing.T) {
+		bin := writeOpencodeFakeBin(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0,"tokens":{"input":1000000,"output":500000}}}`)
+		cfg := config.EngineConfig{Driver: "opencode", Bin: bin, Pricing: pricing}
+		eng, err := NewOpencode("opencode", cfg, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := eng.Run(context.Background(), Request{Stage: "implement", Workdir: t.TempDir(), Prompt: "x", Model: "provider/model#max"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCost(t, res.Usage.CostUSD, 0.28)
+		if res.Model != "provider/model#max" || res.ModelVariant != "max" {
+			t.Fatalf("model = %q variant = %q", res.Model, res.ModelVariant)
+		}
+	})
+
+	t.Run("custo reportado preservado", func(t *testing.T) {
+		bin := writeOpencodeFakeBin(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0.01,"tokens":{"input":1000000,"output":500000}}}`)
+		cfg := config.EngineConfig{Driver: "opencode", Bin: bin, Pricing: pricing}
+		eng, err := NewOpencode("opencode", cfg, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := eng.Run(context.Background(), Request{Stage: "implement", Workdir: t.TempDir(), Prompt: "x", Model: "provider/model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCost(t, res.Usage.CostUSD, 0.01)
+	})
+
+	t.Run("sem pricing custo permanece 0", func(t *testing.T) {
+		bin := writeOpencodeFakeBin(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0,"tokens":{"input":1000000,"output":500000}}}`)
+		cfg := config.EngineConfig{Driver: "opencode", Bin: bin}
+		eng, err := NewOpencode("opencode", cfg, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := eng.Run(context.Background(), Request{Stage: "implement", Workdir: t.TempDir(), Prompt: "x", Model: "provider/model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCost(t, res.Usage.CostUSD, 0)
+	})
+
+	t.Run("sem modelo algum", func(t *testing.T) {
+		bin := writeOpencodeFakeBin(t, `{"type":"text","text":"ok"}`)
+		cfg := config.EngineConfig{Driver: "opencode", Bin: bin, Pricing: pricing}
+		eng, err := NewOpencode("opencode", cfg, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := eng.Run(context.Background(), Request{Stage: "implement", Workdir: t.TempDir(), Prompt: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Model != "" || res.ModelVariant != "" {
+			t.Fatalf("model = %q variant = %q; esperado vazio", res.Model, res.ModelVariant)
+		}
+	})
+}

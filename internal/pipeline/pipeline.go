@@ -1929,13 +1929,21 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		Timeout: p.Cfg.Defaults.Timeout.Std(),
 	})
 	end := time.Now()
+	effectiveModel := res.Model
+	effectiveVariant := res.ModelVariant
+	if effectiveModel == "" {
+		effectiveModel = model
+	}
+	if effectiveVariant == "" {
+		_, effectiveVariant = engine.SplitModelVariant(effectiveModel)
+	}
 	level := "DEFAULT"
 	if err != nil {
 		level = "ERROR"
 	}
 	span.Generation(telemetry.Generation{
 		Name:   displayName,
-		Model:  model,
+		Model:  effectiveModel,
 		Input:  prompt,
 		Output: res.Output,
 		Usage: telemetry.Usage{
@@ -1956,20 +1964,24 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	run.Usage = run.Usage.Add(res.Usage)
 	if st := run.stage(billingStage); st != nil {
 		st.Engine = engineName
-		st.Model = model
+		st.Model = effectiveModel
 		st.CostUSD += res.Usage.CostUSD
 	}
 	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "engine.call", map[string]any{
+	meta := map[string]any{
 		"stage":         billingStage,
 		"step":          displayName,
 		"engine":        engineName,
-		"model":         model,
+		"model":         effectiveModel,
 		"cost_usd":      res.Usage.CostUSD,
 		"input_tokens":  res.Usage.InputTokens,
 		"output_tokens": res.Usage.OutputTokens,
 		"duration_ms":   res.Duration.Milliseconds(),
-	})
+	}
+	if effectiveVariant != "" {
+		meta["model_variant"] = effectiveVariant
+	}
+	appendEvent(p.runDir(run), "engine.call", meta)
 	return res, err
 }
 
