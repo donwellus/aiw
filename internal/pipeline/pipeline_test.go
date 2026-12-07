@@ -662,28 +662,100 @@ func TestIntakeRiskyLabelWithAutoApprove(t *testing.T) {
 	}
 }
 
-func TestPRBodyClosesGitHubIssueOnMerge(t *testing.T) {
+func TestPRBodyLinkLine(t *testing.T) {
 	cfg := &config.Config{Sources: map[string]config.SourceConfig{
 		"github": {Driver: "github"},
+		"linear": {Driver: "linear"},
 		"folder": {Driver: "folder"},
+		"jira":   {Driver: "jira"},
 	}}
 	p := &Pipeline{Cfg: cfg}
-	githubRun := &RunState{
+
+	cases := []struct {
+		name       string
+		runSource  string
+		taskSource string
+		externalID string
+		wantLine   string
+	}{
+		{name: "github-numeric", runSource: "github", taskSource: "github", externalID: "123", wantLine: "Closes #123"},
+		{name: "github-hash", runSource: "github", taskSource: "github", externalID: "#123", wantLine: "Closes #123"},
+		{name: "github-spaces", runSource: "github", taskSource: "github", externalID: "  #123  ", wantLine: "Closes #123"},
+		{name: "github-nonnumeric", runSource: "github", taskSource: "github", externalID: "ENG-123", wantLine: ""},
+		{name: "github-empty", runSource: "github", taskSource: "github", externalID: "", wantLine: ""},
+		{name: "github-negative", runSource: "github", taskSource: "github", externalID: "-1", wantLine: "Closes #-1"},
+		{name: "github-zero", runSource: "github", taskSource: "github", externalID: "0", wantLine: "Closes #0"},
+		{name: "github-leading-zeros", runSource: "github", taskSource: "github", externalID: "0012", wantLine: "Closes #0012"},
+		{name: "linear-canonical", runSource: "linear", taskSource: "linear", externalID: "ENG-123", wantLine: "Fixes ENG-123"},
+		{name: "linear-lowercase", runSource: "linear", taskSource: "linear", externalID: "eng-123", wantLine: "Fixes eng-123"},
+		{name: "linear-no-separator", runSource: "linear", taskSource: "linear", externalID: "ENG", wantLine: ""},
+		{name: "linear-no-number", runSource: "linear", taskSource: "linear", externalID: "ENG-", wantLine: ""},
+		{name: "linear-nonnumeric-suffix", runSource: "linear", taskSource: "linear", externalID: "ENG-abc", wantLine: ""},
+		{name: "linear-empty-prefix", runSource: "linear", taskSource: "linear", externalID: "-123", wantLine: ""},
+		{name: "linear-multi-hyphen", runSource: "linear", taskSource: "linear", externalID: "ENG-12-3", wantLine: ""},
+		{name: "linear-empty", runSource: "linear", taskSource: "linear", externalID: "", wantLine: ""},
+		{name: "unknown-source", runSource: "mystery", taskSource: "mystery", externalID: "ENG-123", wantLine: ""},
+		{name: "folder-source", runSource: "folder", taskSource: "folder", externalID: "6", wantLine: ""},
+		{name: "jira-source", runSource: "jira", taskSource: "jira", externalID: "APP-1", wantLine: ""},
+		{name: "source-fallback", runSource: "", taskSource: "github", externalID: "123", wantLine: "Closes #123"},
+		{name: "empty-source-no-default", runSource: "", taskSource: "", externalID: "123", wantLine: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := &RunState{
+				ID:     "run-1",
+				Source: tc.runSource,
+				Branch: "aiw/run-1",
+				Task:   source.Task{Source: tc.taskSource, ExternalID: tc.externalID, Title: "Tarefa"},
+			}
+			body := p.prBody(run, "# Spec\n")
+			if !strings.HasPrefix(body, "## Tarefa\n\nTarefa (") {
+				t.Fatalf("template do body mudou:\n%s", body)
+			}
+			if tc.wantLine == "" {
+				if strings.Contains(body, "Closes #") || strings.Contains(body, "Fixes ") {
+					t.Fatalf("body não deveria ter referência:\n%s", body)
+				}
+				return
+			}
+			if n := strings.Count(body, "Closes #") + strings.Count(body, "Fixes "); n != 1 {
+				t.Fatalf("referências = %d, quer exatamente 1:\n%s", n, body)
+			}
+			if !strings.Contains(body, tc.wantLine) {
+				t.Fatalf("body sem %q:\n%s", tc.wantLine, body)
+			}
+			if !strings.HasSuffix(body, "\n"+tc.wantLine+"\n") {
+				t.Fatalf("linha de referência não está no fim do body:\n%q", body)
+			}
+			if strings.HasPrefix(tc.wantLine, "Closes #") && strings.Contains(body, "Fixes ") {
+				t.Fatalf("vazamento de Fixes em PR GitHub:\n%s", body)
+			}
+			if strings.HasPrefix(tc.wantLine, "Fixes ") && strings.Contains(body, "Closes #") {
+				t.Fatalf("vazamento de Closes # em PR Linear:\n%s", body)
+			}
+		})
+	}
+}
+
+func TestPRBodyGitHubRegression(t *testing.T) {
+	cfg := &config.Config{Sources: map[string]config.SourceConfig{
+		"github": {Driver: "github"},
+	}}
+	p := &Pipeline{Cfg: cfg}
+	run := &RunState{
 		ID:     "run-1",
 		Source: "github",
-		Task:   source.Task{Source: "github", ExternalID: "6", Title: "Issue 6"},
+		Branch: "aiw/run-1",
+		Task:   source.Task{Source: "github", ExternalID: "123", Title: "Tarefa X"},
 	}
-	body := p.prBody(githubRun, "# Spec\n")
-	if !strings.Contains(body, "Closes #6") {
-		t.Fatalf("PR body sem closing keyword:\n%s", body)
-	}
-	folderRun := &RunState{
-		ID:     "run-2",
-		Source: "folder",
-		Task:   source.Task{Source: "folder", ExternalID: "6", Title: "Folder 6"},
-	}
-	if body := p.prBody(folderRun, "# Spec\n"); strings.Contains(body, "Closes #") {
-		t.Fatalf("fonte folder não deveria fechar issue:\n%s", body)
+	run.Usage.CostUSD = 1.25
+	body := p.prBody(run, "# Spec\n")
+	want := "## Tarefa\n\nTarefa X (123)\n\n## Run\n\n" +
+		"- id: run-1\n- branch: aiw/run-1\n- custo: US$ 1.25\n\n" +
+		"## Spec\n\n# Spec\n\n\nCloses #123\n"
+	if body != want {
+		t.Fatalf("body GitHub regrediu:\n got %q\nwant %q", body, want)
 	}
 }
 
