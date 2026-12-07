@@ -175,7 +175,13 @@ func runCase(ctx context.Context, suite *Suite, testCase Case, options Options, 
 		return result
 	}
 
-	cfg := caseConfig(options.Base, caseRoot, repoPath, options.BudgetUSD)
+	cfg, err := caseConfig(options.Base, caseRoot, repoPath, options.BudgetUSD)
+	if err != nil {
+		result.Status = "error"
+		result.Error = fmt.Sprintf("normalizando config do eval: %v", err)
+		result.DurationMS = time.Since(start).Milliseconds()
+		return result
+	}
 	src, filter, err := openEvalSource(cfg)
 	if err != nil {
 		result.Status = "error"
@@ -335,26 +341,35 @@ func openEvalSource(cfg *config.Config) (source.Source, source.Filter, error) {
 	return src, source.Filter{}, nil
 }
 
-func caseConfig(base *config.Config, root, repo string, budget float64) *config.Config {
+func caseConfig(base *config.Config, root, repo string, budget float64) (*config.Config, error) {
 	cfg := *base
 	cfg.Root = root
 	cfg.Path = ""
-	cfg.DefaultSource = "eval"
-	cfg.Telemetry = config.TelemetryConfig{Provider: "noop"}
+	cfg.Tasks = nil
+	cfg.Codebase = config.CodebaseConfig{}
+	cfg.Sources = nil
+	cfg.DefaultSource = ""
 	cfg.Workspace.DefaultRepo = repo
 	cfg.Workspace.TestCommands = nil
 	cfg.Workspace.Gates = nil
-	cfg.Delivery.Merge = "auto"
+	cfg.Delivery.Mode = ""
 	cfg.Delivery.PR = nil
+	cfg.Delivery.Merge = "auto"
+	cfg.Warnings = nil
+	cfg.Telemetry = config.TelemetryConfig{Provider: "noop"}
 	writeBack := false
-	cfg.Sources = map[string]config.SourceConfig{
-		"eval": {Driver: "folder", Path: "./tasks", WriteBack: &writeBack},
-	}
+	sourceCfg := config.SourceConfig{Driver: "folder", Path: "./tasks", WriteBack: &writeBack}
+	cfg.Sources = map[string]config.SourceConfig{"eval": sourceCfg}
+	cfg.Tasks = &sourceCfg
+	cfg.DefaultSource = "eval"
 	cfg.Defaults.Workers = 1
 	if budget > 0 {
 		cfg.Defaults.BudgetUSD = budget
 	}
-	return &cfg
+	if err := cfg.Normalize(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }
 
 func prepareRepo(ctx context.Context, src, dst, baseRef string) error {

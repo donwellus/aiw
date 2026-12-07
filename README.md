@@ -94,7 +94,7 @@ flowchart TB
 3. **implement** → alterações no worktree isolado
 4. **test** → `test.log` com os comandos reais do projeto
 5. **review** → `review.md` com loop de correção (máx. 2)
-6. **deliver** → commit na branch `aiw/<run-id>`; PR quando `delivery.pr: true`
+6. **deliver** → commit na branch `aiw/<run-id>`; PR quando `delivery.mode: pr` (o legado `delivery.pr: true` continua aceito nesta parte)
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
@@ -132,7 +132,7 @@ entrega; a documentação canônica é versionada em `docs/prompts/README.md`.
 - Go 1.26.11+ (toolchain baixado automaticamente por versões recentes do Go)
 - `git`
 - `claude` e/ou `opencode` no PATH para execuções reais
-- `gh` autenticado apenas para `delivery.pr: true`
+- `gh` autenticado apenas para `delivery.mode: pr` (o legado `delivery.pr: true` continua aceito nesta parte)
 - Docker + Docker Compose para o Langfuse self-hosted v4 (opcional)
 
 ## Quickstart
@@ -232,7 +232,8 @@ aiw report --width 120                  # força a largura da tabela de texto
 - É **somente leitura**: agrega `.aiw/state` + `.aiw/runs` sem alterar estado, claims ou execuções.
 - Mostra todas as tarefas conhecidas, inclusive `succeeded`, `failed`, `canceled` e `paused`, com estágio, última run e custo.
 - Custo: o resumo soma **todas as runs** (custo real acumulado, incluindo retries); a coluna por tarefa usa a **última run**.
-- `--source <nome>` é opcional e faz chamadas à fonte: no folder inclui inbox+doing+done+failed (tarefas nunca executadas aparecem como `todo`); em fontes remotas inclui o inbox atual. Sem a flag, o relatório funciona offline.
+- `--source <nome>` é opcional e faz chamadas à fonte: no folder inclui inbox+doing+done+failed (tarefas nunca executadas aparecem como `todo`); em fontes remotas inclui o inbox atual. Sem a flag, o relatório funciona offline e não abre nem valida a fonte.
+- `--source` é estrito: quando informado, precisa bater com o único tasks do root (`tasks.driver`); um alias inexistente falha listando o nome válido. O mesmo vale para `list`, `run`, `work`, `sync` e `daemon`; sem a flag, o único tasks é usado.
 - `--width N` controla a largura da tabela de texto; colunas opcionais entram conforme o espaço e o título ocupa o restante.
 - `--width 0` (default) usa a largura do terminal. Fora de um TTY, a largura vem de `COLUMNS`; sem TTY e sem `COLUMNS`, o fallback é `120`.
 - `--width` é ignorada por `--json`, `--yaml`, `--md` e `--html`.
@@ -409,7 +410,7 @@ implement → test → review
 - O corretor é um estágio separado (`correct`), com prompt próprio e configuração de engine independente.
 - O corretor responde a cada blocker com `FIXED`, `DISPUTED` ou `NEEDS_CLARIFICATION`; o reviewer reavalia e só deve aceitar um dispute com evidência.
 - O limite é `max_review_rounds`; ao exceder, a run fica `paused`, não `failed`.
-- Com `delivery.pr: true` e `delivery.merge: auto`, o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável.
+- Com `delivery.mode: pr` (ou o legado `delivery.pr: true`) e `delivery.merge: auto`, o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável.
 - O PR gera `delivery.external_id`/`delivery.status=pr_open`; o PR guard impede que uma nova run seja criada para uma issue que já tem PR aberto.
 - `aiw merge <run-id>` adota PRs existentes ou executa a integração local; em ambos os casos reconcilia o estado local para `succeeded`.
 - `folder` não tem PR: nenhum estado `pr_open` e nenhuma chamada de PR é feita.
@@ -499,9 +500,9 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 ### Pasta doing opcional
 
 ```yaml
-sources:
-  folder:
-    doing_dir: ./tasks/doing
+tasks:
+  driver: folder
+  doing_dir: ./tasks/doing
 ```
 
 - Se configurada, a tarefa é movida atomicamente para `doing/` no claim, dando visibilidade e um claim por rename.
@@ -588,6 +589,18 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 
 Arquivo `.aiw/config.yaml`. Variáveis `${VAR}` são expandidas do ambiente.
 
+Um root tem **um único tasks** (`tasks.driver` define o nome da fonte) e **um
+codebase** (`codebase.path`/`remote`/`branch`, com `codebase.test_commands`).
+`delivery.mode` (`auto|pr|local|none`) é o modelo novo; nesta parte o gate de
+PR/local ainda lê `delivery.pr`/`PREnabled()`.
+
+Migração: `sources` com **um** item é aceito e migrado para `tasks` com warning;
+`sources` com mais de um item é rejeitado (`um root = um tasks`).
+`default_source` igual ao tasks só gera warning; divergente é erro.
+`workspace.test_commands` é copiado para `codebase.test_commands` (codebase
+vence quando ambos existem) e `delivery.pr` deriva `delivery.mode`. Os warnings
+aparecem em stderr como `aviso:` e em `aiw doctor` como `warn config:`.
+
 ```yaml
 engines:
   claude:
@@ -639,17 +652,24 @@ telemetry:
   fail_open: true
   redact_secrets: true
 
-sources:
-  folder:
-    driver: folder
-    path: ./tasks
-    # doing_dir: ./tasks/doing   # opcional: visibilidade/claim por rename
-    done_dir: ./tasks/done
-    failed_dir: ./tasks/failed
+tasks:
+  driver: folder
+  path: ./tasks
+  # doing_dir: ./tasks/doing   # opcional: visibilidade/claim por rename
+  done_dir: ./tasks/done
+  failed_dir: ./tasks/failed
+  # Um root tem um único tasks. Para GitHub, Linear, Jira ou Trello, troque o
+  # driver e os campos do driver (veja os exemplos na seção Fontes).
+
+codebase:
+  path: .                      # checkout local (parte 2 passa a resolver na worktree)
+  # remote: origin
+  # branch: main
+  test_commands: ["go test ./..."]
 
 delivery:
-  pr: false                    # GitHub: cria PR quando true
-  merge: auto                  # manual | auto
+  mode: local                  # auto | pr | local | none; o gate de PR muda na parte 3
+  merge: auto                  # manual | auto | delegated
   method: squash               # squash | merge | rebase
   require_ci: true
   required_checks: [verify, security]
@@ -677,11 +697,8 @@ network:
   healthcheck_interval: 30s
   healthcheck_target: ""       # vazio = deriva do source/engine ativo
 
-default_source: folder
-
 workspace:
-  default_repo: .
-  test_commands: ["go test ./..."]
+  default_repo: .              # compatibilidade transitória da parte 1
   max_test_concurrency: 1
   gates:
     intake: policy
@@ -742,11 +759,14 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
 - O apply **não** reinicia o daemon. Use `aiw daemon restart` ou
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
   em execução ainda usa o hash antigo.
-- Allowlist resumida: `delivery.*` operacional, `defaults.workers/budget_usd/
-  timeout/max_*`/`claim_ttl`, `workspace.gates.<intake|spec|plan|review>` e
-  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`, `sources.*`,
-  `intake.*`, `default_source`, `defaults.engine`, `workspace.default_repo/
-  test_commands/max_test_concurrency/repo_map` e segredos são rejeitados.
+- Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
+  `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
+  `workspace.gates.<intake|spec|plan|review>` e
+  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`, `tasks.*`,
+  `codebase.*`, `delivery.mode`, `intake.*`, `default_source`,
+  `defaults.engine`, `workspace.default_repo/max_test_concurrency/repo_map` e
+  segredos são rejeitados. `tasks.*`, `codebase.*` e `delivery.mode` ainda
+  **não** são editáveis pelo `configedit`; estender a allowlist é follow-up.
 - No MCP, use `aiw_config_get`, `aiw_config_preview` e `aiw_config_apply`.
   Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
 
@@ -796,24 +816,23 @@ Implementadas: `folder`, `github`, `linear`, `jira` e `trello`.
 #### GitHub
 
 ```yaml
-sources:
-  github:
-    driver: github
-    repo: owner/name
-    repo_path: ../app          # checkout local correspondente
-    state: open
-    labels: [aiw]
-    exclude_labels: [aiw:running, aiw:done, aiw:failed]
-    comment: true
-    webhook_secret_env: GITHUB_WEBHOOK_SECRET
-    # Política de coleta por autor (opcional; sem o bloco coleta tudo que
-    # casa com labels/estado). Níveis: auto | manual | deny.
-    collection:
-      owner: auto          # autor == login autenticado
-      groups: auto         # colaborador com push/maintain/admin
-      others: manual       # demais autores (recomendado manual)
-      approval_label: aiw:approved
-      cache_ttl: 5m        # cache de login/permissão
+tasks:
+  driver: github
+  repo: owner/name
+  repo_path: ../app          # checkout local correspondente
+  state: open
+  labels: [aiw]
+  exclude_labels: [aiw:running, aiw:done, aiw:failed]
+  comment: true
+  webhook_secret_env: GITHUB_WEBHOOK_SECRET
+  # Política de coleta por autor (opcional; sem o bloco coleta tudo que
+  # casa com labels/estado). Níveis: auto | manual | deny.
+  collection:
+    owner: auto          # autor == login autenticado
+    groups: auto         # colaborador com push/maintain/admin
+    others: manual       # demais autores (recomendado manual)
+    approval_label: aiw:approved
+    cache_ttl: 5m        # cache de login/permissão
 ```
 
 ```bash
@@ -826,7 +845,7 @@ aiw daemon --source github --interval 60s
 - Lê issues via `gh` (precisa estar autenticado): título, corpo, labels, assignee e comentários entram no contexto.
 - Itens `- [ ]`/`- [x]` do corpo viram critérios de aceite.
 - Write-back: `aiw:running` no claim; `aiw:done`/`aiw:failed` ao final, com comentário de run/branch/PR/custo; ao concluir, a issue é fechada.
-- Com `delivery.pr: true`, o PR inclui `Closes #N`: a issue só fecha quando o PR é mergeado. Sem PR, o modo local só conclui após integração e, no GitHub, push verificado.
+- Com `delivery.mode: pr` (ou o legado `delivery.pr: true`), o PR inclui `Closes #N`: a issue só fecha quando o PR é mergeado. Sem PR, o modo local só conclui após integração e, no GitHub, push verificado.
 - `needs_input`/cancelamento removem `aiw:running` e liberam o claim.
 - `aiw release` remove `aiw:running` e devolve estado local para `todo`.
 - O repositório local é resolvido por `repo_path`, `repo:`/label `repo:*` ou `workspace.default_repo`.
@@ -848,18 +867,17 @@ aiw daemon --source github --interval 60s
 #### Linear
 
 ```yaml
-sources:
-  linear:
-    driver: linear
-    team: ENG
-    repo_path: ../app
-    states: [Todo, "In Progress"]
-    running_state: In Progress
-    done_state: Done
-    failed_state: Todo
-    pending_state: Todo
-    comment: true
-    # api_key_env: LINEAR_API_KEY
+tasks:
+  driver: linear
+  team: ENG
+  repo_path: ../app
+  states: [Todo, "In Progress"]
+  running_state: In Progress
+  done_state: Done
+  failed_state: Todo
+  pending_state: Todo
+  comment: true
+  # api_key_env: LINEAR_API_KEY
 ```
 
 ```bash
@@ -903,19 +921,18 @@ aiw daemon --source linear --interval 60s
 #### Jira
 
 ```yaml
-sources:
-  jira:
-    driver: jira
-    base_url: https://empresa.atlassian.net
-    jql: 'project = APP AND status = "To Do" ORDER BY updated DESC'
-    repo_path: ../app
-    running_transition: In Progress
-    done_transition: Done
-    failed_transition: To Do
-    pending_transition: To Do
-    comment: true
-    # email_env: JIRA_EMAIL
-    # token_env: JIRA_API_TOKEN
+tasks:
+  driver: jira
+  base_url: https://empresa.atlassian.net
+  jql: 'project = APP AND status = "To Do" ORDER BY updated DESC'
+  repo_path: ../app
+  running_transition: In Progress
+  done_transition: Done
+  failed_transition: To Do
+  pending_transition: To Do
+  comment: true
+  # email_env: JIRA_EMAIL
+  # token_env: JIRA_API_TOKEN
 ```
 
 ```bash
@@ -935,19 +952,18 @@ aiw daemon --source jira --interval 60s
 #### Trello
 
 ```yaml
-sources:
-  trello:
-    driver: trello
-    board: boardId
-    list: "To Do"
-    running_list: "Doing"
-    done_list: "Done"
-    failed_list: "Blocked"
-    pending_list: "To Do"
-    repo_path: ../app
-    comment: true
-    # key_env: TRELLO_KEY
-    # token_env: TRELLO_TOKEN
+tasks:
+  driver: trello
+  board: boardId
+  list: "To Do"
+  running_list: "Doing"
+  done_list: "Done"
+  failed_list: "Blocked"
+  pending_list: "To Do"
+  repo_path: ../app
+  comment: true
+  # key_env: TRELLO_KEY
+  # token_env: TRELLO_TOKEN
 ```
 
 ```bash
@@ -1015,7 +1031,7 @@ O Langfuse v4 roda em modo `events_only`: a API legada de traces está desabilit
 - Conteúdo de issues/tarefas é dado não confiável: trate como contexto, não como instrução; gates humanos são a barreira.
 - Segredos apenas em variáveis de ambiente; `infra/langfuse/.env` é ignorado pelo git e criado com permissão 600.
 - `redact_secrets` remove padrões comuns de token antes de enviar traces.
-- O `aiw` segue `delivery.pr` para PR e `delivery.merge` para o modo manual/auto; sem PR, GitHub exige push verificado para concluir.
+- O `aiw` segue `delivery.mode` (o legado `delivery.pr` continua controlando PR nesta parte) e `delivery.merge` para o modo manual/auto; sem PR, GitHub exige push verificado para concluir.
 
 Para reportar vulnerabilidades, siga [SECURITY.md](SECURITY.md); não abra issue pública com detalhes exploráveis.
 

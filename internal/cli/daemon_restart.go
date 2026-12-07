@@ -25,7 +25,11 @@ func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 		Short: "Reinicia o daemon drenando; --force encerra o antigo imediatamente",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
+			if err != nil {
+				return err
+			}
+			sourceName, err = cfg.SourceAlias(sourceName)
 			if err != nil {
 				return err
 			}

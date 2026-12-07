@@ -82,7 +82,8 @@ func newBranchSyncFixture(t *testing.T, prep func(repo string)) *branchSyncFixtu
 		Defaults: config.Defaults{
 			ClaimTTL: config.Duration(time.Hour),
 		},
-		Workspace: config.WorkspaceConfig{TestCommands: []string{"true"}},
+		Workspace: config.WorkspaceConfig{},
+		Codebase:  config.CodebaseConfig{TestCommands: []string{"true"}},
 		Sources: map[string]config.SourceConfig{
 			"folder": {Driver: "folder"},
 		},
@@ -296,7 +297,7 @@ func TestSyncBranchTestsFailBeforePush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.cfg.Workspace.TestCommands = []string{"false"}
+	f.cfg.Codebase.TestCommands = []string{"false"}
 	f.advanceMain(t, "change.txt", "main change\n")
 	before := f.reload(t)
 	remoteBefore := f.remoteHead(t)
@@ -752,7 +753,7 @@ func TestSyncBranchConflictResolvedTestsFailBeforePush(t *testing.T) {
 	})
 	installConflictResolver(t, f, "conflict.txt", "resolved\n")
 	oldHead := f.causeConflict(t, "feature\n", "main\n")
-	f.cfg.Workspace.TestCommands = []string{"false"}
+	f.cfg.Codebase.TestCommands = []string{"false"}
 	remoteBefore := f.remoteHead(t)
 	before := f.reload(t)
 

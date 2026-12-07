@@ -45,7 +45,11 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			}
 
 			fmt.Fprintf(out, "config: %s\n", cfg.Path)
-			fmt.Fprintf(out, "raiz:   %s\n\n", cfg.Root)
+			fmt.Fprintf(out, "raiz:   %s\n", cfg.Root)
+			for _, warning := range cfg.Warnings {
+				warn("config: %s", warning)
+			}
+			fmt.Fprintln(out)
 
 			target, err := installTargets().Get("opencode")
 			if err != nil {
@@ -64,7 +68,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 				ok("git disponível")
 			}
 			if _, err := exec.LookPath("gh"); err != nil {
-				warn("gh não encontrado (necessário apenas para delivery.pr: true)")
+				warn("gh não encontrado (necessário apenas para delivery.mode: pr; delivery.pr legado continua aceito)")
 			} else {
 				ok("gh disponível")
 			}

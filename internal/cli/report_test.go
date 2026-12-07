@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -160,4 +161,60 @@ func stripGeneratedAt(out string) string {
 		kept = append(kept, line)
 	}
 	return strings.Join(kept, "\n")
+}
+
+func TestReportRejectsInvalidSource(t *testing.T) {
+	root := newFolderProject(t)
+	if _, err := executeRoot(t, "--root", root, "report", "--source", "nope", "--json"); err == nil {
+		t.Fatal("report --source nope deveria falhar")
+	} else if !strings.Contains(err.Error(), `fonte "nope" não existe; o tasks deste root é "folder"`) {
+		t.Fatalf("erro = %v", err)
+	}
+}
+
+func TestReportSourceOptIn(t *testing.T) {
+	root := writeCLIConfig(t, `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+telemetry:
+  provider: noop
+tasks:
+  driver: folder
+  path: ./missing-tasks
+codebase:
+  path: .
+`)
+	out, err := executeRoot(t, "--root", root, "report", "--json")
+	if err != nil {
+		t.Fatalf("report sem --source deveria funcionar offline: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"root"`) {
+		t.Fatalf("saída inesperada:\n%s", out)
+	}
+	if _, err := executeRoot(t, "--root", root, "report", "--source", "folder", "--json"); err == nil {
+		t.Fatal("report --source folder deveria falhar com pasta ausente")
+	}
+	if _, err := executeRoot(t, "--root", root, "report", "--source", "nope", "--json"); err == nil {
+		t.Fatal("report --source nope deveria falhar pelo alias")
+	} else if !strings.Contains(err.Error(), `fonte "nope" não existe; o tasks deste root é "folder"`) {
+		t.Fatalf("erro = %v", err)
+	}
+}
+
+func TestReportSourceIncludesSnapshot(t *testing.T) {
+	root := newFolderProject(t)
+	if err := os.WriteFile(filepath.Join(root, "tasks", "001.md"), []byte(sampleTaskMarkdown), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := executeRoot(t, "--root", root, "report", "--source", "folder", "--json")
+	if err != nil {
+		t.Fatalf("report --source folder: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Tarefa do snapshot") {
+		t.Fatalf("snapshot ausente no report:\n%s", out)
+	}
+	if !strings.Contains(out, `"source": "folder"`) {
+		t.Fatalf("fonte do snapshot ausente:\n%s", out)
+	}
 }

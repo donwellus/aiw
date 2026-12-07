@@ -28,7 +28,11 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 		Use:   "list",
 		Short: "Lista tarefas da fonte",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
+			if err != nil {
+				return err
+			}
+			sourceName, err = cfg.SourceAlias(sourceName)
 			if err != nil {
 				return err
 			}

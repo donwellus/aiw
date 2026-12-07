@@ -14,7 +14,7 @@ func newApproveCommand(opts *rootOptions) *cobra.Command {
 		Short: "Aprova um gate de uma execução pausada",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

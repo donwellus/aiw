@@ -25,7 +25,7 @@ func newRunsCommand(opts *rootOptions) *cobra.Command {
 		Use:   "runs",
 		Short: "Lista execuções atuais (ou histórico com --all)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

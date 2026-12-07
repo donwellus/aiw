@@ -16,7 +16,7 @@ func newReleaseCommand(opts *rootOptions) *cobra.Command {
 		Short: "Libera o claim de uma execução morta e devolve a tarefa para todo",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

@@ -277,12 +277,18 @@ aiw_daemon_restart {confirm: true}
   → recarrega o config do disco após o drain
 ```
 
-- Allowlist: `delivery.*` operacional, `defaults.workers/budget_usd/timeout/
-  max_*/claim_ttl`, `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
+- Allowlist: `delivery.*` operacional (exceto `delivery.mode`),
+  `defaults.workers/budget_usd/timeout/max_*/claim_ttl`,
+  `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
 - Negados: `engines.*` (incluindo MCP/headers/segredos), `telemetry.*`,
-  `sources.*`, `intake.*`, `default_source`, `defaults.engine`,
-  `workspace.default_repo/test_commands/max_test_concurrency/repo_map` e
-  qualquer path fora do config da raiz.
+  `tasks.*`, `codebase.*`, `delivery.mode`, `intake.*`, `default_source`,
+  `defaults.engine`,
+  `workspace.default_repo/max_test_concurrency/repo_map` e qualquer path fora
+  do config da raiz. `workspace.test_commands` (legado) também é negado; use
+  `codebase.test_commands`.
+- Follow-up: `tasks.*`, `codebase.*` e `delivery.mode` ainda não estão na
+  allowlist do `configedit`; estender é trabalho futuro (mesma limitação do
+  README).
 - O preview expira em 30 minutos e é de uso único. Conflito de hash, preview
   expirado e lock concorrente são erros explícitos.
 - Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
@@ -544,8 +550,9 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `clean_apply` também exige `confirm=true` no MCP.
 - `manual_review` exige `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
-- `delivery.pr` define PR no GitHub; folder ignora. Sem PR, o GitHub conclui
-  somente após integração local + push verificado.
+- `delivery.mode: pr` (ou o legado `delivery.pr: true`) define PR no GitHub;
+  folder ignora. Nesta parte o gate ainda lê `delivery.pr`/`PREnabled()`. Sem
+  PR, o GitHub conclui somente após integração local + push verificado.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.

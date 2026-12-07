@@ -14,7 +14,7 @@ func newDaemonPauseCommand(opts *rootOptions) *cobra.Command {
 		Short: "Pausa global: deixa o daemon idle (processo vivo) sem coletar novas tarefas",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

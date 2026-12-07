@@ -26,7 +26,7 @@ func newCleanCommand(opts *rootOptions) *cobra.Command {
 		Short: "Remove worktrees e branches locais de tarefas concluídas",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

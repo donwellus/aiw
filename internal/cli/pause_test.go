@@ -12,13 +12,19 @@ import (
 
 func executeRoot(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := executeRootStreams(t, args...)
+	return stdout, err
+}
+
+func executeRootStreams(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
 	root := NewRoot()
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&out)
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
 	root.SetArgs(args)
 	err := root.Execute()
-	return out.String(), err
+	return stdout.String(), stderr.String(), err
 }
 
 func TestDaemonPauseCriaMarcadorGlobal(t *testing.T) {

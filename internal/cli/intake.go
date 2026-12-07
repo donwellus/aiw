@@ -17,7 +17,7 @@ func newIntakeCommand(opts *rootOptions) *cobra.Command {
 		Short: "Mostra o intake e as perguntas de uma execução",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

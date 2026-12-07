@@ -58,3 +58,10 @@ permissões por prompt injection, sem validação nem auditoria.
 - Lock órfão não é limpo automaticamente; a remoção é manual e documentada.
 - O formato de patch é apenas `set`; remoção de chaves e merge genérico ficam
   fora de escopo.
+
+## Nota (2026-12-07, #81)
+
+Com o modelo `tasks`/`codebase`/`delivery.mode` (ADR 053), os campos `tasks.*`,
+`codebase.*` e `delivery.mode` **ainda não** estão na allowlist do
+`configedit`. Eles continuam rejeitados junto com `sources.*`/`default_source`
+legados e `workspace.test_commands`; estender a allowlist é follow-up.

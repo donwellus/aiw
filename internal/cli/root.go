@@ -99,15 +99,36 @@ func (o *rootOptions) load() (*config.Config, error) {
 	return config.Load(abs, configPath)
 }
 
-func openSource(cfg *config.Config, name string) (source.Source, source.Filter, error) {
-	if name == "" {
-		name = cfg.DefaultSource
+// printConfigWarnings imprime os avisos de migração/normalização em stderr.
+// stdout permanece puro para --json/--yaml/--md/--html.
+func printConfigWarnings(cmd *cobra.Command, cfg *config.Config) {
+	for _, warning := range cfg.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "aviso: %s\n", warning)
 	}
-	sc, err := cfg.SourceConfig(name)
+}
+
+// loadWithWarnings carrega a config e publica os warnings em stderr. Comandos
+// que produzem saída estruturada usam este helper; doctor faz a própria
+// apresentação e daemon valida --source antes de qualquer side effect.
+func (o *rootOptions) loadWithWarnings(cmd *cobra.Command) (*config.Config, error) {
+	cfg, err := o.load()
+	if err != nil {
+		return nil, err
+	}
+	printConfigWarnings(cmd, cfg)
+	return cfg, nil
+}
+
+func openSource(cfg *config.Config, name string) (source.Source, source.Filter, error) {
+	resolved, err := cfg.SourceAlias(name)
 	if err != nil {
 		return nil, source.Filter{}, err
 	}
-	src, err := sources.NewRegistry(cfg).Open(name)
+	sc, err := cfg.SourceConfig(resolved)
+	if err != nil {
+		return nil, source.Filter{}, err
+	}
+	src, err := sources.NewRegistry(cfg).Open(resolved)
 	if err != nil {
 		return nil, source.Filter{}, err
 	}
