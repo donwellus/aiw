@@ -47,6 +47,11 @@ type MCPServerConfig struct {
 	Enabled *bool             `yaml:"enabled"`
 }
 
+type ModelPricing struct {
+	InputPerMTok  float64 `yaml:"input_per_mtok"`
+	OutputPerMTok float64 `yaml:"output_per_mtok"`
+}
+
 type EngineConfig struct {
 	Driver         string                     `yaml:"driver"`
 	Bin            string                     `yaml:"bin"`
@@ -60,6 +65,7 @@ type EngineConfig struct {
 	AutoApprove    bool                       `yaml:"auto_approve"`
 	MaxConcurrency int                        `yaml:"max_concurrency"`
 	MCP            map[string]MCPServerConfig `yaml:"mcp"`
+	Pricing        map[string]ModelPricing    `yaml:"pricing"`
 }
 
 type Defaults struct {
@@ -628,6 +634,16 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("engine %q do estágio %q não está configurado", sc.Engine, stage)
 		}
 	}
+	for engineName, ec := range c.Engines {
+		for model, pricing := range ec.Pricing {
+			if pricing.InputPerMTok < 0 || pricing.OutputPerMTok < 0 {
+				return fmt.Errorf(
+					"engines.%s.pricing.%s: valores de pricing não podem ser negativos",
+					engineName, model,
+				)
+			}
+		}
+	}
 	if _, ok := c.Sources[c.DefaultSource]; !ok {
 		return fmt.Errorf("fonte padrão %q não está configurada", c.DefaultSource)
 	}
@@ -832,6 +848,10 @@ const DefaultConfigYAML = `engines:
     #     headers:
     #       Authorization: Bearer ${LINEAR_API_KEY}
     # auto_approve: true   # apenas em worktree isolado
+    # pricing:             # opt-in; usado só quando o custo reportado é 0
+    #   opencode-go/deepseek-v4.1-flash:
+    #     input_per_mtok: 0.14
+    #     output_per_mtok: 0.28
   fake:
     driver: fake
 

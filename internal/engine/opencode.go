@@ -48,13 +48,13 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		defer cancel()
 	}
 
-	model := req.Model
-	if model == "" {
-		model = o.cfg.Model
+	requestedModel := req.Model
+	if requestedModel == "" {
+		requestedModel = o.cfg.Model
 	}
 	args := []string{"run", "--format", "json", "--dir", req.Workdir}
-	if model != "" {
-		args = append(args, "--model", model)
+	if requestedModel != "" {
+		args = append(args, "--model", requestedModel)
 	}
 	if o.cfg.AutoApprove {
 		args = append(args, "--auto")
@@ -78,13 +78,20 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 
 	err := cmd.Run()
 	acc := parseOpencodeEvents(stdout.Bytes())
+	effectiveModel, modelVariant := resolveOpencodeModel(req.Model, o.cfg.Model, acc)
+	cost := acc.cost
+	if cost == 0 {
+		cost = estimatePricingCost(o.cfg.Pricing, effectiveModel, acc.inputTokens, acc.outputTokens)
+	}
 	result := Result{
-		Output:    acc.text(),
-		SessionID: acc.sessionID,
-		Usage:     Usage{InputTokens: acc.inputTokens, OutputTokens: acc.outputTokens, CostUSD: acc.cost},
-		Raw:       stdout.Bytes(),
-		Command:   displayCommand(o.cfg.Bin, args[:len(args)-1]),
-		Duration:  time.Since(start),
+		Output:       acc.text(),
+		SessionID:    acc.sessionID,
+		Usage:        Usage{InputTokens: acc.inputTokens, OutputTokens: acc.outputTokens, CostUSD: cost},
+		Model:        effectiveModel,
+		ModelVariant: modelVariant,
+		Raw:          stdout.Bytes(),
+		Command:      displayCommand(o.cfg.Bin, args[:len(args)-1]),
+		Duration:     time.Since(start),
 	}
 	if result.Output == "" {
 		result.Output = strings.TrimSpace(stdout.String())
@@ -108,6 +115,9 @@ type opencodeAcc struct {
 	cost         float64
 	inputTokens  int
 	outputTokens int
+	modelID      string
+	providerID   string
+	variant      string
 	texts        []string
 }
 
@@ -129,9 +139,83 @@ func parseOpencodeEvents(raw []byte) *opencodeAcc {
 		if err := json.Unmarshal(line, &value); err != nil {
 			continue
 		}
+		collectOpencodeUsage(value, acc)
 		walkOpencode(value, acc)
 	}
 	return acc
+}
+
+// collectOpencodeUsage contabiliza cada evento step_finish exatamente uma vez.
+// Ele não desce em mapas arbitrários: evita capturar cost/tokens/usage de
+// mensagens acumuladas ou payloads de ferramentas.
+func collectOpencodeUsage(value any, acc *opencodeAcc) {
+	switch typed := value.(type) {
+	case map[string]any:
+		part, _ := typed["part"].(map[string]any)
+		if !isStepFinish(typed) && !isStepFinish(part) {
+			return
+		}
+		captureModelFields(typed, acc)
+		captureModelFields(part, acc)
+		source := typed
+		if hasUsageFields(part) {
+			source = part
+		}
+		if f, ok := toFloat(source["cost"]); ok {
+			acc.cost += f
+		}
+		if m, ok := source["tokens"].(map[string]any); ok {
+			acc.inputTokens += tokenField(m, "input", "input_tokens", "prompt")
+			acc.outputTokens += tokenField(m, "output", "output_tokens", "completion")
+			return
+		}
+		if m, ok := source["usage"].(map[string]any); ok {
+			acc.inputTokens += tokenField(m, "input", "input_tokens", "prompt_tokens")
+			acc.outputTokens += tokenField(m, "output", "output_tokens", "completion_tokens")
+		}
+	case []any:
+		for _, item := range typed {
+			collectOpencodeUsage(item, acc)
+		}
+	}
+}
+
+func isStepFinish(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	t, _ := m["type"].(string)
+	t = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(t)), "-", "_")
+	return t == "step_finish"
+}
+
+func hasUsageFields(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	_, cost := m["cost"]
+	_, tokens := m["tokens"]
+	_, usage := m["usage"]
+	return cost || tokens || usage
+}
+
+func captureModelFields(m map[string]any, acc *opencodeAcc) {
+	if m == nil {
+		return
+	}
+	for _, key := range []string{"providerID", "providerId", "provider_id"} {
+		if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+			acc.providerID = strings.TrimSpace(s)
+		}
+	}
+	for _, key := range []string{"modelID", "modelId", "model_id"} {
+		if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+			acc.modelID = strings.TrimSpace(s)
+		}
+	}
+	if s, ok := m["variant"].(string); ok && strings.TrimSpace(s) != "" {
+		acc.variant = strings.TrimSpace(s)
+	}
 }
 
 func walkOpencode(value any, acc *opencodeAcc) {
@@ -142,20 +226,6 @@ func walkOpencode(value any, acc *opencodeAcc) {
 			case "sessionID", "sessionId", "session_id":
 				if s, ok := raw.(string); ok && s != "" {
 					acc.sessionID = s
-				}
-			case "cost":
-				if f, ok := toFloat(raw); ok && f > acc.cost {
-					acc.cost = f
-				}
-			case "tokens":
-				if m, ok := raw.(map[string]any); ok {
-					acc.inputTokens = maxInt(acc.inputTokens, tokenField(m, "input", "input_tokens", "prompt"))
-					acc.outputTokens = maxInt(acc.outputTokens, tokenField(m, "output", "output_tokens", "completion"))
-				}
-			case "usage":
-				if m, ok := raw.(map[string]any); ok {
-					acc.inputTokens = maxInt(acc.inputTokens, tokenField(m, "input", "input_tokens", "prompt_tokens"))
-					acc.outputTokens = maxInt(acc.outputTokens, tokenField(m, "output", "output_tokens", "completion_tokens"))
 				}
 			case "text":
 				if s, ok := raw.(string); ok && s != "" && isTextPart(typed) {
@@ -183,14 +253,20 @@ func isTextPart(m map[string]any) bool {
 	return false
 }
 
+// tokenField devolve o primeiro alias presente e conversível em inteiro.
+// A precedência evita contar o mesmo campo duas vezes quando o evento traz
+// mais de um alias (ex.: "input" e "prompt_tokens").
 func tokenField(m map[string]any, keys ...string) int {
-	best := 0
 	for _, key := range keys {
-		if f, ok := toFloat(m[key]); ok && int(f) > best {
-			best = int(f)
+		raw, exists := m[key]
+		if !exists {
+			continue
+		}
+		if f, ok := toFloat(raw); ok {
+			return int(f)
 		}
 	}
-	return best
+	return 0
 }
 
 func toFloat(v any) (float64, bool) {
@@ -214,11 +290,73 @@ func toFloat(v any) (float64, bool) {
 	}
 }
 
-func maxInt(a, b int) int {
-	if b > a {
-		return b
+func (a *opencodeAcc) eventModel() string {
+	if a == nil {
+		return ""
 	}
-	return a
+	switch {
+	case a.providerID != "" && a.modelID != "":
+		return a.providerID + "/" + a.modelID
+	case a.modelID != "":
+		return a.modelID
+	default:
+		return ""
+	}
+}
+
+// resolveOpencodeModel devolve o modelo efetivo (string completa, com variante)
+// e a variante separada do sufixo "#". Prefere campos futuros do evento quando
+// presentes; caso contrário, usa o modelo solicitado/configurado.
+func resolveOpencodeModel(reqModel, cfgModel string, acc *opencodeAcc) (string, string) {
+	model := strings.TrimSpace(reqModel)
+	if model == "" {
+		model = strings.TrimSpace(cfgModel)
+	}
+	if acc != nil {
+		if ev := acc.eventModel(); ev != "" {
+			model = ev
+		}
+	}
+	if model == "" {
+		return "", ""
+	}
+	base, variant := SplitModelVariant(model)
+	if variant == "" && acc != nil && acc.variant != "" {
+		variant = acc.variant
+	}
+	if base == "" {
+		return "", ""
+	}
+	if variant != "" {
+		return base + "#" + variant, variant
+	}
+	return base, ""
+}
+
+func estimatePricingCost(pricing map[string]config.ModelPricing, model string, inputTokens, outputTokens int) float64 {
+	p, ok := lookupModelPricing(pricing, model)
+	if !ok {
+		return 0
+	}
+	return float64(inputTokens)/1_000_000.0*p.InputPerMTok +
+		float64(outputTokens)/1_000_000.0*p.OutputPerMTok
+}
+
+func lookupModelPricing(pricing map[string]config.ModelPricing, model string) (config.ModelPricing, bool) {
+	model = strings.TrimSpace(model)
+	if model == "" || len(pricing) == 0 {
+		return config.ModelPricing{}, false
+	}
+	if p, ok := pricing[model]; ok {
+		return p, true
+	}
+	base, _ := SplitModelVariant(model)
+	if base != "" && base != model {
+		if p, ok := pricing[base]; ok {
+			return p, true
+		}
+	}
+	return config.ModelPricing{}, false
 }
 
 func appendUnique(items []string, value string) []string {

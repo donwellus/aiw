@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -30,12 +31,27 @@ func (u Usage) Add(other Usage) Usage {
 }
 
 type Result struct {
-	Output    string
-	SessionID string
-	Usage     Usage
-	Raw       []byte
-	Command   string
-	Duration  time.Duration
+	Output       string
+	SessionID    string
+	Usage        Usage
+	Model        string
+	ModelVariant string
+	Raw          []byte
+	Command      string
+	Duration     time.Duration
+}
+
+// SplitModelVariant separa "provider/model#variant" em ("provider/model", "variant").
+// Sem "#", devolve (model, "").
+func SplitModelVariant(model string) (string, string) {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return "", ""
+	}
+	if i := strings.LastIndex(trimmed, "#"); i >= 0 {
+		return trimmed[:i], trimmed[i+1:]
+	}
+	return trimmed, ""
 }
 
 type Engine interface {
