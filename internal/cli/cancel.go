@@ -16,7 +16,7 @@ func newCancelCommand(opts *rootOptions) *cobra.Command {
 		Short: "Cancela uma run em andamento ou aguardando input",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

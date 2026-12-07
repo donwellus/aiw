@@ -1061,11 +1061,11 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 }
 
 func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.Trace) (bool, string, error) {
-	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.Workspace.TestCommands})
+	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
 	var buf bytes.Buffer
 	ok := true
-	if len(p.Cfg.Workspace.TestCommands) == 0 {
-		buf.WriteString("nenhum comando de teste configurado em workspace.test_commands\n")
+	if len(p.Cfg.TestCommands()) == 0 {
+		buf.WriteString("nenhum comando de teste configurado em codebase.test_commands\n")
 	} else {
 		release, err := p.Limiter.Acquire(ctx, "test:"+filepath.Clean(run.Repo), p.Cfg.Workspace.MaxTestConcurrency)
 		if err != nil {
@@ -1073,7 +1073,7 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 			return false, "", err
 		}
 		defer release()
-		for _, command := range p.Cfg.Workspace.TestCommands {
+		for _, command := range p.Cfg.TestCommands() {
 			fmt.Fprintf(&buf, "$ %s\n", command)
 			cctx := ctx
 			var cancel context.CancelFunc
@@ -2051,7 +2051,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		ReviewPath:     p.workArtifact(run, "review.md"),
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
-		TestCommands:   p.Cfg.Workspace.TestCommands,
+		TestCommands:   p.Cfg.TestCommands(),
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
 	}

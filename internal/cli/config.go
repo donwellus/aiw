@@ -31,7 +31,7 @@ func newConfigGetCommand(opts *rootOptions) *cobra.Command {
 		Short: "Mostra o config redigido com hash e estado do daemon",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}
@@ -78,7 +78,7 @@ func newConfigPreviewCommand(opts *rootOptions) *cobra.Command {
 			if len(sets) == 0 && strings.TrimSpace(patchPath) == "" {
 				return fmt.Errorf("informe --set ou --patch")
 			}
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}
@@ -171,7 +171,7 @@ func newConfigApplyCommand(opts *rootOptions) *cobra.Command {
 			if strings.TrimSpace(reason) == "" {
 				return fmt.Errorf("--reason obrigatório")
 			}
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

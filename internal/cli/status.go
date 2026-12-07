@@ -24,7 +24,7 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 		Short: "Mostra execuções em andamento ou o estado de uma execução",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

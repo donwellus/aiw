@@ -25,9 +25,16 @@ func newReportCommand(opts *rootOptions) *cobra.Command {
 		Short: "Gera um relatório completo do estado atual",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
+			}
+			if sourceName != "" {
+				resolved, err := cfg.SourceAlias(sourceName)
+				if err != nil {
+					return err
+				}
+				sourceName = resolved
 			}
 			store, err := state.Open(cfg.StateDir())
 			if err != nil {

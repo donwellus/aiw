@@ -15,7 +15,11 @@ func newSyncCommand(opts *rootOptions) *cobra.Command {
 		Use:   "sync",
 		Short: "Busca tarefas da fonte e grava snapshots na fila local",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
+			if err != nil {
+				return err
+			}
+			sourceName, err = cfg.SourceAlias(sourceName)
 			if err != nil {
 				return err
 			}

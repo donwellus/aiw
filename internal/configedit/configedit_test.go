@@ -718,3 +718,22 @@ func TestPreviewAndApplyDurationListGate(t *testing.T) {
 		t.Fatalf("stage review = %+v", loaded.Stages["review"])
 	}
 }
+
+func TestAllowlistRejectsNewConfigFields(t *testing.T) {
+	cfg := newTestConfig(t, "")
+	paths := []string{
+		"tasks.driver",
+		"tasks.path",
+		"codebase.path",
+		"codebase.test_commands",
+		"delivery.mode",
+		"workspace.test_commands",
+	}
+	for _, path := range paths {
+		if _, err := resolveField(cfg, path); err == nil {
+			t.Fatalf("%s deveria continuar fora da allowlist", path)
+		} else if !strings.Contains(err.Error(), "fora da allowlist") {
+			t.Fatalf("%s: erro = %v", path, err)
+		}
+	}
+}

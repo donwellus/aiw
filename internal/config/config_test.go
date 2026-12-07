@@ -40,6 +40,28 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DefaultSource != "folder" {
 		t.Fatalf("fonte padrão = %q", cfg.DefaultSource)
 	}
+	if cfg.Tasks == nil {
+		t.Fatal("tasks deveria ser materializado")
+	}
+	if cfg.Codebase.Path != "." {
+		t.Fatalf("codebase.path = %q", cfg.Codebase.Path)
+	}
+	if len(cfg.Sources) != 1 {
+		t.Fatalf("sources = %d, esperado 1", len(cfg.Sources))
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	wantWarning := "tasks ausente; usando driver folder"
+	found := false
+	for _, warning := range cfg.Warnings {
+		if warning == wantWarning {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("warnings = %v; esperado %q", cfg.Warnings, wantWarning)
+	}
 	if cfg.Workspace.GateModeFor("spec") != GateAuto {
 		t.Fatalf("gate spec = %s, esperado auto", cfg.Workspace.GateModeFor("spec"))
 	}
@@ -171,6 +193,13 @@ func TestWriteDefault(t *testing.T) {
 	if _, err := Load(root, ""); err != nil {
 		t.Fatalf("Load após WriteDefault: %v", err)
 	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load após WriteDefault: %v", err)
+	}
+	if len(cfg.Warnings) != 0 {
+		t.Fatalf("warnings inesperados no default: %v", cfg.Warnings)
+	}
 	if _, err := WriteDefault(root, false); err == nil {
 		t.Fatal("esperava erro ao sobrescrever sem force")
 	}
@@ -251,7 +280,7 @@ workspace:
 }
 
 func TestDeliveryMergeValidation(t *testing.T) {
-	for _, value := range []string{"manual", "auto"} {
+	for _, value := range []string{"manual", "auto", "delegated"} {
 		root := t.TempDir()
 		path := filepath.Join(root, DefaultConfigPath)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -297,6 +326,8 @@ delivery:
 	}
 	if _, err := Load(root, ""); err == nil {
 		t.Fatal("auto_after_approval deveria ser rejeitado")
+	} else if !strings.Contains(err.Error(), "delivery.merge inválido") || !strings.Contains(err.Error(), "manual, auto ou delegated") {
+		t.Fatalf("mensagem inesperada: %v", err)
 	}
 }
 
@@ -509,6 +540,9 @@ func TestDeliveryMergeDefault(t *testing.T) {
 	if cfg.Delivery.Merge != "manual" {
 		t.Fatalf("merge default = %q", cfg.Delivery.Merge)
 	}
+	if cfg.Delivery.Mode != "auto" {
+		t.Fatalf("mode default = %q, esperado auto", cfg.Delivery.Mode)
+	}
 }
 
 func TestDeliveryPRDefault(t *testing.T) {
@@ -518,6 +552,12 @@ func TestDeliveryPRDefault(t *testing.T) {
 	}
 	if cfg.Delivery.PREnabled() {
 		t.Fatal("delivery.pr deveria ser false por padrão")
+	}
+	if cfg.Delivery.PR != nil {
+		t.Fatalf("delivery.pr = %v, esperado nil", *cfg.Delivery.PR)
+	}
+	if cfg.Delivery.Mode != "auto" {
+		t.Fatalf("mode default = %q, esperado auto", cfg.Delivery.Mode)
 	}
 	enabled := true
 	cfg.Delivery.PR = &enabled

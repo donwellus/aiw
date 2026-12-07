@@ -17,7 +17,7 @@ func newDaemonStopCommand(opts *rootOptions) *cobra.Command {
 		Short: "Encerra o daemon drenando até a fronteira de estágio; --force encerra imediatamente",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

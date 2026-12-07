@@ -27,7 +27,7 @@ func newEvalCommand(opts *rootOptions) *cobra.Command {
 		Short: "Executa uma suite de tarefas golden",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

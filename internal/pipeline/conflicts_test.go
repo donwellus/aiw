@@ -139,7 +139,7 @@ func TestResolveMergeConflictDirtyTreeBlocksPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteBefore := f.remoteHead(t)
-	f.cfg.Workspace.TestCommands = []string{"printf 'dirty' > dirty.txt"}
+	f.cfg.Codebase.TestCommands = []string{"printf 'dirty' > dirty.txt"}
 
 	handled, err := f.resolveDeliveryConflict(t)
 	if err == nil {

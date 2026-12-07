@@ -17,7 +17,7 @@ func newMCPCommand(opts *rootOptions) *cobra.Command {
 		Short: "Servidor MCP para o coordenador",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
 			if err != nil {
 				return err
 			}

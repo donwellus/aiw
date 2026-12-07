@@ -128,6 +128,7 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type DeliveryConfig struct {
+	Mode              string   `yaml:"mode"` // auto|pr|local|none
 	PR                *bool    `yaml:"pr"`
 	Merge             string   `yaml:"merge"`
 	Method            string   `yaml:"method"`
@@ -364,11 +365,20 @@ func (w WorkspaceConfig) GateModeFor(name string) GateMode {
 	}
 }
 
+type CodebaseConfig struct {
+	Path         string   `yaml:"path"`
+	Remote       string   `yaml:"remote"`
+	Branch       string   `yaml:"branch"`
+	TestCommands []string `yaml:"test_commands"`
+}
+
 type Config struct {
 	Engines       map[string]EngineConfig `yaml:"engines"`
 	Defaults      Defaults                `yaml:"defaults"`
 	Stages        map[string]StageConfig  `yaml:"stages"`
 	Telemetry     TelemetryConfig         `yaml:"telemetry"`
+	Tasks         *SourceConfig           `yaml:"tasks,omitempty"`
+	Codebase      CodebaseConfig          `yaml:"codebase"`
 	Sources       map[string]SourceConfig `yaml:"sources"`
 	DefaultSource string                  `yaml:"default_source"`
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
@@ -376,6 +386,10 @@ type Config struct {
 	Delivery      DeliveryConfig          `yaml:"delivery"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
+
+	// Warnings acumula avisos de migração/normalização. Não é serializado e
+	// não é editável pelo internal/configedit.
+	Warnings []string `yaml:"-"`
 
 	Path string `yaml:"-"`
 	Root string `yaml:"-"`
@@ -406,7 +420,12 @@ func Load(root, explicitPath string) (*Config, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("lendo config %s: %w", path, err)
 		}
-		cfg.applyDefaults()
+		if err := cfg.Normalize(); err != nil {
+			return nil, fmt.Errorf("config inválida em %s: %w", path, err)
+		}
+		if err := cfg.Validate(); err != nil {
+			return nil, fmt.Errorf("config inválida em %s: %w", path, err)
+		}
 		return cfg, nil
 	}
 
@@ -437,7 +456,9 @@ func ParseBytes(root string, data []byte) (*Config, error) {
 	if err := yaml.Unmarshal([]byte(expanded), cfg); err != nil {
 		return nil, fmt.Errorf("config inválida: %w", err)
 	}
-	cfg.applyDefaults()
+	if err := cfg.Normalize(); err != nil {
+		return nil, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -517,8 +538,16 @@ func (c *Config) applyDefaults() {
 	if c.Sources == nil {
 		c.Sources = map[string]SourceConfig{}
 	}
-	if _, ok := c.Sources["folder"]; !ok {
-		c.Sources["folder"] = SourceConfig{Driver: "folder", Path: "./tasks", DoneDir: "./tasks/done", FailedDir: "./tasks/failed"}
+	if len(c.Sources) == 0 {
+		if c.Tasks != nil {
+			name := strings.TrimSpace(c.Tasks.Driver)
+			if name == "" {
+				name = "folder"
+			}
+			c.Sources[name] = *c.Tasks
+		} else {
+			c.Sources["folder"] = SourceConfig{Driver: "folder", Path: "./tasks", DoneDir: "./tasks/done", FailedDir: "./tasks/failed"}
+		}
 	}
 	for name, sc := range c.Sources {
 		if sc.Driver == "" {
@@ -541,7 +570,24 @@ func (c *Config) applyDefaults() {
 		c.Sources[name] = sc
 	}
 	if c.DefaultSource == "" {
-		c.DefaultSource = "folder"
+		if len(c.Sources) == 1 {
+			for name := range c.Sources {
+				c.DefaultSource = name
+			}
+		} else if _, ok := c.Sources["folder"]; ok {
+			c.DefaultSource = "folder"
+		}
+	}
+
+	if strings.TrimSpace(c.Delivery.Mode) == "" {
+		switch {
+		case c.Delivery.PR == nil:
+			c.Delivery.Mode = "auto"
+		case *c.Delivery.PR:
+			c.Delivery.Mode = "pr"
+		default:
+			c.Delivery.Mode = "local"
+		}
 	}
 
 	if c.Stages == nil {
@@ -644,6 +690,9 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	if len(c.Sources) != 1 {
+		return fmt.Errorf("config inválida: esperava exatamente 1 source, encontrados %d", len(c.Sources))
+	}
 	if _, ok := c.Sources[c.DefaultSource]; !ok {
 		return fmt.Errorf("fonte padrão %q não está configurada", c.DefaultSource)
 	}
@@ -666,10 +715,15 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(c.Delivery.Merge)) {
-	case "manual", "auto":
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.Mode)) {
+	case "auto", "pr", "local", "none":
 	default:
-		return fmt.Errorf("delivery.merge inválido %q (use manual ou auto)", c.Delivery.Merge)
+		return fmt.Errorf("delivery.mode inválido %q (use auto, pr, local ou none)", c.Delivery.Mode)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.Merge)) {
+	case "manual", "auto", "delegated":
+	default:
+		return fmt.Errorf("delivery.merge inválido %q (use manual, auto ou delegated)", c.Delivery.Merge)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.ExternalReview)) {
 	case "ignore", "consume", "require":
@@ -750,6 +804,36 @@ func (c *Config) SourceConfig(name string) (SourceConfig, error) {
 		return SourceConfig{}, fmt.Errorf("fonte %q não configurada", name)
 	}
 	return sc, nil
+}
+
+// SourceAlias resolve --source para o único tasks deste root. Diferente de
+// SourceConfig, ele carrega a invariante "exatamente 1 source" e é o helper
+// estrito usado pelo CLI.
+func (c *Config) SourceAlias(name string) (string, error) {
+	if len(c.Sources) != 1 {
+		return "", fmt.Errorf("config inválida: esperava exatamente 1 source, encontrados %d", len(c.Sources))
+	}
+	var only string
+	for key := range c.Sources {
+		only = key
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return only, nil
+	}
+	if name != only {
+		return "", fmt.Errorf("fonte %q não existe; o tasks deste root é %q", name, only)
+	}
+	return only, nil
+}
+
+// TestCommands retorna os comandos de teste do codebase. Workspace.TestCommands
+// é legado e só é lido pela migração em Normalize.
+func (c *Config) TestCommands() []string {
+	if c == nil {
+		return nil
+	}
+	return c.Codebase.TestCommands
 }
 
 func (c *Config) EngineConfig(name string) (EngineConfig, error) {
@@ -887,13 +971,15 @@ telemetry:
   fail_open: true
   redact_secrets: true
 
-sources:
-  folder:
-    driver: folder
-    path: ./tasks
-    # doing_dir: ./tasks/doing   # opcional: visibilidade/claim por rename
-    done_dir: ./tasks/done
-    failed_dir: ./tasks/failed
+tasks:
+  driver: folder
+  path: ./tasks
+  # doing_dir: ./tasks/doing   # opcional: visibilidade/claim por rename
+  done_dir: ./tasks/done
+  failed_dir: ./tasks/failed
+  # Um root tem um único tasks. Para usar outra fonte, troque o driver e os
+  # campos abaixo (mantenha apenas um bloco ativo).
+  #
   # github:
   #   driver: github
   #   repo: owner/name
@@ -905,12 +991,13 @@ sources:
   #   webhook_secret_env: GITHUB_WEBHOOK_SECRET
   #   # Política de coleta por autor (opcional; sem o bloco coleta tudo o que
   #   # casa com labels/estado). Níveis: auto | manual | deny.
-  #   # collection:
-  #   #   owner: auto          # autor == login autenticado
-  #   #   groups: auto         # colaborador com push/maintain/admin
-  #   #   others: manual       # demais autores (recomendado manual)
-  #   #   approval_label: aiw:approved
-  #   #   cache_ttl: 5m        # cache de login/permissão (default 5m)
+  #   collection:
+  #     owner: auto          # autor == login autenticado
+  #     groups: auto         # colaborador com push/maintain/admin
+  #     others: manual       # demais autores (recomendado manual)
+  #     approval_label: aiw:approved
+  #     cache_ttl: 5m        # cache de login/permissão (default 5m)
+  #
   # linear:
   #   driver: linear
   #   team: ENG
@@ -921,6 +1008,7 @@ sources:
   #   failed_state: Todo
   #   pending_state: Todo
   #   comment: true
+  #
   # jira:
   #   driver: jira
   #   base_url: https://empresa.atlassian.net
@@ -931,6 +1019,7 @@ sources:
   #   failed_transition: To Do
   #   pending_transition: To Do
   #   comment: true
+  #
   # trello:
   #   driver: trello
   #   board: boardId
@@ -943,11 +1032,15 @@ sources:
   #   comment: true
   #   # key_env: TRELLO_KEY
   #   # token_env: TRELLO_TOKEN
-default_source: folder
+
+codebase:
+  path: .
+  # remote: origin
+  # branch: main
+  test_commands: []
 
 workspace:
   default_repo: .
-  test_commands: []
   max_test_concurrency: 1
   gates:
     intake: policy
@@ -955,7 +1048,7 @@ workspace:
     plan: auto
 
 delivery:
-  pr: false
+  mode: local
   merge: manual
   method: squash
   require_ci: true

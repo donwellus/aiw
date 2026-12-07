@@ -30,7 +30,11 @@ func newDaemonStartCommand(opts *rootOptions) *cobra.Command {
 		Short: "Inicia o daemon em background",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.load()
+			cfg, err := opts.loadWithWarnings(cmd)
+			if err != nil {
+				return err
+			}
+			sourceName, err = cfg.SourceAlias(sourceName)
 			if err != nil {
 				return err
 			}
