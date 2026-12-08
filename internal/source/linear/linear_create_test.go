@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -150,6 +151,24 @@ func TestCreateTaskResolvesIDs(t *testing.T) {
 		t.Fatalf("description = %v", input["description"])
 	}
 	assertInputKeys(t, input, "teamId", "title", "description", "projectId", "labelIds", "assigneeId")
+}
+
+func TestCreateTaskTeamCreateMetaQueryHasFirst(t *testing.T) {
+	collector, server := newCreateServer(t, nil)
+	driver := newTestDriverWithConfig(t, server, nil)
+
+	if _, err := driver.CreateTask(context.Background(), baseDraft()); err != nil {
+		t.Fatal(err)
+	}
+	request, ok := collector.lastRequest("query TeamCreateMeta")
+	if !ok {
+		t.Fatal("query TeamCreateMeta não registrada")
+	}
+	// Exige first explícito >= 2 imediatamente antes do filtro por key/$team.
+	pattern := regexp.MustCompile(`teams\(\s*first:\s*(?:[2-9]|[1-9][0-9]+)\s*,\s*filter:\s*\{key:\s*\{eq:\s*\$team\}\s*\}\s*\)`)
+	if !pattern.MatchString(request.Query) {
+		t.Fatalf("TeamCreateMeta sem teams(first >= 2) e filtro por $team:\n%s", request.Query)
+	}
 }
 
 func TestCreateTaskProjectExactMatchPreferred(t *testing.T) {

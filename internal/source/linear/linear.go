@@ -43,7 +43,7 @@ const deleteIssueRelationMutation = `mutation DeleteIssueRelation($id: String!) 
 }`
 
 const teamCreateMetaQuery = `query TeamCreateMeta($team: String!) {
-  teams(filter: {key: {eq: $team}}) {
+  teams(first: 2, filter: {key: {eq: $team}}) {
     nodes {
       id
       key
@@ -1354,7 +1354,10 @@ func (d *Driver) graphql(ctx context.Context, query string, variables map[string
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
-			Message string `json:"message"`
+			Message    string `json:"message"`
+			Extensions struct {
+				UserPresentableMessage string `json:"userPresentableMessage"`
+			} `json:"extensions"`
 		} `json:"errors"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
@@ -1363,7 +1366,20 @@ func (d *Driver) graphql(ctx context.Context, query string, variables map[string
 	if len(envelope.Errors) > 0 {
 		messages := make([]string, 0, len(envelope.Errors))
 		for _, item := range envelope.Errors {
-			messages = append(messages, item.Message)
+			message := item.Message
+			presentable := strings.TrimSpace(item.Extensions.UserPresentableMessage)
+			switch {
+			case presentable == "":
+				// Mantém o formato anterior quando não há extensão.
+				messages = append(messages, message)
+			case strings.TrimSpace(message) == "":
+				messages = append(messages, presentable)
+			case strings.Contains(message, presentable):
+				// Cobre igualdade e o caso em que o texto já está embutido.
+				messages = append(messages, message)
+			default:
+				messages = append(messages, fmt.Sprintf("%s (%s)", message, presentable))
+			}
 		}
 		return fmt.Errorf("linear: %s", strings.Join(messages, "; "))
 	}
