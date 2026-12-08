@@ -57,6 +57,7 @@ type Driver struct {
 	cfg      config.SourceConfig
 	team     string
 	project  string
+	assignee string
 	repoPath string
 	endpoint string
 	apiKey   string
@@ -162,6 +163,7 @@ func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
 		cfg:      cfg,
 		team:     team,
 		project:  strings.TrimSpace(cfg.Project),
+		assignee: strings.TrimSpace(cfg.Assignee),
 		repoPath: repoPath,
 		endpoint: endpoint,
 		apiKey:   apiKey,
@@ -550,6 +552,43 @@ func (d *Driver) createLabel(ctx context.Context, teamID, name string) (string, 
 	return data.IssueLabelCreate.IssueLabel.ID, nil
 }
 
+func assigneeGraphQLFilter(value string) map[string]any {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	if strings.EqualFold(value, "me") {
+		return map[string]any{
+			"isMe": map[string]any{"eq": true},
+		}
+	}
+	if strings.Contains(value, "@") {
+		return map[string]any{
+			"email": map[string]any{"eq": value},
+		}
+	}
+	return map[string]any{
+		"id": map[string]any{"eq": value},
+	}
+}
+
+func (d *Driver) graphqlIssueFilter() map[string]any {
+	gqlFilter := map[string]any{
+		"team": map[string]any{
+			"key": map[string]any{"eq": d.team},
+		},
+	}
+	if d.project != "" {
+		gqlFilter["project"] = map[string]any{
+			"name": map[string]any{"eq": d.project},
+		}
+	}
+	if assignee := assigneeGraphQLFilter(d.assignee); assignee != nil {
+		gqlFilter["assignee"] = assignee
+	}
+	return gqlFilter
+}
+
 func (d *Driver) List(ctx context.Context, filter source.Filter) ([]source.Ref, error) {
 	limit := d.cfg.Limit
 	if filter.Limit > 0 && filter.Limit < limit {
@@ -569,11 +608,10 @@ func (d *Driver) List(ctx context.Context, filter source.Filter) ([]source.Ref, 
 		}
 	}
 
-	query := fmt.Sprintf(`query Issues($first: Int!, $team: String!) { issues(first: $first, filter: {team: {key: {eq: $team}}}) { nodes { %s } } }`, issueFields)
-	variables := map[string]any{"first": limit, "team": d.team}
-	if d.project != "" {
-		query = fmt.Sprintf(`query Issues($first: Int!, $team: String!, $project: String!) { issues(first: $first, filter: {team: {key: {eq: $team}}, project: {name: {eq: $project}}}) { nodes { %s } } }`, issueFields)
-		variables["project"] = d.project
+	query := fmt.Sprintf(`query Issues($first: Int!, $filter: IssueFilter!) { issues(first: $first, filter: $filter) { nodes { %s } } }`, issueFields)
+	variables := map[string]any{
+		"first":  limit,
+		"filter": d.graphqlIssueFilter(),
 	}
 	var data struct {
 		Issues struct {

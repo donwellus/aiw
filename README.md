@@ -957,6 +957,7 @@ aiw daemon --source github --interval 60s
 tasks:
   driver: linear
   team: ENG
+  assignee: me
   repo_path: ../app
   states: [Todo, "In Progress"]
   running_state: In Progress
@@ -989,6 +990,15 @@ aiw daemon --source linear --interval 60s
 - `aiw doctor` valida a API key, o viewer e o time.
 - O time é obrigatório; `states` filtra o que entra na fila; `repo_path` mapeia para o checkout local.
 - **Alerta de recoleta**: `Runner.Check` não ignora registros `failed`/`canceled`. Se o estado resultante de `failed_state`, `pending_state` ou `canceled_state` também estiver listado em `states`, a issue pode ser recolhida no ciclo seguinte. Mantenha os estados de saída fora de `states`; com `failed_state: none`, o estado atual da issue precisa estar fora de `states` para não haver recoleta.
+- `assignee` (opcional) filtra a coleta **no servidor**, antes da página de
+  `limit`. Aceita `me` (dono da API key), e-mail ou ID de usuário do Linear;
+  nomes/display names **não** são aceitos nesse campo. Vale para
+  `List`/`Collect` (`aiw list`, `aiw work`, `aiw daemon`); `aiw run --task`
+  resolve a referência via `List` e portanto também respeita o filtro. `Fetch`
+  direto por `ProviderID` não envia filtro e continua lendo qualquer issue do
+  time. Valores inexistentes retornam lista vazia, sem erro de configuração.
+  A criação de issues (`CreateTask`) é um fluxo separado que continua aceitando
+  e-mail ou nome para resolver o assignee.
 - `Caps.Create`: a fonte cria issues pelo fluxo `aiw_prepare_issue` →
   `aiw_create_issue` do coordinator/MCP (`source.TaskCreator`).
 - Resolução na criação: `team` é a **key** obrigatória; `project` é opcional e

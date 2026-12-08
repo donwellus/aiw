@@ -272,8 +272,9 @@ type SourceConfig struct {
 	Comment          *bool  `yaml:"comment"`
 	WebhookSecretEnv string `yaml:"webhook_secret_env"`
 
-	Team    string `yaml:"team"`
-	Project string `yaml:"project"`
+	Team     string `yaml:"team"`
+	Project  string `yaml:"project"`
+	Assignee string `yaml:"assignee"`
 
 	BaseURL           string   `yaml:"base_url"`
 	JQL               string   `yaml:"jql"`
@@ -1037,6 +1038,9 @@ tasks:
   # linear:
   #   driver: linear
   #   team: ENG
+  #   # Opcional: restringe a coleta por responsável no servidor.
+  #   # Aceita "me", e-mail ou ID de usuário (nome/display name não).
+  #   assignee: me
   #   repo_path: ../app
   #   states: [Todo, "In Progress"]
   #   running_state: In Progress

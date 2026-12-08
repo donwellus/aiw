@@ -979,3 +979,53 @@ default_source: folder
 		t.Fatalf("zero deveria ser permitido: %v", err)
 	}
 }
+
+func TestParseLinearSourceAssignee(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "presente em tasks",
+			yaml: "tasks:\n  driver: linear\n  team: ENG\n  assignee: me\n",
+			want: "me",
+		},
+		{
+			name: "ausente",
+			yaml: "tasks:\n  driver: linear\n  team: ENG\n",
+			want: "",
+		},
+		{
+			name: "presente em sources legado",
+			yaml: "sources:\n  linear:\n    driver: linear\n    team: ENG\n    assignee: ana@example.com\n",
+			want: "ana@example.com",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := ParseBytes(t.TempDir(), []byte(test.yaml))
+			if err != nil {
+				t.Fatalf("ParseBytes: %v", err)
+			}
+			if cfg.Tasks == nil {
+				t.Fatal("Tasks não materializado")
+			}
+			if cfg.Tasks.Assignee != test.want {
+				t.Fatalf("Tasks.Assignee = %q, esperado %q", cfg.Tasks.Assignee, test.want)
+			}
+			if got := cfg.Sources[cfg.DefaultSource].Assignee; got != test.want {
+				t.Fatalf("Sources[%q].Assignee = %q, esperado %q", cfg.DefaultSource, got, test.want)
+			}
+		})
+	}
+}
+
+func TestDefaultConfigYAMLIncludesLinearAssignee(t *testing.T) {
+	if !strings.Contains(DefaultConfigYAML, "assignee: me") {
+		t.Fatal("DefaultConfigYAML sem exemplo de assignee")
+	}
+	if _, err := ParseBytes(t.TempDir(), []byte(DefaultConfigYAML)); err != nil {
+		t.Fatalf("DefaultConfigYAML inválido: %v", err)
+	}
+}
