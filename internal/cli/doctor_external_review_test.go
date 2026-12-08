@@ -141,11 +141,6 @@ esac
 				if err := os.Symlink(gitPath, filepath.Join(bin, "git")); err != nil {
 					t.Fatal(err)
 				}
-				for _, name := range []string{"claude", "opencode"} {
-					if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-						t.Fatal(err)
-					}
-				}
 				t.Setenv("PATH", bin)
 			} else {
 				installDoctorGHBody(t, tc.body)
