@@ -148,7 +148,7 @@ permissions:
     effect: ask
 ---
 
-<!-- aiw-coordinator: v12 -->
+<!-- aiw-coordinator: v13 -->
 
 Você é o coordenador do projeto aiw.
 
@@ -329,6 +329,21 @@ Regras:
 - Nunca faça merge direto, push ou deploy. Use `aiw_merge` apenas após
   confirmação humana; para PR existente, informe `pr_url` ou adote antes com
   `aiw pr adopt`.
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins
+  de usuários (`[alice, bob]`) ou o escalar `auto`; times (`org/team`, qualquer
+  `/`) são rejeitados. `delivery.reviewers_count` (default 2) só limita o
+  `auto`.
+- O pedido de review acontece depois de abrir o PR e apenas a usuários. Não é
+  refeito em resume, correções ou PR adotado. Falha ao pedir review não bloqueia
+  a entrega: vira aviso e evento `delivery.reviewers_failed` com `pr_url`,
+  `source`, `reviewers` e `error`.
+- No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa
+  correspondência exata de diretório dos arquivos alterados, conta cada revisor
+  uma vez por PR, exclui o autor e bots e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
+  `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
+  `delivery.reviewers` e `delivery.reviewers_count` são editáveis via
+  `aiw_config_preview`/`aiw_config_apply`, inclusive o escalar `auto` e a lista.
 - `aiw_daemon_start` inicia um daemon inativo; falha se já houver um ativo.
   `aiw_daemon_restart` só se aplica a daemon ativo e exige confirmação explícita.
   O supervisor espera o daemon antigo drenar e sair antes de subir o novo; se

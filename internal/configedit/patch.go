@@ -57,6 +57,20 @@ func ParseSetArg(cfg *config.Config, raw string) (string, any, error) {
 		} else {
 			return "", nil, fmt.Errorf("%s: duração inválida %q", path, text)
 		}
+	case kindReviewers:
+		trimmed := strings.TrimSpace(text)
+		if strings.EqualFold(trimmed, config.ReviewersModeAuto) {
+			value = config.ReviewersModeAuto
+			break
+		}
+		var list []string
+		if err := json.Unmarshal([]byte(text), &list); err == nil {
+			value = list
+		} else if err := yaml.Unmarshal([]byte(text), &list); err != nil {
+			return "", nil, fmt.Errorf("%s: use auto ou lista de logins", path)
+		} else {
+			value = list
+		}
 	}
 	normalized, err := normalizeValue(spec, value)
 	if err != nil {
@@ -116,12 +130,42 @@ func canonicalToNode(spec fieldSpec, value any) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%s: gate inválido", spec.path)
 		}
 		return scalarNode("!!str", s), nil
+	case kindReviewers:
+		switch v := value.(type) {
+		case string:
+			if !strings.EqualFold(strings.TrimSpace(v), config.ReviewersModeAuto) {
+				return nil, fmt.Errorf("%s: use auto ou lista de logins", spec.path)
+			}
+			return scalarNode("!!str", config.ReviewersModeAuto), nil
+		case []string:
+			return reviewersSequenceNode(v), nil
+		case []any:
+			logins := make([]string, 0, len(v))
+			for _, item := range v {
+				login, ok := item.(string)
+				if !ok {
+					return nil, fmt.Errorf("%s: esperado lista de logins", spec.path)
+				}
+				logins = append(logins, login)
+			}
+			return reviewersSequenceNode(logins), nil
+		default:
+			return nil, fmt.Errorf("%s: esperado auto ou lista de logins", spec.path)
+		}
 	}
 	return nil, fmt.Errorf("%s: tipo desconhecido", spec.path)
 }
 
 func scalarNode(tag, value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value}
+}
+
+func reviewersSequenceNode(logins []string) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, login := range logins {
+		node.Content = append(node.Content, scalarNode("!!str", login))
+	}
+	return node
 }
 
 func applyPatchToRaw(rawBytes []byte, cfg *config.Config, patch Patch) ([]byte, error) {

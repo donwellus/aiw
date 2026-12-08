@@ -291,7 +291,9 @@ aiw_daemon_restart {confirm: true}
   fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
-- Allowlist: `delivery.*` operacional (exceto `delivery.mode`),
+- Allowlist: `delivery.*` operacional (exceto `delivery.mode`), incluindo
+  `delivery.reviewers` (escalar `auto` ou lista de logins) e
+  `delivery.reviewers_count`,
   `defaults.workers/budget_usd/timeout/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
@@ -595,6 +597,20 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
   estão ausentes ou quando a API está inconclusiva.
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins
+  de usuários ou o escalar `auto`; times (`org/team`, qualquer `/`) são
+  rejeitados. `delivery.reviewers_count` (default 2) só limita o `auto`. O
+  pedido ocorre após abrir o PR, só a usuários, e não é refeito em
+  resume/correções nem para PR adotado.
+- Falha ao pedir review nunca bloqueia a entrega: fica como aviso e evento
+  `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`.
+  No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa
+  correspondência exata de diretório dos arquivos alterados, conta cada revisor
+  uma vez por PR, exclui autor/bots e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
+  `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
+  `delivery.reviewers` e `delivery.reviewers_count` são editáveis pelo fluxo
+  `config_preview`/`config_apply`, inclusive o escalar `auto` e a lista.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.
