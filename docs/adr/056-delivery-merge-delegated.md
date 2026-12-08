@@ -60,7 +60,8 @@ Não há `--admin`, bypass de branch protection nem fallback para merge direto.
 
 Em `delegated`, a criação do PR grava `pr_review`, emite `delivery.pr_review` e
 retorna `ErrDeliveryPending` imediatamente, sem consultar CI, reviewer ou
-`gh pr merge`. A retomada é por `resume`, daemon ou `aiw merge`.
+`gh pr merge`. A retomada padrão é a passagem periódica do daemon contínuo
+(seção 9); `resume` e `aiw merge` forçam uma passagem imediata.
 
 ### 5. Host é fonte de verdade
 
@@ -75,10 +76,13 @@ continuam válidas. O estado é histórico/auditoria; o host prevalece.
 
 `recordPRMerged` é a única fonte de `delivery.merged`/`pr.merged` e é idempotente.
 `markAutoMergeEnabled` é a única fonte de `delivery.auto_merge_enabled`. O status
-genérico `delivery.status` continua sendo emitido nas transições. `markMergedRun`
-apenas marca a run como `succeeded` e emite `run.succeeded`, depois da
-reconciliação. `validateCompletion` exige `PRMerged` em `auto|delegated`, o que
-impede concluir uma run que apenas armou auto-merge.
+genérico `delivery.status` continua sendo emitido nas transições. A conclusão é
+centralizada em `finishDeliverySuccess`: `validateCompletion`, estágio `deliver`
+done, `writeBack`/`MarkDone`, `succeeded`, limpeza de `delivery.next_poll_at` e
+`run.succeeded`. Ela é usada pela passagem periódica, pelos caminhos `MERGED` de
+`aiw merge`/control e por `resumeWithoutWorktree`; `aiw merge` também passou a
+fazer write-back. `validateCompletion` exige `PRMerged` em `auto|delegated`, o
+que impede concluir uma run que apenas armou auto-merge.
 
 ### 7. CLI/control refletem a conclusão real
 
@@ -86,14 +90,40 @@ impede concluir uma run que apenas armou auto-merge.
 `run.PRMerged` ou `delivery.Status == merged`; só então atualizam o store para
 `succeeded`. Em `delegated` que arma auto-merge, o comando retorna sucesso (ação
 concluída) mas a task continua pendente e o result expõe
-`auto_merge_enabled`/`delivery_status` (campos aditivos).
+`auto_merge_enabled`/`delivery_status` (campos aditivos). A operação
+`delivery_poll` segue o mesmo contrato: pendências terminam `succeeded` com a run
+`paused`; só `merged` aciona o store/cleanup.
 
 ### 8. Doctor é diagnóstico, não gate
 
 Para `delivery.merge: delegated` + modo efetivo `pr` + provider GitHub,
 `aiw doctor` consulta `allow_auto_merge` e branch protection/ruleset com required
 reviews. Qualquer erro de `gh`/API vira `warn`, nunca `fail`; `local|none` e
-`manual|auto` não consultam.
+`manual|auto` não consultam. O doctor também imprime o `delivery.poll_interval`
+efetivo, independentemente do `merge`.
+
+### 9. Passagem periódica
+
+O daemon contínuo inicia um ticker dedicado quando
+`delivery.poll_interval` (default `5m`; `0` desliga) é positivo. A cada tick,
+`EnqueueDeliveryPolls` considera apenas runs `paused`, `delivery.merge:
+delegated`, modo PR e `delivery.status` em `pr_review`/`auto_merge_enabled` (mais
+`merged` + `PRMerged` para recuperação de crash), respeitando pausa global,
+drain, `PAUSE` da run e `aiw:hold`. O enfileiramento usa
+`OperationStore.EnqueueIfIdle` com lease por run, que deduplica a passagem entre
+ticker, MCP e daemon e grava `delivery.next_poll_at` no `prepare`, antes de a
+operação ficar visível.
+
+A passagem (`PollDelivery`) é leve: chama apenas `delegatedPRPass`/
+`prReviewPass`, sem `runPipeline`, `syncBaseIfNeeded` ou `ensureBaseInBranch`;
+portanto não faz o sync preventivo de base nem o push decorrente. Ela usa a mesma
+`resume_policy` do `resume`, pode resolver conflito real, aplicar
+`update-branch`/rerun e corrigir CI/review externo — ações que podem dar push
+como resposta ao estado observado. Cada passagem executada emite
+`delivery.poll` com `result` estável (`waiting_approval`, `checks_pending`,
+`checks_failed`, `changed`, `auto_merge_enabled`, `merged`, `closed`, `error`) e
+`reason` legível. Run inelegível entre o enqueue e a execução termina
+`skipped`, sem evento e sem alterar a run.
 
 ## Alternativas consideradas
 
@@ -105,7 +135,8 @@ reviews. Qualquer erro de `gh`/API vira `warn`, nunca `fail`; `local|none` e
    vermelho e reduziria a auditabilidade; o AIW só arma quando os checks
    obrigatórios já estão verdes.
 4. **Webhooks de review.** Aumentaria o escopo e exigiria infraestrutura; a
-   retomada continua por `resume`/daemon/`aiw merge`.
+   reconciliação padrão é a passagem periódica do daemon, com `resume`/`aiw merge`
+   como force-pass manual.
 5. **Contagem própria de approvals.** Duplicaria a responsabilidade do host; a
    contagem/required reviews fica na branch protection/ruleset.
 
@@ -113,8 +144,9 @@ reviews. Qualquer erro de `gh`/API vira `warn`, nunca `fail`; `local|none` e
 
 - `delegated` é GitHub-only nesta versão; a primitiva `gh pr merge --auto` está
   encapsulada em `enableAutoMerge` e pode ser mapeada para outros provedores.
-- Não há webhooks: a conclusão depende de uma nova passagem (`resume`, daemon ou
-  `aiw merge`) depois que o host mergeia.
+- Não há webhooks: a reconciliação é periódica, feita pela passagem do daemon a
+  cada `delivery.poll_interval`. Sem daemon, `resume`/`aiw merge` forçam a
+  passagem; `delivery.poll_interval: 0` deixa a run dependente de ação manual.
 - Não há contagem própria de approvals, merge queue, rebase automático,
   `--admin` ou bypass de branch protection.
 - A abertura do PR não bloqueia, mas `ensureBaseInBranch` continua com o
@@ -124,3 +156,50 @@ reviews. Qualquer erro de `gh`/API vira `warn`, nunca `fail`; `local|none` e
   best-effort e a próxima passagem reavalia/reabilita. O estado pode ser
   reabilitado se o host cancelar/consumir o auto-merge.
 - `aiw doctor` alerta, mas não configura `Allow auto-merge` nem rulesets.
+
+## Atualização #102 — review externo no host do codebase
+
+### Contexto
+
+O review externo (`external_review: consume|require`) era obtido pela interface
+`source.PullRequestReviewer` da **source da tarefa**, mas apenas o driver GitHub
+de source a implementava. Com source Linear, Jira, Trello ou folder, toda
+passagem caía em `ErrDeliveryPending`, então a run nunca avançava; em
+`delivery.merge: delegated`, a run ficava parada em `pr_review` mesmo com o PR
+aberto em um codebase GitHub. O doctor também não mostrava de onde vinha o
+reviewer nem validava as permissões do `gh`.
+
+### Decisão
+
+1. A leitura e a resposta de review passam a pertencer ao **host do codebase**
+   GitHub (`internal/host/github`), com a mesma query GraphQL, mutation de
+   thread, filtros, marcador e IDs de antes. O driver `internal/source/github`
+   apenas delega, sem duplicar a implementação.
+2. O pipeline resolve o reviewer por `run.CodebaseProvider`, nunca por
+   `p.Sources.Open(run.Source)`. O slug `owner/repo` vem de `run.PRURL` e, como
+   fallback, do remote do codebase.
+3. `delivery.external_review: consume|require` exige provider GitHub. A regra é
+   centralizada em `codebase.ValidateExternalReviewMode`, com o erro tipado
+   `codebase.ExternalReviewError`, aplicada em `codebase.Resolve` e no backfill
+   `ensureCodebaseState` de `Run`/`Resume`/`MergePR`/`MergeRun`. Erros genéricos
+   de codebase continuam best-effort; o erro de provider incompatível **não** é
+   rebaixado a warning e **não** é embrulhado em `ErrDeliveryPending`.
+4. O `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e
+   `mode=<modo>` e valida, best-effort, `gh`/autenticação/permissões de leitura
+   de reviews e escrita em threads. Falhas de `gh`/API são warnings (exit 0),
+   alinhadas à decisão 8; a única falha nova é o provider incompatível, que já
+   sai de `codebase.Resolve` como `fail codebase:`.
+
+### Consequências
+
+- `consume|require` passa a funcionar com qualquer source desde que o codebase
+  seja GitHub; trocar a source da tarefa para GitHub deixa de ser uma forma de
+  habilitar review externo.
+- Codebase `local`/`unsupported` com `consume|require` falha cedo e claramente,
+  inclusive em `delivery.mode: local|none`, como configuração enganosa.
+- A interface `source.PullRequestReviewer` e os tipos de PR foram preservados;
+  o driver GitHub de source continua compatível e coberto pelo teste de
+  regressão.
+- O schema do `run.json`, o enum de `external_review`, o gate
+  `reviewDecision: APPROVED`, a semântica de auto-merge e o limite de rodadas
+  não mudaram.

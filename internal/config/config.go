@@ -147,6 +147,9 @@ type DeliveryConfig struct {
 	ResumePolicy      string          `yaml:"resume_policy"`
 	Reviewers         ReviewersConfig `yaml:"reviewers"`
 	ReviewersCount    int             `yaml:"reviewers_count"`
+	// PollInterval controla a passagem periódica das runs delivery delegated.
+	// nil usa o default de 5m; 0 explícito desliga.
+	PollInterval *Duration `yaml:"poll_interval"`
 }
 
 const (
@@ -269,6 +272,15 @@ func (d DeliveryConfig) ReviewersCountValue() int {
 		return 2
 	}
 	return d.ReviewersCount
+}
+
+// PollIntervalValue devolve o intervalo efetivo da passagem periódica.
+// Ausência usa 5m; 0 explícito desabilita.
+func (d DeliveryConfig) PollIntervalValue() time.Duration {
+	if d.PollInterval == nil {
+		return 5 * time.Minute
+	}
+	return d.PollInterval.Std()
 }
 
 // ResumePolicyValue normaliza delivery.resume_policy. Valores desconhecidos
@@ -913,6 +925,9 @@ func (c *Config) Validate() error {
 	case "off", "wait", "rerun", "refresh":
 	default:
 		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
+	}
+	if c.Delivery.PollInterval != nil && c.Delivery.PollInterval.Std() < 0 {
+		return fmt.Errorf("delivery.poll_interval não pode ser negativo")
 	}
 	if err := c.Delivery.Reviewers.Validate(); err != nil {
 		return err

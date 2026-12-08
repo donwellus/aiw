@@ -1,0 +1,297 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/pause"
+	"github.com/donwellus/aiw/internal/source"
+	"github.com/donwellus/aiw/internal/telemetry"
+)
+
+// Resultados estáveis da passagem periódica de delivery. São gravados em
+// delivery.poll e no result map da operação de controle.
+const (
+	DeliveryPollWaitingApproval = "waiting_approval"
+	DeliveryPollChecksPending   = "checks_pending"
+	DeliveryPollChecksFailed    = "checks_failed"
+	DeliveryPollChanged         = "changed"
+	DeliveryPollAutoMerge       = "auto_merge_enabled"
+	DeliveryPollMerged          = "merged"
+	DeliveryPollClosed          = "closed"
+	DeliveryPollError           = "error"
+	DeliveryPollSkipped         = "skipped"
+)
+
+// DeliveryPollResult é o resultado de uma passagem leve de review/CI de uma run
+// delivery.merge: delegated.
+type DeliveryPollResult struct {
+	TaskID           string    `json:"task_id,omitempty"`
+	Result           string    `json:"result"`
+	Reason           string    `json:"reason,omitempty"`
+	RunStatus        string    `json:"status"`
+	DeliveryStatus   string    `json:"delivery_status,omitempty"`
+	PRURL            string    `json:"pr_url,omitempty"`
+	NextPollAt       time.Time `json:"next_poll_at,omitempty"`
+	Merged           bool      `json:"merged,omitempty"`
+	AutoMergeEnabled bool      `json:"auto_merge_enabled,omitempty"`
+	Skipped          bool      `json:"skipped,omitempty"`
+}
+
+// DeliveryPollEligible valida status/entrega de uma run para a passagem
+// periódica. Pausa global, drain, PAUSE e hold ficam a cargo do chamador, que
+// tem acesso ao filesystem e à fonte.
+func DeliveryPollEligible(run *RunState, delegated bool) (bool, string) {
+	if run == nil {
+		return false, "run ausente"
+	}
+	if run.Status != "paused" {
+		return false, fmt.Sprintf("run não está pausada (status %s)", run.Status)
+	}
+	if !delegated {
+		return false, "delivery.merge não é delegated"
+	}
+	if !deliveryPollPRMode(run) {
+		return false, "modo de entrega não é PR"
+	}
+	if strings.TrimSpace(run.PRURL) == "" {
+		return false, "run sem PR"
+	}
+	if run.Delivery == nil {
+		return false, "run sem estado de delivery"
+	}
+	switch run.Delivery.Status {
+	case DeliveryStatusPRReview, DeliveryStatusAutoMergeEnabled:
+		return true, ""
+	case DeliveryStatusMerged:
+		if run.PRMerged {
+			return true, ""
+		}
+		return false, "delivery.merged sem PRMerged"
+	default:
+		return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
+	}
+}
+
+// deliveryPollPRMode aceita o modo PR persistido ou o legado sem
+// DeliveryMode, desde que kind/PRURL indiquem pull request.
+func deliveryPollPRMode(run *RunState) bool {
+	if run == nil {
+		return false
+	}
+	if run.DeliveryMode == DeliveryModePR {
+		return true
+	}
+	return run.DeliveryMode == "" && run.Delivery != nil &&
+		run.Delivery.Kind == "pull_request" && strings.TrimSpace(run.PRURL) != ""
+}
+
+// PollDelivery executa uma passagem leve de review/CI para uma run delegated.
+// Não chama runPipeline, syncBaseIfNeeded nem ensureBaseInBranch: o sync
+// preventivo de base fica restrito ao resume pesado.
+func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPollResult, error) {
+	run, err := LoadRun(p.Cfg, runID)
+	if err != nil {
+		return nil, err
+	}
+	result := &DeliveryPollResult{
+		TaskID:         run.Task.ExternalID,
+		PRURL:          run.PRURL,
+		RunStatus:      run.Status,
+		DeliveryStatus: deliveryStatusOf(run),
+	}
+	if eligible, reason := DeliveryPollEligible(run, p.delegatedMerge()); !eligible {
+		return skippedDeliveryPoll(result, reason), nil
+	}
+	if marker := filepath.Join(p.runDir(run), PauseMarker); fileExists(marker) {
+		return skippedDeliveryPoll(result, "run com pausa manual (PAUSE)"), nil
+	}
+	if pause.Active(p.Cfg.DataDir()) {
+		return skippedDeliveryPoll(result, "pausa global ativa"), nil
+	}
+	if draining.Active(p.Cfg.DataDir()) {
+		return skippedDeliveryPoll(result, "daemon em drain"), nil
+	}
+	if source.HasLabel(run.Task.Labels, source.HoldLabel) {
+		return skippedDeliveryPoll(result, "run com "+source.HoldLabel), nil
+	}
+
+	// Recuperação de crash entre recordPRMerged e a conclusão: a run já está
+	// paused + merged + PRMerged; concluir sem consultar o PR novamente.
+	if run.PRMerged && run.Delivery != nil && run.Delivery.Status == DeliveryStatusMerged {
+		if err := p.finishDeliverySuccess(ctx, run, Options{}, "delivery_poll_recovery"); err != nil {
+			p.fillDeliveryPollResult(result, run)
+			result.Result = DeliveryPollError
+			result.Reason = err.Error()
+			p.emitDeliveryPollEvent(run, result)
+			return nil, err
+		}
+		p.fillDeliveryPollResult(result, run)
+		result.Result = DeliveryPollMerged
+		result.Merged = true
+		if strings.TrimSpace(result.Reason) == "" {
+			result.Reason = "PR mergeado pelo host"
+		}
+		p.emitDeliveryPollEvent(run, result)
+		return result, nil
+	}
+
+	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.delivery.poll"})
+	out, passErr := p.delegatedPRPass(ctx, run, trace, 0, true)
+	trace.End(map[string]any{"run_id": run.ID, "result": out.Result}, passErr)
+
+	if passErr != nil {
+		p.fillDeliveryPollResult(result, run)
+		if errors.Is(passErr, ErrDeliveryPending) && out.Result != "" && out.Result != DeliveryPollError {
+			result.Result = out.Result
+			result.Reason = firstNonEmptyReason(out.Reason, passErr.Error())
+			p.emitDeliveryPollEvent(run, result)
+			return result, nil
+		}
+		result.Result = DeliveryPollError
+		result.Reason = firstNonEmptyReason(out.Reason, passErr.Error())
+		p.emitDeliveryPollEvent(run, result)
+		return nil, passErr
+	}
+
+	if out.Merged {
+		if err := p.finishDeliverySuccess(ctx, run, Options{}, "delivery_poll"); err != nil {
+			p.fillDeliveryPollResult(result, run)
+			result.Result = DeliveryPollError
+			result.Reason = err.Error()
+			p.emitDeliveryPollEvent(run, result)
+			return nil, err
+		}
+		p.fillDeliveryPollResult(result, run)
+		result.Result = DeliveryPollMerged
+		result.Merged = true
+		result.Reason = firstNonEmptyReason(out.Reason, "PR mergeado pelo host")
+		p.emitDeliveryPollEvent(run, result)
+		return result, nil
+	}
+
+	p.fillDeliveryPollResult(result, run)
+	if out.AutoMergeEnabled {
+		result.AutoMergeEnabled = true
+		result.Result = firstNonEmptyReason(out.Result, DeliveryPollAutoMerge)
+		result.Reason = firstNonEmptyReason(out.Reason, "auto-merge armado")
+	} else {
+		result.Result = firstNonEmptyReason(out.Result, DeliveryPollChanged)
+		result.Reason = firstNonEmptyReason(out.Reason, "passagem aplicada")
+	}
+	p.emitDeliveryPollEvent(run, result)
+	return result, nil
+}
+
+func skippedDeliveryPoll(result *DeliveryPollResult, reason string) *DeliveryPollResult {
+	result.Result = DeliveryPollSkipped
+	result.Reason = reason
+	result.Skipped = true
+	result.Merged = false
+	result.AutoMergeEnabled = false
+	result.NextPollAt = time.Time{}
+	return result
+}
+
+func deliveryStatusOf(run *RunState) string {
+	if run == nil || run.Delivery == nil {
+		return ""
+	}
+	return run.Delivery.Status
+}
+
+func firstNonEmptyReason(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func (p *Pipeline) fillDeliveryPollResult(result *DeliveryPollResult, run *RunState) {
+	if result == nil || run == nil {
+		return
+	}
+	result.RunStatus = run.Status
+	result.DeliveryStatus = deliveryStatusOf(run)
+	result.PRURL = run.PRURL
+	result.NextPollAt = time.Time{}
+	if run.Delivery != nil {
+		result.NextPollAt = run.Delivery.NextPollAt
+	}
+}
+
+func (p *Pipeline) emitDeliveryPollEvent(run *RunState, result *DeliveryPollResult) {
+	if run == nil || result == nil || result.Skipped {
+		return
+	}
+	meta := map[string]any{
+		"result":          result.Result,
+		"reason":          result.Reason,
+		"run_id":          run.ID,
+		"pr_url":          result.PRURL,
+		"delivery_status": result.DeliveryStatus,
+	}
+	if !result.NextPollAt.IsZero() {
+		meta["next_poll_at"] = result.NextPollAt.UTC().Format(time.RFC3339Nano)
+	}
+	appendEvent(p.runDir(run), "delivery.poll", meta)
+}
+
+// finishDeliverySuccess centraliza a conclusão de uma run com PR mergeado:
+// validateCompletion, estágio deliver done, write-back/MarkDone, succeeded e
+// limpeza de delivery.next_poll_at. Não atualiza o state.Store.
+func (p *Pipeline) finishDeliverySuccess(ctx context.Context, run *RunState, opts Options, reason string) error {
+	if run == nil {
+		return errors.New("finishDeliverySuccess: run ausente")
+	}
+	if run.Status == "succeeded" && run.PRMerged {
+		return nil
+	}
+	if err := p.validateCompletion(run); err != nil {
+		return err
+	}
+	run.Stage = "done"
+	if stage := run.stage("deliver"); stage != nil {
+		stage.Status = "done"
+		stage.Error = ""
+	}
+	run.Error = ""
+	if run.Delivery != nil {
+		run.Delivery.NextPollAt = time.Time{}
+	}
+	if err := saveRun(run, p.runDir(run)); err != nil {
+		return err
+	}
+	if err := p.writeBack(ctx, run, nil, opts); err != nil {
+		return err
+	}
+	run.Status = "succeeded"
+	run.Error = ""
+	p.resetNetwork(run)
+	if err := saveRun(run, p.runDir(run)); err != nil {
+		return err
+	}
+	p.mirror(run)
+	appendEvent(p.runDir(run), "run.succeeded", map[string]any{
+		"branch": run.Branch,
+		"pr_url": run.PRURL,
+		"reason": reason,
+	})
+	return nil
+}
+
+func fileExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}

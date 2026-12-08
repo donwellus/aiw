@@ -58,7 +58,7 @@ func TestInstallOpencodeFirstRunOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(agent), "<!-- aiw-coordinator: v14 -->") {
-		t.Fatal("marcador v10 ausente no agente")
+		t.Fatal("marcador v14 ausente no agente")
 	}
 }
 

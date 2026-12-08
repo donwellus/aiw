@@ -92,6 +92,9 @@ type Pipeline struct {
 	createPRFn createPRFunc
 	// mergePRFn é uma seam de teste do gh pr merge; nil = exec.CommandContext.
 	mergePRFn mergeCommandFunc
+	// reviewerFn é seam de teste do reviewer externo; nil = reviewer do host
+	// do codebase (GitHub).
+	reviewerFn func(*RunState) (source.PullRequestReviewer, error)
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -226,7 +229,9 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
-	p.ensureCodebaseState(ctx, run, dir)
+	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
+		return nil, err
+	}
 	mode, err := p.ensureDeliveryMode(run, dir)
 	if err != nil {
 		return nil, err
@@ -290,11 +295,8 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 		run.Status = "running"
 		run.Error = ""
 		p.save(run, dir)
-		if err := p.markMergedRun(run, "worktree_missing_pr_merged"); err != nil {
-			return nil, err
-		}
-		if netErr := p.writeBack(ctx, run, nil, opts); netErr != nil {
-			return p.result(run, "aguardando rede"), netErr
+		if err := p.finishDeliverySuccess(ctx, run, opts, "worktree_missing_pr_merged"); err != nil {
+			return p.result(run, "aguardando rede"), err
 		}
 		return p.result(run, "concluída"), nil
 	}
@@ -405,6 +407,9 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 	}
 
 	run.Stage = "done"
+	if run.Delivery != nil {
+		run.Delivery.NextPollAt = time.Time{}
+	}
 	p.save(run, dir)
 	if netErr := p.writeBack(ctx, run, nil, opts); netErr != nil {
 		summary := "aguardando rede"
@@ -1377,9 +1382,9 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 		timeout = 30 * time.Minute
 	}
 	deadline := time.Now().Add(timeout)
-	reviewer, err := p.externalReviewer(run)
+	reviewer, err := p.externalReviewer(ctx, run)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDeliveryPending, err)
+		return err
 	}
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),
@@ -1639,11 +1644,14 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	if strings.TrimSpace(run.PRURL) == "" {
 		return fmt.Errorf("run %s não tem PR", runID)
 	}
+	if err := p.ensureCodebaseState(ctx, run, p.runDir(run)); err != nil {
+		return err
+	}
 	if p.deliveryMerged(run) {
 		if _, err := p.recordPRMerged(run, prStatus{}); err != nil {
 			return err
 		}
-		return p.markMergedRun(run, "manual")
+		return p.finishDeliverySuccess(ctx, run, Options{}, "manual")
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge"})
 	defer trace.End(map[string]any{"run_id": run.ID, "pr_url": run.PRURL}, nil)
@@ -1654,19 +1662,19 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 			if _, err := p.recordPRMerged(run, status); err != nil {
 				return err
 			}
-			return p.markMergedRun(run, "pr_merged")
+			return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 		}
 		if err := p.awaitAndMergePR(ctx, run, trace, 0, true); err != nil {
 			return err
 		}
-		return p.markMergedRun(run, "pr_merged")
+		return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 	case MergeModeDelegated:
 		out, err := p.delegatedPRPass(ctx, run, trace, 0, true)
 		if err != nil {
 			return err
 		}
 		if out.Merged {
-			return p.markMergedRun(run, "pr_merged")
+			return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 		}
 		if out.AutoMergeEnabled {
 			// Ação concluída (auto-merge armado), mas a task continua pendente
@@ -1684,39 +1692,13 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 			if _, err := p.recordPRMerged(run, status); err != nil {
 				return err
 			}
-			return p.markMergedRun(run, "pr_merged")
+			return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 		}
 		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
 			return fmt.Errorf("%w: PR %s está CLOSED; não há merge a reconciliar", ErrDeliveryPending, run.PRURL)
 		}
 		return fmt.Errorf("%w: PR %s aberto; faça merge no host e rode aiw merge novamente para reconciliar", ErrDeliveryPending, run.PRURL)
 	}
-}
-
-func (p *Pipeline) markMergedRun(run *RunState, reasons ...string) error {
-	reason := ""
-	if len(reasons) > 0 {
-		reason = reasons[0]
-	}
-	if _, err := p.recordPRMerged(run, prStatus{}); err != nil {
-		return err
-	}
-	run.Status = "succeeded"
-	run.Stage = "done"
-	run.Error = ""
-	if stage := run.stage("deliver"); stage != nil {
-		stage.Status = "done"
-		stage.Error = ""
-	}
-	if err := saveRun(run, p.runDir(run)); err != nil {
-		return err
-	}
-	p.mirror(run)
-	if reason == "" {
-		reason = "manual"
-	}
-	appendEvent(p.runDir(run), "run.succeeded", map[string]any{"pr_url": run.PRURL, "manual": true, "reason": reason})
-	return nil
 }
 
 func (p *Pipeline) readPRStatus(ctx context.Context, prURL string) (prStatus, error) {

@@ -327,11 +327,27 @@ Regras:
   bloqueia PR.
 - `delivery.merge` define o merge do PR: `auto` mergeia no daemon; `manual` abre
   PR para review no host e `aiw_merge` só reconcilia PR já `MERGED`; `delegated`
-  mantém a task em `pr_review` e arma o auto-merge nativo após aprovação/CI.
+  mantém a task em `pr_review`/`auto_merge_enabled` e avança sozinho.
+- Em `delegated`, o daemon faz uma passagem leve a cada `delivery.poll_interval`
+  (default `5m`; `0` desliga): arma/rearma o auto-merge nativo e conclui a run
+  com write-back quando o host mergeia. `auto_merge_enabled` NÃO é conclusão; a
+  conclusão vem da passagem que vê `delivery.Status=merged`.
+- `resume`/`aiw_merge` manuais em `delegated` são apenas force-pass. Se uma
+  operação de poll estiver em voo, a tool MCP pode responder busy: aguarde a
+  operação atual em vez de insistir (a CLI síncrona não participa do lease de
+  controle).
+- `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
+  passagem. `hold`/`PAUSE` da run impedem a passagem periódica até serem
+  removidos (hold) ou até `aiw_resume` (PAUSE).
 - Em `delivery.status=manual_review` ou `pr_review`, use `aiw_diff` para mostrar
-  o diff e só chame `aiw_merge` após confirmação humana. Em `delegated`,
-  `auto_merge_enabled` NÃO é conclusão: a task só vai para done quando o host
-  mergear e uma nova passagem/reconciliação confirmar `delivery.Status=merged`.
+  o diff e só chame `aiw_merge` após confirmação humana.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa. Funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, `consume|require` é erro de configuração (detectado em
+  `Run`/`Resume`/`MergePR` e no `aiw doctor`): configure `codebase.remote` de um
+  repositório GitHub ou use `external_review: ignore`. Nunca sugira trocar a
+  source da tarefa para GitHub como forma de habilitar review externo.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não
   mova para done e tente `aiw_merge` novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Use `aiw_merge` apenas após

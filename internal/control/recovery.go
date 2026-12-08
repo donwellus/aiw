@@ -22,9 +22,6 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 		if record.Status != "needs_input" || record.RunID == "" {
 			continue
 		}
-		if ops.HasActive(ActionResume, record.RunID) {
-			continue
-		}
 		run, err := pipeline.LoadRun(cfg, record.RunID)
 		if err != nil {
 			continue
@@ -59,13 +56,16 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 				continue
 			}
 		}
-		if _, err := ops.Enqueue(ActionResume, run.ID, map[string]any{
+		_, ok, err := ops.EnqueueIfIdle(ActionResume, run.ID, map[string]any{
 			"sync_base":         true,
 			"allow_needs_input": true,
-		}); err != nil {
+		}, nil)
+		if err != nil {
 			return enqueued, fmt.Errorf("enfileirando recuperação da run %s: %w", run.ID, err)
 		}
-		enqueued++
+		if ok {
+			enqueued++
+		}
 	}
 	return enqueued, nil
 }
@@ -82,9 +82,6 @@ func EnqueueNetworkRecoveries(ctx context.Context, cfg *config.Config, store *st
 		if record.Status != "waiting_network" || record.RunID == "" {
 			continue
 		}
-		if ops.HasActive(ActionResume, record.RunID) {
-			continue
-		}
 		run, err := pipeline.LoadRun(cfg, record.RunID)
 		if err != nil {
 			continue
@@ -95,8 +92,12 @@ func EnqueueNetworkRecoveries(ctx context.Context, cfg *config.Config, store *st
 		if !run.Network.NextRetryAt.IsZero() && run.Network.NextRetryAt.After(now) {
 			continue
 		}
-		if _, err := ops.Enqueue(ActionResume, run.ID, map[string]any{"network_recovery": true}); err != nil {
+		_, ok, err := ops.EnqueueIfIdle(ActionResume, run.ID, map[string]any{"network_recovery": true}, nil)
+		if err != nil {
 			return enqueued, fmt.Errorf("enfileirando recuperação de rede da run %s: %w", run.ID, err)
+		}
+		if !ok {
+			continue
 		}
 		pipeline.AppendRunEvent(cfg, run.ID, "network.restored", map[string]any{
 			"operation":     run.Network.Operation,

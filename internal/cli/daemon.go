@@ -286,6 +286,42 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				execWG.Wait()
 			}()
 
+			// Ticker dedicado da passagem periódica de delivery delegated.
+			// Independente do --interval de varredura da fonte; `--once` e
+			// poll_interval: 0 não iniciam.
+			if pollInterval := cfg.Delivery.PollIntervalValue(); !once && pollInterval > 0 {
+				pollCtx, cancelPoll := context.WithCancel(ctx)
+				var pollWG sync.WaitGroup
+				pollWG.Add(1)
+				go func() {
+					defer pollWG.Done()
+					runDeliveryPollLoop(pollCtx, pollInterval, func() {
+						if drain.Draining() || pollCtx.Err() != nil {
+							return
+						}
+						n, err := control.EnqueueDeliveryPolls(pollCtx, cfg, store, ops, time.Now().UTC())
+						if err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: passagem de delivery: %v\n", err)
+							return
+						}
+						if n > 0 {
+							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] %d passagem(ns) de delivery enfileirada(s)\n", n)
+						}
+					})
+				}()
+				go func() {
+					select {
+					case <-pollCtx.Done():
+					case <-drain.drain:
+						cancelPoll()
+					}
+				}()
+				defer func() {
+					cancelPoll()
+					pollWG.Wait()
+				}()
+			}
+
 			binaryPath, _ := os.Executable()
 			workDir, _ := os.Getwd()
 			daemonInfo := buildDaemonInfo(cfg, daemonInfoParams{
@@ -698,6 +734,26 @@ const (
 	drainAborted
 	drainForced
 )
+
+// runDeliveryPollLoop executa tick imediatamente e depois a cada interval até
+// o contexto ser cancelado. interval <= 0, tick nil ou contexto já encerrado
+// não iniciam o loop.
+func runDeliveryPollLoop(ctx context.Context, interval time.Duration, tick func()) {
+	if interval <= 0 || tick == nil || ctx.Err() != nil {
+		return
+	}
+	tick()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tick()
+		}
+	}
+}
 
 // waitDrain aguarda as runs, os jobs de cleanup e operações de controle em voo
 // terminarem na fronteira atual. Se o arquivo de drain for removido, aborta

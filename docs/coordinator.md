@@ -597,14 +597,29 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   entrega. `delivery.pr` é legado de config e não controla runs existentes.
   `push_failed` mantém a task fora de done e pode ser tentado novamente.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
-  fica `auto_merge_enabled`, `PRMerged=false` e a task só vai para done quando o
-  host mergear e `resume`/`aiw_merge` reconciliar `delivery.Status=merged`.
+  fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
+  cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
+  auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
+  são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
+  responder busy e o coordinator deve aguardar a operação atual.
   `aiw_merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
   claro e nunca chama `gh pr merge`.
+- `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
+  passagem; `aiw:hold` e `PAUSE` da run impedem a passagem periódica.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
   estão ausentes ou quando a API está inconclusiva.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa: funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, esses modos são erro de configuração (detectado em
+  `Run`/`Resume`/`MergePR` e no `aiw doctor`); oriente configurar
+  `codebase.remote` de um repositório GitHub ou usar `external_review: ignore`.
+  Nunca sugira trocar a source da tarefa para GitHub como forma de habilitar
+  review externo. Com codebase GitHub, `aiw doctor` mostra
+  `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa sobre `gh`
+  ausente/desautenticado/sem permissão.
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins
   de usuários ou o escalar `auto`; times (`org/team`, qualquer `/`) são
   rejeitados. `delivery.reviewers_count` (default 2) só limita o `auto`. O

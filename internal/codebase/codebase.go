@@ -22,6 +22,52 @@ const (
 	ProviderUnsupported = "unsupported"
 )
 
+// ExternalReviewError indica que delivery.external_review exige um codebase
+// com provider GitHub, mas o codebase resolvido é local ou não suportado.
+type ExternalReviewError struct {
+	Mode     string
+	Provider string
+}
+
+func (e *ExternalReviewError) Error() string {
+	provider := strings.TrimSpace(e.Provider)
+	if provider == "" {
+		provider = "não resolvido"
+	}
+	return fmt.Sprintf(
+		"delivery.external_review: %s exige codebase com provider GitHub (provider=%s); configure codebase.remote de um repositório GitHub ou use delivery.external_review: ignore",
+		e.Mode, provider,
+	)
+}
+
+// ExternalReviewMode normaliza delivery.external_review para
+// ignore|consume|require. Qualquer valor fora de consume/require (inclusive
+// vazio) é tratado como ignore.
+func ExternalReviewMode(cfg *config.Config) string {
+	if cfg == nil {
+		return "ignore"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Delivery.ExternalReview)) {
+	case "consume", "require":
+		return strings.ToLower(strings.TrimSpace(cfg.Delivery.ExternalReview))
+	default:
+		return "ignore"
+	}
+}
+
+// ValidateExternalReviewMode falha quando consume/require é combinado com um
+// provider de codebase diferente de github.
+func ValidateExternalReviewMode(cfg *config.Config, provider string) error {
+	mode := ExternalReviewMode(cfg)
+	if mode == "ignore" {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), ProviderGitHub) {
+		return nil
+	}
+	return &ExternalReviewError{Mode: mode, Provider: strings.ToLower(strings.TrimSpace(provider))}
+}
+
 // Resolved é o codebase efetivo de uma run/root.
 type Resolved struct {
 	Path       string   // absoluto e limpo; preserva o path configurado
@@ -98,6 +144,9 @@ func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, overrid
 	}
 	resolved.Remote = remote
 	resolved.Provider = detectProvider(remote, remoteURL)
+	if err := ValidateExternalReviewMode(cfg, resolved.Provider); err != nil {
+		return Resolved{}, err
+	}
 	if resolved.Provider == ProviderUnsupported {
 		host := remoteHost(remoteURL)
 		if host == "" {
