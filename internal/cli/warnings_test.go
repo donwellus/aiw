@@ -93,6 +93,7 @@ func TestWarningsEmittedOnce(t *testing.T) {
 
 func TestDoctorListsConfigWarnings(t *testing.T) {
 	root := writeCLIConfig(t, legacyCLIConfig)
+	initGitRepo(t, root)
 	out, err := executeRoot(t, "--root", root, "doctor")
 	if err != nil {
 		t.Fatalf("doctor: %v\n%s", err, out)

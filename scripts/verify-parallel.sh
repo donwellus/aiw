@@ -274,12 +274,24 @@ fi
 grep -q 'folder' "$DIR/alias.err" || fail "erro do alias não cita o nome válido folder"
 pass "tasks único: exactly-once e --source estrito"
 
-# 3) Falha isolada: uma tarefa com repo inválido não derruba as outras.
+# 3) Falha isolada: uma tarefa com testes falhando não derruba as outras.
 DIR="$WORK/failure"
 new_project "$DIR"
 write_task "$DIR" "good-a" "Tarefa boa A"
-write_task "$DIR" "bad-repo" "Tarefa com repo inválido" "./missing"
+write_task "$DIR" "bad-tests" "Tarefa com teste falhando"
 write_task "$DIR" "good-b" "Tarefa boa B"
+python3 - "$DIR" <<'PYCONF'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1]) / ".aiw/config.yaml"
+text = path.read_text()
+text = text.replace(
+    "  test_commands: []",
+    "  test_commands:\n"
+    "    - 'git rev-parse --abbrev-ref HEAD | grep -q bad-tests && exit 1; exit 0'",
+)
+path.write_text(text)
+PYCONF
 
 export AIW_SLOW_SECONDS=0.1
 set +e

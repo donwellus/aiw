@@ -50,7 +50,7 @@ func TestEnqueueBaseRecoveries(t *testing.T) {
 	recoveryGit(t, repo, "add", "-A")
 	recoveryGit(t, repo, "commit", "-m", "initial")
 
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-stale")
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-stale", "")
 	if err != nil {
 		t.Fatal(err)
 	}

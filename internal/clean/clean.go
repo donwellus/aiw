@@ -132,7 +132,7 @@ func Run(ctx context.Context, cfg *config.Config, store *state.Store, opts Optio
 	result := &Result{DryRun: opts.DryRun, Actions: []Action{}}
 	keys := taskkey.New(cfg)
 	records := latestRecords(store.All(), keys)
-	bases := map[string]string{}
+	bases := map[baseKey]string{}
 	prune := map[string]bool{}
 	for _, run := range runs {
 		byStatus := selected[run.Status]
@@ -184,7 +184,38 @@ func Run(ctx context.Context, cfg *config.Config, store *state.Store, opts Optio
 	return result, nil
 }
 
-func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run *pipeline.RunState, opts Options, keys *taskkey.Keyer, bases map[string]string, prune map[string]bool, byStatus bool, supersededByRun string) (action Action) {
+type baseKey struct {
+	Repo   string
+	Remote string
+}
+
+// runRemote devolve o remote efetivo da run, com fallback para a config
+// apenas em runs antigas (sem CodebaseProvider persistido).
+func runRemote(cfg *config.Config, run *pipeline.RunState) string {
+	remote := worktree.NormalizeRemote(run.CodebaseRemote)
+	if remote == "" && strings.TrimSpace(run.CodebaseProvider) == "" && cfg != nil {
+		remote = worktree.NormalizeRemote(cfg.Codebase.Remote)
+	}
+	return remote
+}
+
+// baseBranchForRun resolve a base da branch ideal para a run: BaseBranch
+// persistida ou o default do remote efetivo. O cache é por (repo, remote).
+func baseBranchForRun(ctx context.Context, cfg *config.Config, run *pipeline.RunState, bases map[baseKey]string) string {
+	if branch := strings.TrimSpace(run.BaseBranch); branch != "" {
+		return branch
+	}
+	remote := runRemote(cfg, run)
+	key := baseKey{Repo: run.Repo, Remote: remote}
+	if cached, ok := bases[key]; ok {
+		return cached
+	}
+	branch := worktree.DefaultBranch(ctx, run.Repo, remote)
+	bases[key] = branch
+	return branch
+}
+
+func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run *pipeline.RunState, opts Options, keys *taskkey.Keyer, bases map[baseKey]string, prune map[string]bool, byStatus bool, supersededByRun string) (action Action) {
 	action = Action{
 		RunID:        run.ID,
 		Status:       run.Status,
@@ -279,7 +310,7 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 			action.WorktreeAction = "missing"
 			prune[run.Repo] = true
 		} else {
-			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch}
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, Remote: runRemote(cfg, run)}
 			status, err := wt.Status(ctx)
 			if err != nil {
 				action.Error = err.Error()
@@ -326,11 +357,7 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 		action.BranchAction = "none"
 		return action
 	}
-	base, ok := bases[run.Repo]
-	if !ok {
-		base = worktree.DefaultBranch(ctx, run.Repo)
-		bases[run.Repo] = base
-	}
+	base := baseBranchForRun(ctx, cfg, run, bases)
 	merged, err := worktree.BranchMerged(ctx, run.Repo, run.Branch, base)
 	if err != nil {
 		action.Error = err.Error()

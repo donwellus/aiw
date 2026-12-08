@@ -601,6 +601,30 @@ Migração: `sources` com **um** item é aceito e migrado para `tasks` com warni
 vence quando ambos existem) e `delivery.pr` deriva `delivery.mode`. Os warnings
 aparecem em stderr como `aviso:` e em `aiw doctor` como `warn config:`.
 
+### Codebase (resolução, remote e base)
+
+- `codebase.path` é a **fonte de resolução** do repo. `--repo` é o **único
+  override explícito**; `Task.RepoHint` (frontmatter `repo:`), label `repo:*` e
+  `workspace.repo_map` nunca trocam o path — quando divergem, são ignorados com
+  warning na run. `workspace.default_repo` existe apenas para migração.
+- `codebase.remote` vazio ou `none` significa **local**: sem push e sem
+  consulta remota. Um remote nomeado (ex.: `origin`) precisa existir no git;
+  ausente → resolve como local + warning. O provider é detectado pelo host da
+  URL, sem rede: `github.com` = `github`; qualquer outro (GitLab, host
+  desconhecido, `file://`) = `unsupported` (PR/CI indisponível, push git
+  permitido); sem remote = `local`.
+- `codebase.branch` é a **base de criação da worktree e da entrega/PR**. A
+  branch de trabalho continua `aiw/<runID>`; `base_branch`, `codebase_remote`,
+  `codebase_provider`, `codebase_warnings` e `base_commit` ficam no `run.json`.
+  A base prefere `refs/remotes/<remote>/<branch>` quando existe e cai para a
+  branch local. Branch configurada inexistente é erro (sem fallback).
+- Warnings de codebase são persistidos em `codebase_warnings` **antes** de
+  virarem evento `codebase.warning`/log, então o resume não duplica. O `doctor`
+  mostra `ok/warn/fail codebase:` com path, remote, branch e provider.
+- Rollout: configs sem `codebase.remote` passam a entregar estritamente local.
+  O config pessoal do AIW precisa de `codebase.remote: origin` antes da parte 3
+  para manter entrega via PR.
+
 ```yaml
 engines:
   claude:
@@ -662,9 +686,9 @@ tasks:
   # driver e os campos do driver (veja os exemplos na seção Fontes).
 
 codebase:
-  path: .                      # checkout local (parte 2 passa a resolver na worktree)
-  # remote: origin
-  # branch: main
+  path: .                      # fonte de resolução do repo; --repo é o único override
+  # remote: origin             # vazio/none = local; github.com detecta provider github
+  # branch: main               # base de criação da worktree e da entrega
   test_commands: ["go test ./..."]
 
 delivery:
@@ -698,7 +722,7 @@ network:
   healthcheck_target: ""       # vazio = deriva do source/engine ativo
 
 workspace:
-  default_repo: .              # compatibilidade transitória da parte 1
+  default_repo: .              # apenas migração; runtime resolve por codebase.path
   max_test_concurrency: 1
   gates:
     intake: policy

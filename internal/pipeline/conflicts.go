@@ -47,6 +47,7 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 	if !p.resolveConflictsEnabled() {
 		return false, nil
 	}
+	wt.Remote = remoteEfetivo(run)
 	state := p.conflictState(run)
 	maxRounds := p.Cfg.Delivery.ConflictMaxRounds
 	if maxRounds <= 0 {
@@ -66,8 +67,9 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 
 	baseRef := strings.TrimSpace(status.BaseRefName)
 	if baseRef == "" {
-		baseRef = "main"
+		baseRef = baseBranch(ctx, run)
 	}
+	remote := remoteEfetivo(run)
 	state.Attempts++
 	state.BaseRef = baseRef
 	state.Status = "resolving"
@@ -75,16 +77,19 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "conflict.detected", map[string]any{"attempt": state.Attempts, "base": baseRef})
 
-	if err := wt.Fetch(ctx, "origin", baseRef); err != nil {
-		return p.failConflict(ctx, run, wt, state, fmt.Errorf("fetch da base %s: %w", baseRef, err))
+	if remote != "" {
+		if err := wt.Fetch(ctx, remote, baseRef); err != nil {
+			return p.failConflict(ctx, run, wt, state, fmt.Errorf("fetch da base %s: %w", baseRef, err))
+		}
 	}
-	conflicts, err := wt.Merge(ctx, "origin/"+baseRef)
+	targetRef := remoteRef(run, baseRef)
+	conflicts, err := wt.Merge(ctx, targetRef)
 	if err != nil {
 		return p.failConflict(ctx, run, wt, state, fmt.Errorf("merge da base %s: %w", baseRef, err))
 	}
 	if len(conflicts) > 0 {
 		state.Files = append([]string(nil), conflicts...)
-		p.writeWork(run, "conflict.md", "# Conflito de merge\n\nBase: origin/"+baseRef+"\n\n```\n"+strings.Join(conflicts, "\n")+"\n```\n")
+		p.writeWork(run, "conflict.md", "# Conflito de merge\n\nBase: "+targetRef+"\n\n```\n"+strings.Join(conflicts, "\n")+"\n```\n")
 		for _, file := range conflicts {
 			if protectedConflictPath(file) {
 				message := "conflito em arquivo de requisitos/spec/plano; decisão humana necessária: " + file
@@ -112,13 +117,15 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 			err.Error()+"\n```\n")
 		return p.failConflictNoAbort(run, state, fmt.Errorf("testes deixaram alterações não commitadas; push bloqueado: %w", err))
 	}
-	if err := wt.Push(ctx); err != nil {
-		return p.failConflictNoAbort(run, state, fmt.Errorf("push da resolução de conflito: %w", err))
+	if remote != "" {
+		if err := wt.Push(ctx); err != nil {
+			return p.failConflictNoAbort(run, state, fmt.Errorf("push da resolução de conflito: %w", err))
+		}
+		if head, err := wt.Head(ctx); err == nil {
+			p.setPushedHead(ctx, run, head)
+		}
 	}
-	if head, err := wt.Head(ctx); err == nil {
-		p.setPushedHead(ctx, run, head)
-	}
-	if baseSHA, err := wt.RevParse(ctx, "origin/"+baseRef); err == nil {
+	if baseSHA, err := wt.RevParse(ctx, targetRef); err == nil {
 		run.BaseCommit = baseSHA
 		wt.BaseCommit = baseSHA
 		state.BaseCommit = baseSHA

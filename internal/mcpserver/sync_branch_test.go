@@ -164,7 +164,7 @@ func TestSyncBranchRejectsCanonicalWorktreeRoot(t *testing.T) {
 	recoveryGitMCP(t, repo, "add", "-A")
 	recoveryGitMCP(t, repo, "commit", "-m", "initial")
 	cfg.Root = repo
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-wt")
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-wt", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -68,7 +68,7 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 	if err != nil {
 		return nil, err
 	}
-	_, warnings, err := prompts.Load(cfg.PromptDirectory(resolved.Source, resolved.Repo))
+	_, warnings, err := prompts.Load(cfg.PromptDirectory(resolved.Repo))
 	prompts.LogWarnings(nil, warnings)
 	if err != nil {
 		return nil, err

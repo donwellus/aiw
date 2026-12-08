@@ -75,7 +75,7 @@ func Run(ctx context.Context, suite *Suite, options Options) ([]Result, Summary,
 	}
 	// O conjunto de prompts é carregado e validado uma única vez por comando e
 	// usado por todos os casos e pelo eval-judge.
-	set, warnings, err := prompts.Load(options.Base.PromptDirectory("", ""))
+	set, warnings, err := prompts.Load(options.Base.PromptDirectory(""))
 	prompts.LogWarnings(nil, warnings)
 	if err != nil {
 		return nil, Summary{}, err
@@ -206,7 +206,6 @@ func runCase(ctx context.Context, suite *Suite, testCase Case, options Options, 
 		result.DurationMS = time.Since(start).Milliseconds()
 		return result
 	}
-	task.RepoHint = repoPath
 	task.Source = "eval"
 	baseCommit := ""
 	if output, err := runCommand(ctx, repoPath, "git", "rev-parse", "HEAD"); err == nil {
@@ -346,12 +345,10 @@ func caseConfig(base *config.Config, root, repo string, budget float64) (*config
 	cfg.Root = root
 	cfg.Path = ""
 	cfg.Tasks = nil
-	cfg.Codebase = config.CodebaseConfig{}
+	cfg.Codebase = config.CodebaseConfig{Path: repo}
 	cfg.Sources = nil
 	cfg.DefaultSource = ""
-	cfg.Workspace.DefaultRepo = repo
-	cfg.Workspace.TestCommands = nil
-	cfg.Workspace.Gates = nil
+	cfg.Workspace = config.WorkspaceConfig{}
 	cfg.Delivery.Mode = ""
 	cfg.Delivery.PR = nil
 	cfg.Delivery.Merge = "auto"

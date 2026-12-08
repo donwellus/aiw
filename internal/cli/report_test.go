@@ -26,7 +26,7 @@ func TestReportWidthFlag(t *testing.T) {
 	}
 }
 
-func TestResolveReportWidth(t *testing.T) {
+func TestReportWidthResolution(t *testing.T) {
 	var out bytes.Buffer
 	t.Setenv("COLUMNS", "137")
 	if got := resolveReportWidth(&out, 80); got != 80 {

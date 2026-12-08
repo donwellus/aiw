@@ -137,7 +137,7 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 	}
 	defer unlock()
 
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	changed, err := wt.Changed(ctx)
 	if err != nil {
 		result.Result = "failed"
@@ -161,7 +161,7 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 		return result, err
 	}
 	result.OldHead = oldHead
-	baseRef := worktree.DefaultBranch(ctx, run.Repo)
+	baseRef := baseBranch(ctx, run)
 	result.BaseRef = baseRef
 	headSource := ""
 	if run.CIFix != nil {
@@ -175,13 +175,15 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 		"head_source": headSource,
 	})
 
-	if err := wt.Fetch(ctx, "origin", baseRef); err != nil {
-		result.Result = "failed"
-		result.Error = err.Error()
-		appendEvent(p.runDir(run), "branch.sync.failed", map[string]any{"base_ref": baseRef, "error": result.Error, "stage": "fetch"})
-		return result, err
+	if remote := remoteEfetivo(run); remote != "" {
+		if err := wt.Fetch(ctx, remote, baseRef); err != nil {
+			result.Result = "failed"
+			result.Error = err.Error()
+			appendEvent(p.runDir(run), "branch.sync.failed", map[string]any{"base_ref": baseRef, "error": result.Error, "stage": "fetch"})
+			return result, err
+		}
 	}
-	baseCommit, err := wt.RevParse(ctx, "origin/"+baseRef)
+	baseCommit, err := wt.RevParse(ctx, remoteRef(run, baseRef))
 	if err != nil {
 		result.Result = "failed"
 		result.Error = err.Error()
@@ -236,7 +238,7 @@ func (p *Pipeline) syncBranchAlreadyMerged(ctx context.Context, run *RunState, r
 	})
 	if strings.TrimSpace(run.Worktree) != "" {
 		if info, err := os.Stat(run.Worktree); err == nil && info.IsDir() {
-			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 			if head, err := wt.Head(ctx); err == nil {
 				result.OldHead = head
 				result.NewHead = head
@@ -249,7 +251,8 @@ func (p *Pipeline) syncBranchAlreadyMerged(ctx context.Context, run *RunState, r
 }
 
 func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace) (*SyncBranchResult, error) {
-	conflicts, err := wt.Merge(ctx, "origin/"+baseRef)
+	mergeRef := remoteRef(run, baseRef)
+	conflicts, err := wt.Merge(ctx, mergeRef)
 	if err != nil && len(conflicts) == 0 {
 		result.Result = "failed"
 		result.Error = err.Error()
@@ -330,18 +333,20 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 		}
 	}
 
-	if err := wt.Push(ctx); err != nil {
-		_ = wt.ResetHard(ctx, oldHead)
-		result.Result = "failed"
-		result.Error = err.Error()
-		p.persistBranchSyncFailure(run, result, "push", err)
-		return result, err
+	if remoteEfetivo(run) != "" {
+		if err := wt.Push(ctx); err != nil {
+			_ = wt.ResetHard(ctx, oldHead)
+			result.Result = "failed"
+			result.Error = err.Error()
+			p.persistBranchSyncFailure(run, result, "push", err)
+			return result, err
+		}
 	}
 	return p.finalizeBranchSync(ctx, run, wt, result, oldHead, baseCommit, baseRef, opts)
 }
 
 func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace) (*SyncBranchResult, error) {
-	conflicts, err := wt.Rebase(ctx, "origin/"+baseRef)
+	conflicts, err := wt.Rebase(ctx, remoteRef(run, baseRef))
 	if err != nil && len(conflicts) == 0 {
 		result.Result = "failed"
 		result.Error = err.Error()
@@ -386,12 +391,14 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 		}
 	}
 
-	if err := wt.PushForceWithLease(ctx); err != nil {
-		_ = wt.ResetHard(ctx, oldHead)
-		result.Result = "failed"
-		result.Error = err.Error()
-		p.persistBranchSyncFailure(run, result, "push", err)
-		return result, err
+	if remoteEfetivo(run) != "" {
+		if err := wt.PushForceWithLease(ctx); err != nil {
+			_ = wt.ResetHard(ctx, oldHead)
+			result.Result = "failed"
+			result.Error = err.Error()
+			p.persistBranchSyncFailure(run, result, "push", err)
+			return result, err
+		}
 	}
 	return p.finalizeBranchSync(ctx, run, wt, result, oldHead, baseCommit, baseRef, opts)
 }
@@ -407,7 +414,7 @@ func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *wo
 	now := time.Now().UTC()
 
 	result.NewHead = newHead
-	result.Pushed = true
+	result.Pushed = remoteEfetivo(run) != ""
 	result.Commits = commits
 
 	run.BaseCommit = baseCommit

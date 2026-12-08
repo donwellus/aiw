@@ -55,6 +55,9 @@ func TestNormalizeEvalCaseConfig(t *testing.T) {
 	if cfg.Workspace.TestCommands != nil {
 		t.Fatalf("workspace.test_commands herdado: %v", cfg.Workspace.TestCommands)
 	}
+	if cfg.Workspace.DefaultRepo != "" {
+		t.Fatalf("workspace.default_repo herdado: %q", cfg.Workspace.DefaultRepo)
+	}
 	if cfg.Delivery.Mode != "auto" {
 		t.Fatalf("delivery.mode = %q", cfg.Delivery.Mode)
 	}

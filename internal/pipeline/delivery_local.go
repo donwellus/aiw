@@ -32,7 +32,7 @@ func (p *Pipeline) sourceDriverName(name string) string {
 }
 
 func (p *Pipeline) deliverLocal(ctx context.Context, run *RunState, trace telemetry.Trace, driver string, budget float64) error {
-	mainRef := worktree.DefaultBranch(ctx, run.Repo)
+	mainRef := baseBranch(ctx, run)
 	if p.autoMerge() {
 		return p.finishLocalDelivery(ctx, run, mainRef, driver, trace, budget, false)
 	}
@@ -45,7 +45,7 @@ func (p *Pipeline) deliverLocal(ctx context.Context, run *RunState, trace teleme
 }
 
 func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trace telemetry.Trace, mainRef string, budget float64) (*localPreparation, error) {
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	mainSHA, err := wt.RevParse(ctx, mainRef)
 	if err != nil {
 		return nil, fmt.Errorf("resolvendo %s: %w", mainRef, err)
@@ -142,7 +142,7 @@ func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainR
 		p.markLocalReview(run, prepared)
 		return fmt.Errorf("%w: o diff mudou desde a revisão; revise novamente antes do merge", ErrDeliveryPending)
 	}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	head, err := wt.Head(ctx)
 	if err != nil {
 		return err
@@ -152,22 +152,23 @@ func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainR
 		p.save(run, p.runDir(run))
 		return fmt.Errorf("%w: atualizando %s: %v", ErrDeliveryPending, mainRef, err)
 	}
-	if driver == "github" {
-		if err := worktree.PushBranch(ctx, run.Repo, "origin", mainRef); err != nil {
+	remote := remoteEfetivo(run)
+	if remote != "" {
+		if err := worktree.PushBranch(ctx, run.Repo, remote, mainRef); err != nil {
 			p.ensureLocalDelivery(run).Status = "push_failed"
 			p.save(run, p.runDir(run))
 			return fmt.Errorf("%w: push de %s: %v", ErrDeliveryPending, mainRef, err)
 		}
-		remote, err := worktree.RemoteBranchSHA(ctx, run.Repo, "origin", mainRef)
+		remoteSHA, err := worktree.RemoteBranchSHA(ctx, run.Repo, remote, mainRef)
 		if err != nil {
 			p.ensureLocalDelivery(run).Status = "push_failed"
 			p.save(run, p.runDir(run))
 			return fmt.Errorf("%w: verificando %s remoto: %v", ErrDeliveryPending, mainRef, err)
 		}
-		if remote != head {
+		if remoteSHA != head {
 			p.ensureLocalDelivery(run).Status = "push_failed"
 			p.save(run, p.runDir(run))
-			return fmt.Errorf("%w: %s remoto não foi atualizado (local %s, remoto %s)", ErrDeliveryPending, mainRef, head, remote)
+			return fmt.Errorf("%w: %s remoto não foi atualizado (local %s, remoto %s)", ErrDeliveryPending, mainRef, head, remoteSHA)
 		}
 	}
 	delivery := p.ensureLocalDelivery(run)
@@ -179,7 +180,7 @@ func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainR
 	run.Stage = "done"
 	run.Error = ""
 	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "delivery.local_merged", map[string]any{"main": mainRef, "commit": head, "pushed": driver == "github"})
+	appendEvent(p.runDir(run), "delivery.local_merged", map[string]any{"main": mainRef, "commit": head, "pushed": remote != ""})
 	if writeBack {
 		if err := p.writeBack(ctx, run, nil, Options{}); err != nil {
 			return err
@@ -212,8 +213,8 @@ func (p *Pipeline) MergeLocal(ctx context.Context, runID string) (*RunState, err
 		return nil, fmt.Errorf("source %s não suporta merge local", driver)
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge_local"})
-	defer trace.End(map[string]any{"run_id": run.ID, "main": worktree.DefaultBranch(ctx, run.Repo)}, nil)
-	mainRef := worktree.DefaultBranch(ctx, run.Repo)
+	mainRef := baseBranch(ctx, run)
+	defer trace.End(map[string]any{"run_id": run.ID, "main": mainRef}, nil)
 	if err := p.finishLocalDelivery(ctx, run, mainRef, driver, trace, 0, true); err != nil {
 		return nil, err
 	}

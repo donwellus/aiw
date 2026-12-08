@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/netcheck"
@@ -22,7 +23,7 @@ func buildNetworkProbe(cfg *config.Config, sourceName, repo string) netcheck.Pro
 		return netcheck.ProbeForTarget(target, timeout)
 	}
 	if strings.TrimSpace(repo) == "" {
-		repo = cfg.ResolveRepo(nil, "")
+		repo = codebase.SelectPath(cfg, "")
 	}
 	sc, err := cfg.SourceConfig(sourceName)
 	if err == nil && sc.Driver == "github" {

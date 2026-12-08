@@ -8,13 +8,13 @@ import (
 	"testing"
 )
 
-func writePromptTestConfig(t *testing.T, root, repoPath string) {
+func writePromptTestConfig(t *testing.T, root, codebasePath string) {
 	t.Helper()
 	yaml := "engines:\n  fake:\n    driver: fake\ndefaults:\n  engine: fake\nsources:\n  folder:\n    driver: folder\n    path: ./tasks\n"
-	if repoPath != "" {
-		yaml += "    repo_path: " + repoPath + "\n"
-	}
 	yaml += "default_source: folder\n"
+	if codebasePath != "" {
+		yaml += "codebase:\n  path: " + codebasePath + "\n"
+	}
 	path := filepath.Join(root, ".aiw", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestEntrypointsRejectInvalidPrompt(t *testing.T) {
 		}
 	})
 
-	t.Run("work via source.repo_path", func(t *testing.T) {
+	t.Run("work via codebase.path", func(t *testing.T) {
 		root := t.TempDir()
 		repo := t.TempDir()
 		writePromptTestConfig(t, root, repo)
@@ -72,7 +72,7 @@ func TestEntrypointsRejectInvalidPrompt(t *testing.T) {
 		}
 	})
 
-	t.Run("run via source.repo_path", func(t *testing.T) {
+	t.Run("run via codebase.path", func(t *testing.T) {
 		root := t.TempDir()
 		repo := t.TempDir()
 		writePromptTestConfig(t, root, repo)
@@ -89,7 +89,7 @@ func TestEntrypointsRejectInvalidPrompt(t *testing.T) {
 		}
 	})
 
-	t.Run("run com --repo vence source", func(t *testing.T) {
+	t.Run("run com --repo vence codebase", func(t *testing.T) {
 		root := t.TempDir()
 		sourceRepo := t.TempDir()
 		overrideRepo := t.TempDir()

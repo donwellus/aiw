@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/ci"
+	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/engine"
@@ -140,15 +141,9 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	if task == nil {
 		return nil, errors.New("tarefa vazia")
 	}
-	if repo == "" {
-		return nil, errors.New("repositório não informado")
-	}
-	repoAbs, err := filepath.Abs(repo)
+	resolved, err := codebase.Resolve(ctx, p.Cfg, task, repo)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(repoAbs); err != nil {
-		return nil, fmt.Errorf("repositório %s inacessível: %w", repoAbs, err)
+		return nil, fmt.Errorf("resolvendo codebase: %w", err)
 	}
 
 	runID := opts.RunID
@@ -160,9 +155,13 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	} else if p.sourceDriverName(task.Source) != "github" {
 		opts.CreatePR = false
 	}
-	run := newRunState(runID, task, ref, task.Source, repoAbs)
+	run := newRunState(runID, task, ref, task.Source, resolved.Path)
 	run.EngineOverride = opts.EngineOverride
 	run.CreatePR = opts.CreatePR
+	run.BaseBranch = resolved.Branch
+	run.CodebaseRemote = resolved.Remote
+	run.CodebaseProvider = resolved.Provider
+	run.CodebaseWarnings = append([]string(nil), resolved.Warnings...)
 	dir := p.runDir(run)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -171,22 +170,26 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 		return nil, err
 	}
 
-	wt, err := worktree.Create(ctx, repoAbs, p.Cfg.DataDir(), runID)
+	wt, err := worktree.Create(ctx, resolved.Path, p.Cfg.DataDir(), runID, resolved.BaseRef)
 	if err != nil {
 		run.Status = "failed"
 		run.Error = err.Error()
-		if err := saveRun(run, dir); err != nil {
-			p.Log.Warn("falha ao salvar run.json", "error", err)
+		if saveErr := saveRun(run, dir); saveErr != nil {
+			p.Log.Warn("falha ao salvar run.json", "error", saveErr)
+		} else {
+			p.emitCodebaseWarnings(dir, resolved.Warnings)
 		}
 		appendEvent(dir, "run.failed", map[string]any{"error": err.Error()})
 		return &Result{RunID: run.ID, Status: "failed", RunDir: dir, Summary: "falha ao criar worktree"}, err
 	}
+	wt.Remote = resolved.Remote
 	run.Worktree = wt.Path
 	run.Branch = wt.Branch
 	run.BaseCommit = wt.BaseCommit
 	if err := saveRun(run, dir); err != nil {
 		return nil, err
 	}
+	p.emitCodebaseWarnings(dir, resolved.Warnings)
 	appendEvent(dir, "run.start", map[string]any{"task": run.Task.ExternalID, "repo": run.Repo, "branch": run.Branch, "engine": opts.EngineOverride})
 	return p.runPipeline(ctx, run, opts)
 }
@@ -200,6 +203,7 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
+	p.ensureCodebaseState(ctx, run, dir)
 	opts.SyncBase = true
 	opts.ResumeMode = true
 	_ = os.Remove(filepath.Join(dir, PauseMarker))
@@ -412,7 +416,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		}
 		return fmt.Errorf("%w: worktree %s ausente: %v", ErrNeedsInput, run.Worktree, err)
 	}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	changed, err := wt.Changed(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: verificando worktree: %v", ErrNeedsInput, err)
@@ -430,7 +434,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		return fmt.Errorf("%w: %s", ErrNeedsInput, base.LastError)
 	}
 
-	baseRef := worktree.DefaultBranch(ctx, run.Repo)
+	baseRef := baseBranch(ctx, run)
 	base := p.baseSyncState(run)
 	base.BaseRef = baseRef
 	base.FromCommit = run.BaseCommit
@@ -1228,7 +1232,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 
 func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {
 	span := trace.Span("stage.deliver", map[string]any{"branch": run.Branch})
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 
 	if _, err := p.snapshotDiff(run); err != nil {
 		span.End(nil, err)
@@ -1355,7 +1359,7 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 		Branch:     run.Branch,
 		TaskID:     run.Task.ExternalID,
 	}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	provider := p.checkProvider()
 	seenHeads := map[string]bool{}
 	p.setDeliveryStatus(run, "waiting_ci")
@@ -1784,10 +1788,13 @@ func checkFailed(check prCheck) bool {
 }
 
 func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options) error {
+	if remoteEfetivo(run) == "" {
+		return errors.New("criar PR exige codebase.remote configurado")
+	}
 	if err := wt.Push(ctx); err != nil {
 		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
 	}
-	base := worktree.DefaultBranch(ctx, run.Repo)
+	base := baseBranch(ctx, run)
 	title := fmt.Sprintf("aiw: %s", run.Task.Title)
 	body := p.prBody(run, p.readWork(run, "spec.md"))
 
@@ -2105,7 +2112,7 @@ func (p *Pipeline) renderPrompt(run *RunState, name string, data prompts.Data) (
 }
 
 func (p *Pipeline) snapshotDiff(run *RunState) (string, error) {
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	diff, err := wt.Diff(context.Background())
 	if err != nil {
 		return "", err

@@ -36,7 +36,7 @@ func (p *Pipeline) reconcileHead(ctx context.Context, run *RunState, status prSt
 	}
 	if state.LastHeadSource == "pushed" {
 		if _, err := os.Stat(run.Worktree); err == nil {
-			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 			if ancestor, err := wt.IsAncestor(ctx, newHead, state.LastHead); err == nil && ancestor {
 				return false, nil
 			}
@@ -69,7 +69,7 @@ func (p *Pipeline) setPushedHead(ctx context.Context, run *RunState, head string
 	head = strings.TrimSpace(head)
 	if head == "" {
 		if _, err := os.Stat(run.Worktree); err == nil {
-			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 			if resolved, err := wt.Head(ctx); err == nil {
 				head = strings.TrimSpace(resolved)
 			}
@@ -252,9 +252,12 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 			budget = value
 		}
 	}
+	if wt != nil {
+		wt.Remote = remoteEfetivo(run)
+	}
 	synced := false
 	if opts.SyncBase {
-		baseRef := worktree.DefaultBranch(ctx, run.Repo)
+		baseRef := baseBranch(ctx, run)
 		if behind, _, err := wt.BaseBehind(ctx, baseRef); err == nil && behind {
 			if err := p.syncBaseWorktree(ctx, run, trace, opts, budget, true); err != nil {
 				return err
@@ -297,21 +300,23 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 	pushed := false
 	if worktreeExists {
 		if changed, err := wt.Changed(ctx); err == nil && !changed {
-			if ahead, err := wt.BranchAheadOfRemote(ctx, "origin", run.Branch); err == nil && ahead {
-				if err := wt.Push(ctx); err != nil {
-					return p.pauseRefreshFailure(run, localHead, "push", err)
+			if remote := remoteEfetivo(run); remote != "" {
+				if ahead, err := wt.BranchAheadOfRemote(ctx, remote, run.Branch); err == nil && ahead {
+					if err := wt.Push(ctx); err != nil {
+						return p.pauseRefreshFailure(run, localHead, "push", err)
+					}
+					pushed = true
+					now := time.Now().UTC()
+					state.LastRefreshSHA = localHead
+					state.LastRefreshAt = now
+					state.LastRefreshKind = "push"
+					state.LastHead = localHead
+					state.LastHeadSource = "pushed"
+					state.UpdatedAt = now
+					p.save(run, p.runDir(run))
+					appendEvent(p.runDir(run), "base.sync.pushed", map[string]any{"from": before, "to": localHead})
+					p.emitCIAudit(run, "ci.head.pushed", map[string]any{"head": localHead, "provider": "github"})
 				}
-				pushed = true
-				now := time.Now().UTC()
-				state.LastRefreshSHA = localHead
-				state.LastRefreshAt = now
-				state.LastRefreshKind = "push"
-				state.LastHead = localHead
-				state.LastHeadSource = "pushed"
-				state.UpdatedAt = now
-				p.save(run, p.runDir(run))
-				appendEvent(p.runDir(run), "base.sync.pushed", map[string]any{"from": before, "to": localHead})
-				p.emitCIAudit(run, "ci.head.pushed", map[string]any{"head": localHead, "provider": "github"})
 			}
 		}
 	}

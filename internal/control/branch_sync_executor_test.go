@@ -44,6 +44,8 @@ func newSyncBranchExecutor(t *testing.T) (*Executor, *config.Config, *OperationS
 		Root:     repo,
 		Defaults: config.Defaults{ClaimTTL: config.Duration(time.Hour)},
 		Codebase: config.CodebaseConfig{
+			Path:         repo,
+			Remote:       "origin",
 			TestCommands: []string{"true"},
 		},
 		Sources: map[string]config.SourceConfig{
@@ -67,20 +69,23 @@ func saveSyncBranchRun(t *testing.T, cfg *config.Config, runID string, wt *workt
 	t.Helper()
 	now := time.Now().UTC()
 	run := &pipeline.RunState{
-		ID:         runID,
-		Task:       source.Task{Source: "folder", ExternalID: "task-" + runID, Title: runID, ClaimKey: "folder:task-" + runID},
-		Source:     "folder",
-		Ref:        source.Ref{Source: "folder", ID: "task-" + runID},
-		Repo:       cfg.Root,
-		Worktree:   wt.Path,
-		Branch:     wt.Branch,
-		BaseCommit: wt.BaseCommit,
-		Status:     "paused",
-		Stage:      "deliver",
-		Gates:      map[string]string{"spec": "approved", "plan": "approved"},
-		Artifacts:  map[string]string{},
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:               runID,
+		Task:             source.Task{Source: "folder", ExternalID: "task-" + runID, Title: runID, ClaimKey: "folder:task-" + runID},
+		Source:           "folder",
+		Ref:              source.Ref{Source: "folder", ID: "task-" + runID},
+		Repo:             cfg.Root,
+		Worktree:         wt.Path,
+		Branch:           wt.Branch,
+		BaseCommit:       wt.BaseCommit,
+		BaseBranch:       "main",
+		CodebaseRemote:   "origin",
+		CodebaseProvider: "github",
+		Status:           "paused",
+		Stage:            "deliver",
+		Gates:            map[string]string{"spec": "approved", "plan": "approved"},
+		Artifacts:        map[string]string{},
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	if err := pipeline.SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
@@ -109,7 +114,7 @@ func TestEnqueueAcceptsSyncBranch(t *testing.T) {
 func TestRunSyncBranchSucceeds(t *testing.T) {
 	ctx := context.Background()
 	executor, cfg, ops, _ := newSyncBranchExecutor(t)
-	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), "run-sync-ok")
+	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), "run-sync-ok", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +154,7 @@ func TestRunSyncBranchSucceeds(t *testing.T) {
 func TestRunSyncBranchBusyWhenClaimHeld(t *testing.T) {
 	ctx := context.Background()
 	executor, cfg, ops, store := newSyncBranchExecutor(t)
-	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), "run-sync-busy")
+	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), "run-sync-busy", "")
 	if err != nil {
 		t.Fatal(err)
 	}

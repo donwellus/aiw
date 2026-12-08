@@ -1,0 +1,264 @@
+// Package codebase resolve o único codebase de um root: path, remote,
+// provider, branch base e respectivos warnings.
+package codebase
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/source"
+	"github.com/donwellus/aiw/internal/worktree"
+)
+
+const (
+	ProviderGitHub      = "github"
+	ProviderLocal       = "local"
+	ProviderUnsupported = "unsupported"
+)
+
+// Resolved é o codebase efetivo de uma run/root.
+type Resolved struct {
+	Path       string   // absoluto e limpo; preserva o path configurado
+	Remote     string   // nome efetivo; "" = local
+	Branch     string   // branch lógica (configurada ou default detectado)
+	BaseRef    string   // revisão git usada como base
+	BaseCommit string   // SHA completo resolvido localmente
+	Provider   string   // github | local | unsupported
+	Warnings   []string // deduplicados por mensagem exata
+}
+
+// SelectPath escolhe o path do codebase sem tocar no git nem emitir warnings.
+// Precedência: override explícito (--repo) > codebase.path > Root (fallback de
+// config montada à mão). Relativo resolve contra Root; o retorno é absoluto e
+// limpo quando possível.
+func SelectPath(cfg *config.Config, override string) string {
+	if cfg == nil {
+		return ""
+	}
+	candidate := ""
+	if strings.TrimSpace(override) != "" {
+		candidate = cfg.ResolvePath(strings.TrimSpace(override))
+	} else if strings.TrimSpace(cfg.Codebase.Path) != "" {
+		candidate = cfg.ResolvePath(strings.TrimSpace(cfg.Codebase.Path))
+	} else {
+		candidate = cfg.Root
+	}
+	if strings.TrimSpace(candidate) == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(candidate); err == nil {
+		candidate = abs
+	}
+	return filepath.Clean(candidate)
+}
+
+// Resolve valida o path, detecta o remote/provider sem rede, resolve a branch
+// base e calcula os warnings de mismatch. Em erro retorna Resolved{} zerado.
+func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, override string) (Resolved, error) {
+	if cfg == nil {
+		return Resolved{}, fmt.Errorf("codebase não resolvido: config ausente")
+	}
+	path := SelectPath(cfg, override)
+	if path == "" {
+		return Resolved{}, fmt.Errorf("codebase não resolvido: use --repo ou codebase.path no config")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("codebase %s não existe: %w", path, err)
+	}
+	if !info.IsDir() {
+		return Resolved{}, fmt.Errorf("codebase %s não é um diretório", path)
+	}
+	if _, err := worktree.TopLevel(ctx, path); err != nil {
+		return Resolved{}, fmt.Errorf("codebase %s não é um repositório git: %w", path, err)
+	}
+
+	resolved := Resolved{Path: path, Provider: ProviderLocal}
+
+	var warnings []string
+	var remoteURL string
+	remote := worktree.NormalizeRemote(cfg.Codebase.Remote)
+	if remote != "" {
+		url, ok, err := worktree.RemoteURL(ctx, path, remote)
+		if err != nil {
+			return Resolved{}, fmt.Errorf("lendo remote %q: %w", remote, err)
+		}
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("codebase.remote %q não existe no repositório; usando entrega local", remote))
+			remote = ""
+		} else {
+			remoteURL = url
+		}
+	}
+	resolved.Remote = remote
+	resolved.Provider = detectProvider(remote, remoteURL)
+	if resolved.Provider == ProviderUnsupported {
+		host := remoteHost(remoteURL)
+		if host == "" {
+			host = remoteURL
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"codebase.remote %q: provider %q não suportado para PR/CI (host %q); push git local continua permitido",
+			remote, ProviderUnsupported, host,
+		))
+	}
+
+	branch, err := resolveBranch(ctx, cfg, path, remote)
+	if err != nil {
+		return Resolved{}, err
+	}
+	baseRef := branch
+	if remote != "" {
+		ref := "refs/remotes/" + remote + "/" + branch
+		exists, err := worktree.RefExists(ctx, path, ref)
+		if err != nil {
+			return Resolved{}, fmt.Errorf("verificando %s: %w", ref, err)
+		}
+		if exists {
+			baseRef = ref
+		}
+	}
+	baseCommit, err := worktree.ResolveCommit(ctx, path, baseRef)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("resolvendo base %q: %w", baseRef, err)
+	}
+
+	warnings = append(warnings, mismatchWarnings(cfg, task, path)...)
+	resolved.Branch = branch
+	resolved.BaseRef = baseRef
+	resolved.BaseCommit = baseCommit
+	resolved.Warnings = dedupe(warnings)
+	return resolved, nil
+}
+
+func resolveBranch(ctx context.Context, cfg *config.Config, path, remote string) (string, error) {
+	branch := strings.TrimSpace(cfg.Codebase.Branch)
+	configured := branch != ""
+	if branch == "" {
+		branch = worktree.DefaultBranch(ctx, path, remote)
+	}
+	if strings.TrimSpace(branch) == "" {
+		return "", fmt.Errorf("codebase sem branch base resolvível em %s", path)
+	}
+	localExists, err := worktree.BranchExists(ctx, path, branch)
+	if err != nil {
+		return "", fmt.Errorf("verificando branch %q: %w", branch, err)
+	}
+	remoteExists := false
+	if remote != "" {
+		ref := "refs/remotes/" + remote + "/" + branch
+		remoteExists, err = worktree.RefExists(ctx, path, ref)
+		if err != nil {
+			return "", fmt.Errorf("verificando branch %q: %w", branch, err)
+		}
+	}
+	if localExists || remoteExists {
+		return branch, nil
+	}
+	if configured {
+		suffix := ""
+		if remote != "" {
+			suffix = fmt.Sprintf(" nem em refs/remotes/%s/%s", remote, branch)
+		}
+		return "", fmt.Errorf("codebase.branch %q não existe em %s%s", branch, path, suffix)
+	}
+	return "", fmt.Errorf("branch base %q não encontrada em %s", branch, path)
+}
+
+func detectProvider(remote, remoteURL string) string {
+	if remote == "" {
+		return ProviderLocal
+	}
+	if strings.EqualFold(remoteHost(remoteURL), "github.com") {
+		return ProviderGitHub
+	}
+	return ProviderUnsupported
+}
+
+var scpLikeURL = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):`)
+
+// remoteHost extrai o host de uma URL de remote sem rede. Suporta URLs com
+// esquema (https://, ssh://, file://) e o formato scp-like [user@]host:path.
+func remoteHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		return parsed.Hostname()
+	}
+	if match := scpLikeURL.FindStringSubmatch(raw); len(match) == 2 {
+		return match[1]
+	}
+	return ""
+}
+
+func mismatchWarnings(cfg *config.Config, task *source.Task, path string) []string {
+	if task == nil {
+		return nil
+	}
+	var warnings []string
+	effective := canonicalPath(cfg, path)
+	if strings.TrimSpace(task.RepoHint) != "" {
+		hint := canonicalPath(cfg, task.RepoHint)
+		if hint != effective {
+			warnings = append(warnings, fmt.Sprintf("Task.RepoHint %q diverge do codebase %q; ignorado", task.RepoHint, path))
+		}
+	}
+	for _, label := range task.Labels {
+		if !strings.HasPrefix(strings.ToLower(label), "repo:") {
+			continue
+		}
+		name := label[len("repo:"):]
+		mapped, ok := cfg.Workspace.RepoMap[name]
+		if !ok || strings.TrimSpace(mapped) == "" {
+			continue
+		}
+		if canonicalPath(cfg, mapped) != effective {
+			warnings = append(warnings, fmt.Sprintf(
+				"label %q aponta para %q via workspace.repo_map, diverge do codebase %q; ignorado",
+				label, mapped, path,
+			))
+		}
+	}
+	return warnings
+}
+
+func canonicalPath(cfg *config.Config, path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	if cfg != nil {
+		path = cfg.ResolvePath(path)
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return filepath.Clean(path)
+}
+
+func dedupe(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
