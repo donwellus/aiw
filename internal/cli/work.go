@@ -158,6 +158,10 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 				printWorkOutcome(out, asJSON, outcome)
 			})
 
+			if !drain.Draining() && ctx.Err() == nil && !pause.Active(cfg.DataDir()) {
+				cleanupSucceededOutcomes(ctx, cfg, store, outcomes)
+			}
+
 			notStarted := len(jobs) - len(outcomes)
 			if drain.Draining() && ctx.Err() == nil {
 				if pause.Active(cfg.DataDir()) {

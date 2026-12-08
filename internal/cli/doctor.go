@@ -62,6 +62,15 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 					warn("codebase: %s", warning)
 				}
 			}
+			fmt.Fprintln(out, cleanupConfigSummary(cfg))
+			fmt.Fprintln(out, cleanupLastSummary(cfg))
+			if cfg.Cleanup.Force {
+				message := "cleanup.force=true: a automação pode remover worktrees sujos"
+				if !cfg.Cleanup.Enabled {
+					message += " (sem efeito enquanto enabled=false)"
+				}
+				warn("%s", message)
+			}
 			fmt.Fprintln(out)
 
 			target, err := installTargets().Get("opencode")

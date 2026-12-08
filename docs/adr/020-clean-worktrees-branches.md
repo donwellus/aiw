@@ -3,6 +3,11 @@
 - Status: aceito
 - Data: 2026-11-21
 
+Atualização: a limpeza automática e a detecção de entrega squash-merged passam a
+ser tratadas pelo ADR 055. As afirmações abaixo sobre squash exigir `--force` e
+sobre o clean nunca rodar automaticamente estão desatualizadas; o restante das
+proteções continua válido.
+
 ## Contexto
 
 Cada run cria `.aiw/worktrees/<run-id>` e `aiw/<run-id>`. Nada era removido
@@ -33,8 +38,12 @@ mesmo após a entrega.
    - worktree ausente é tratado como removido e entra no `git worktree prune`.
 6. **Branches**:
    - só aceita prefixo `aiw/`;
-   - apaga com `git branch -d` somente se merged na branch padrão detectada
-     localmente; `--force` usa `-D`;
+   - apaga com `git branch -d` quando a branch é merged na branch padrão
+     detectada localmente;
+   - quando a run registra entrega `merged` (`PRMerged`/`Delivery.Status`), a
+     branch squash-merged é apagada com `-D` interno sem exigir `--force`
+     (ADR 055);
+   - `--force` usa `-D` para branches não entregues;
    - `--keep-branches` remove apenas worktrees;
    - a branch só é removida depois do worktree.
 7. **Preservação**: `.aiw/runs` nunca é apagado; custo/histórico do `report`
@@ -43,9 +52,9 @@ mesmo após a entrega.
    (`dry_run`, `summary`, `actions`, `errors`). Cada ação superada traz
    `superseded_by`; o resumo expõe `superseded`. Erros de remoção retornam
    exit code não-zero.
-9. **Sem rede**: não faz `fetch` nem consulta PR. Merge é local; branches
-   squash-merged ou remotas exigem `--force` consciente. Branches remotas/PRs
-   não são apagadas.
+9. **Sem rede**: não faz `fetch` nem consulta PR. Merge é local; a entrega
+   squash é reconhecida pelo estado persistido da run (ADR 055). Branches
+   remotas/PRs não são apagadas.
 
 ## Consequências
 
@@ -60,8 +69,8 @@ Positivas:
 Negativas e riscos:
 
 - Runs sem estado canônico localizável não são reconhecidas como superadas.
-- Branches squash-merged não são reconhecidas como merged localmente.
 - Worktrees sujos de runs failed/canceled exigem `--force`.
 - `--force` remove diffs não commitados de forma irreversível.
 - Branches remotas/PRs continuam no servidor e exigem limpeza manual.
-- Clean não roda automaticamente; o usuário decide quando executar.
+- A automação é opt-in (`cleanup.enabled=false` por default); o `aiw clean`
+  manual continua disponível a qualquer momento (ADR 055).

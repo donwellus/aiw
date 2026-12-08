@@ -15,10 +15,12 @@ import (
 )
 
 const (
-	EventDraining     = "daemon.draining"
-	EventDrainTimeout = "daemon.drain_timeout"
-	EventStopped      = "daemon.stopped"
-	EventStarted      = "daemon.started"
+	EventDraining       = "daemon.draining"
+	EventDrainTimeout   = "daemon.drain_timeout"
+	EventStopped        = "daemon.stopped"
+	EventStarted        = "daemon.started"
+	EventCleanupDone    = "cleanup.done"
+	EventCleanupSkipped = "cleanup.skipped"
 )
 
 // Event é uma linha de daemon-events.jsonl.

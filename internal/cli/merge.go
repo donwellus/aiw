@@ -49,6 +49,7 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 					return err
 				}
 			}
+			cleanupAfterSuccess(context.Background(), cfg, store, run.ID)
 			out := cmd.OutOrStdout()
 			if run.PRURL != "" {
 				fmt.Fprintf(out, "PR mergeado: %s\n", run.PRURL)
