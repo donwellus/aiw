@@ -258,6 +258,15 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 	if err != nil {
 		return nil, err
 	}
+	// Cria a issue já no primeiro tasks.states para que o List a colete no
+	// próximo ciclo; sem states, mantém o estado inicial do time.
+	initialStateID := ""
+	if states := normalizeNames(d.cfg.States); len(states) > 0 {
+		initialStateID, err = d.stateID(ctx, states[0])
+		if err != nil {
+			return nil, err
+		}
+	}
 	requested := normalizeNames(draft.Labels)
 	labelIDs, err := d.resolveLabelIDs(ctx, meta, requested)
 	if err != nil {
@@ -277,6 +286,9 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 	}
 	if assignee != nil && strings.TrimSpace(assignee.ID) != "" {
 		input["assigneeId"] = assignee.ID
+	}
+	if initialStateID != "" {
+		input["stateId"] = initialStateID
 	}
 
 	var data struct {
