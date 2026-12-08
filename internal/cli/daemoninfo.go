@@ -54,5 +54,6 @@ func buildDaemonInfo(cfg *config.Config, p daemonInfoParams) control.DaemonInfo 
 		Args:           append([]string(nil), p.Args...),
 		WorkDir:        p.WorkDir,
 		LogPath:        p.LogPath,
+		ConfigWarnings: append([]string(nil), cfg.Warnings...),
 	}
 }

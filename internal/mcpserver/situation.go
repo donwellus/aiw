@@ -34,6 +34,7 @@ type situationSummary struct {
 	Control        control.ControlSnapshot `json:"control"`
 	Claims         []report.Claim          `json:"claims"`
 	Alerts         []report.Alert          `json:"alerts"`
+	ConfigWarnings []string                `json:"config_warnings,omitempty"`
 	Update         selfupdate.Status       `json:"update"`
 }
 
@@ -136,6 +137,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		Control:        s.controlSnapshot(built.Paused),
 		Claims:         built.Claims,
 		Alerts:         built.Alerts,
+		ConfigWarnings: mergeConfigWarnings(s.cfg.Warnings, daemonInfo.ConfigWarnings),
 		Update:         s.probeUpdate(daemonInfo, daemonActive),
 	}
 	for _, task := range built.Tasks {
@@ -375,4 +377,22 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// mergeConfigWarnings une os avisos de config do processo MCP e do daemon em
+// ordem estável (MCP primeiro), deduplicando por texto. Devolve nil quando não
+// há avisos, para que o campo `config_warnings` seja omitido.
+func mergeConfigWarnings(groups ...[]string) []string {
+	var merged []string
+	seen := map[string]bool{}
+	for _, group := range groups {
+		for _, warning := range group {
+			if warning == "" || seen[warning] {
+				continue
+			}
+			seen[warning] = true
+			merged = append(merged, warning)
+		}
+	}
+	return merged
 }

@@ -44,6 +44,7 @@ func Get(cfg *config.Config, store *state.Store) (Info, error) {
 		DaemonActive:     state.Active,
 		DaemonConfigHash: state.ConfigHash,
 		RestartRequired:  restartRequired(state, hash, hash, mtime, false),
+		Warnings:         append([]string(nil), cfg.Warnings...),
 	}, nil
 }
 

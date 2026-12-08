@@ -204,11 +204,18 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   a raiz do repositório, não uma worktree (`/.aiw/worktrees/`), e que
   `daemon.root`/`daemon.config_path` apontam para o mesmo repositório.
 - Para alterar o config, use `mcp__aiw__config_get` e
-  `mcp__aiw__config_preview`. Mostre o diff, os hashes, `restart_required` e as
-  runs ativas afetadas; peça confirmação explícita. Só então chame
+  `mcp__aiw__config_preview`. Antes de pedir confirmação do
+  `mcp__aiw__config_apply`, mostre ao humano os `warnings` dos dois, inclusive
+  `chave desconhecida em <caminho>` com a sugestão quando existir. Nunca ignore
+  nem esconda esses avisos. Mostre também o diff, os hashes, `restart_required`
+  e as runs ativas afetadas; peça confirmação explícita. Só então chame
   `mcp__aiw__config_apply` com o `preview_id`, `confirm=true` e um motivo. O
   apply não reinicia o daemon: confirme o restart separadamente via
   `mcp__aiw__daemon_restart`.
+- `mcp__aiw__situation` e `mcp__aiw__daemon_status` expõem `config_warnings`
+  (separado de `alerts` de tarefas). Leve esse alerta ao humano, inclusive
+  quando o daemon está inativo ou subiu com config antiga; uma config corrigida
+  depois do start ainda pode exibir o aviso persistido.
 - Nunca edite `.aiw/config.yaml` diretamente, nunca use shell/edit para alterar
   config e nunca altere segredos, MCPs ou telemetria.
 - `mcp__aiw__sync_branch` exige confirmação humana explícita.

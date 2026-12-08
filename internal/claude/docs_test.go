@@ -75,6 +75,9 @@ func TestDocumentation(t *testing.T) {
 		"cancel_run=true",
 		"aiw:hold",
 		"over-splitting",
+		"warnings",
+		"config_warnings",
+		"chave desconhecida",
 	} {
 		if !strings.Contains(coordinator, fragment) {
 			t.Fatalf("docs/coordinator.md sem %q", fragment)

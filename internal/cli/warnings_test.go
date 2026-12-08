@@ -109,6 +109,79 @@ func TestDoctorListsConfigWarnings(t *testing.T) {
 	}
 }
 
+const unknownKeyCLIConfig = `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  failed_sate: In Progress
+codebase:
+  path: .
+`
+
+const unknownKeyCLIWarning = "chave desconhecida em tasks.failed_sate; sugestão: tasks.failed_state"
+
+func TestUnknownConfigKeyWarnsOnStderrAndJSON(t *testing.T) {
+	root := writeCLIConfig(t, unknownKeyCLIConfig)
+	stdout, stderr, err := runCLIStreams(t, "", "--root", root, "config", "get", "--json")
+	if err != nil {
+		t.Fatalf("config get: %v\nstderr:\n%s", err, stderr)
+	}
+	if strings.Contains(stdout, "aviso:") {
+		t.Fatalf("stdout não pode conter avisos:\n%s", stdout)
+	}
+	var info configedit.Info
+	if err := json.Unmarshal([]byte(stdout), &info); err != nil {
+		t.Fatalf("stdout não é JSON puro: %v\n%s", err, stdout)
+	}
+	if !containsWarning(info.Warnings, unknownKeyCLIWarning) {
+		t.Fatalf(".warnings sem a chave desconhecida: %v", info.Warnings)
+	}
+	if !containsWarning(avisoLines(stderr), unknownKeyCLIWarning) {
+		t.Fatalf("stderr sem o aviso da chave desconhecida:\n%s", stderr)
+	}
+}
+
+func TestUnknownConfigKeyTextualGetHasNoWarningsField(t *testing.T) {
+	root := writeCLIConfig(t, unknownKeyCLIConfig)
+	stdout, stderr, err := runCLIStreams(t, "", "--root", root, "config", "get")
+	if err != nil {
+		t.Fatalf("config get: %v\nstderr:\n%s", err, stderr)
+	}
+	if strings.Contains(stdout, "warnings:") {
+		t.Fatalf("config get textual não deve ganhar campo warnings:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "chave desconhecida") {
+		t.Fatalf("avisos devem ficar em stderr:\n%s", stdout)
+	}
+	if !containsWarning(avisoLines(stderr), unknownKeyCLIWarning) {
+		t.Fatalf("stderr sem o aviso da chave desconhecida:\n%s", stderr)
+	}
+}
+
+func TestDoctorReportsUnknownConfigKey(t *testing.T) {
+	root := writeCLIConfig(t, unknownKeyCLIConfig)
+	initGitRepo(t, root)
+	out, err := executeRoot(t, "--root", root, "doctor")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "warn config: "+unknownKeyCLIWarning) {
+		t.Fatalf("doctor não listou a chave desconhecida:\n%s", out)
+	}
+}
+
+func containsWarning(warnings []string, want string) bool {
+	for _, warning := range warnings {
+		if warning == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestInitProducesConfigWithoutWarnings(t *testing.T) {
 	root := t.TempDir()
 	_, stderr, err := executeRootStreams(t, "--root", root, "init")
