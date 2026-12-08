@@ -88,13 +88,7 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 }
 
 func (p *Pipeline) markPRReview(run *RunState) {
-	if run.Delivery == nil {
-		run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch}
-	}
-	run.Delivery.Status = "manual_review"
-	p.setDeliveryStatus(run, "manual_review")
-	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "delivery.manual_review", map[string]any{"pr_url": run.PRURL})
+	p.setPRDeliveryStatus(run, DeliveryStatusManualReview, "delivery.manual_review")
 }
 
 func (p *Pipeline) markLocalReview(run *RunState, prepared *localPreparation) {

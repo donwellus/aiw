@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/donwellus/aiw/internal/codebase"
 )
@@ -59,14 +58,11 @@ func (p *Pipeline) AdoptPR(ctx context.Context, runID, prURL string) (*RunState,
 	run.Delivery.URL = prURL
 	run.Delivery.Branch = run.Branch
 	if status.State == "MERGED" {
-		run.PRMerged = true
-		if run.MergedAt.IsZero() {
-			run.MergedAt = time.Now().UTC()
+		if _, err := p.recordPRMerged(run, status); err != nil {
+			return nil, err
 		}
-		run.Delivery.Status = "merged"
-		run.Delivery.MergedAt = run.MergedAt
 	} else {
-		run.Delivery.Status = "open"
+		run.Delivery.Status = DeliveryStatusOpen
 	}
 	if err := saveRun(run, dir); err != nil {
 		return nil, err

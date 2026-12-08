@@ -290,7 +290,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "merge",
 			"title":       "Mergear PR ou entrega local",
-			"description": "Adota um PR existente ou, sem PR, integra a branch na main local e faz push quando a source é GitHub. Requer daemon ativo.",
+			"description": "Respeita delivery.merge: auto faz o merge direto do PR; manual apenas reconcilia um PR já MERGED (PR aberto retorna pendência); delegated processa review/CI e arma o auto-merge nativo quando aprovado, mantendo a task pendente até o host mergear. Sem PR, integra a branch na main local. Requer daemon ativo.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id": map[string]any{"type": "string", "description": "ID da run"},
 				"pr_url": map[string]any{"type": "string", "description": "URL do PR existente; se omitida, usa run.PRURL"},

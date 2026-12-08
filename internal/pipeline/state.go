@@ -113,6 +113,13 @@ type DeliveryState struct {
 	ReviewMain     string    `json:"review_main,omitempty"`
 	ReviewDiffHash string    `json:"review_diff_hash,omitempty"`
 	MergedAt       time.Time `json:"merged_at,omitempty"`
+
+	// Auto-merge nativo (delivery.merge: delegated). O host é a fonte de
+	// verdade (autoMergeRequest no status do PR); estes campos são histórico e
+	// hint para auditoria. omitempty mantém run.json antigos compatíveis.
+	AutoMergeEnabled   bool      `json:"auto_merge_enabled,omitempty"`
+	AutoMergeMethod    string    `json:"auto_merge_method,omitempty"`
+	AutoMergeEnabledAt time.Time `json:"auto_merge_enabled_at,omitempty"`
 }
 
 type NetworkState struct {

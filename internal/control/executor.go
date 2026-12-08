@@ -604,17 +604,31 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	completed := run.Status == "succeeded" || run.PRMerged ||
+		(run.Delivery != nil && run.Delivery.Status == pipeline.DeliveryStatusMerged)
 	merged := run.PRMerged
-	if run.Delivery != nil && run.Delivery.Status == "merged" {
+	if run.Delivery != nil && run.Delivery.Status == pipeline.DeliveryStatusMerged {
 		merged = true
 	}
+	deliveryStatus := ""
+	autoMergeEnabled := false
+	if run.Delivery != nil {
+		deliveryStatus = run.Delivery.Status
+		autoMergeEnabled = run.Delivery.AutoMergeEnabled
+	}
 	result := map[string]any{
-		"run_id":  run.ID,
-		"task_id": run.Task.ExternalID,
-		"status":  run.Status,
-		"stage":   run.Stage,
-		"pr_url":  run.PRURL,
-		"merged":  merged,
+		"run_id":             run.ID,
+		"task_id":            run.Task.ExternalID,
+		"status":             run.Status,
+		"stage":              run.Stage,
+		"pr_url":             run.PRURL,
+		"merged":             merged,
+		"completed":          completed,
+		"auto_merge_enabled": autoMergeEnabled,
+		"delivery_status":    deliveryStatus,
+	}
+	if !completed {
+		return result, nil
 	}
 	if record, found := e.store.FindByRunID(run.ID); found {
 		record.Status = "succeeded"

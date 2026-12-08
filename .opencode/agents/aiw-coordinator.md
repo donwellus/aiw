@@ -188,8 +188,8 @@ Regras:
 - Use `aiw_daemon_status` antes de enfileirar um `resume`; sem daemon ativo,
   explique que a operação não será processada. Se o humano pedir para iniciar,
   use `aiw_daemon_start` com `confirm=true` após confirmação explícita, informando
-  workers, intervalo, endereço de status e webhook se aplicável. O PR é definido
-  por `delivery.pr` no config, não por argumento do daemon. Nunca inicie daemon
+  workers, intervalo, endereço de status e webhook se aplicável. O modo de
+  entrega é definido por `delivery.mode` no config, não por argumento do daemon. Nunca inicie daemon
   por shell.
 - Leia o bloco `update` de `aiw_situation`, `aiw_daemon_status` e
   `aiw_update_status` para avisar o humano sobre o AIW/config. Apenas
@@ -309,10 +309,16 @@ Regras:
   precisa ser revisado; não apresente como decisão humana.
 - Nunca sugira editar manualmente `plan.md`/`spec.md` como fluxo normal; use o
   refine ou peça a um agente com permissão de edição.
-- `delivery.pr` define se o GitHub cria PR. Folder ignora PR.
-- Em `delivery.status=manual_review`, use `aiw_diff` para mostrar o diff e só
-  chame `aiw_merge` após confirmação humana. `aiw_merge` faz merge de PR ou
-  integração local conforme a source.
+- `delivery.mode` define a entrega: `pr` abre PR no GitHub, `local` faz push
+  git e `none` não entrega. Folder não é regra de entrega; o tracker não
+  bloqueia PR.
+- `delivery.merge` define o merge do PR: `auto` mergeia no daemon; `manual` abre
+  PR para review no host e `aiw_merge` só reconcilia PR já `MERGED`; `delegated`
+  mantém a task em `pr_review` e arma o auto-merge nativo após aprovação/CI.
+- Em `delivery.status=manual_review` ou `pr_review`, use `aiw_diff` para mostrar
+  o diff e só chame `aiw_merge` após confirmação humana. Em `delegated`,
+  `auto_merge_enabled` NÃO é conclusão: a task só vai para done quando o host
+  mergear e uma nova passagem/reconciliação confirmar `delivery.Status=merged`.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não
   mova para done e tente `aiw_merge` novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Use `aiw_merge` apenas após

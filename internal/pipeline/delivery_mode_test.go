@@ -471,7 +471,8 @@ func TestResumeKeepsPRWhenConfigChangesToLocal(t *testing.T) {
 	cfg.Delivery.Mode = DeliveryModeLocal
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
-	stub := &stubCIProvider{Status: prStatus{State: "MERGED", Mergeable: "MERGEABLE"}}
+	stub := &stubCIProvider{Status: prStatus{State: "OPEN", Mergeable: "MERGEABLE"}}
+	stub.Status.HeadRefOid = strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
 	p.CheckProvider = stub
 
 	_, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
