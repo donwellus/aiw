@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +30,6 @@ type Executor struct {
 	tel        telemetry.Client
 	poll       time.Duration
 	cancelPoll time.Duration
-	createPR   bool
 
 	pauseMu sync.Mutex
 	paused  bool
@@ -46,22 +46,18 @@ type Executor struct {
 	operationRunner func(context.Context, *Operation) (map[string]any, error)
 }
 
-func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, tel telemetry.Client, createPR bool) *Executor {
+func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, tel telemetry.Client) *Executor {
 	if log == nil {
 		log = slog.Default()
 	}
 	if tel == nil {
 		tel = telemetry.Noop{}
 	}
-	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, tel: tel, poll: time.Second, cancelPoll: 500 * time.Millisecond, createPR: createPR}
+	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, tel: tel, poll: time.Second, cancelPoll: 500 * time.Millisecond}
 }
 
 func (e *Executor) options(args map[string]any) pipeline.Options {
-	options := operationOptions(args)
-	if e.createPR {
-		options.CreatePR = true
-	}
-	return options
+	return operationOptions(args)
 }
 
 func (e *Executor) Run(ctx context.Context) {
@@ -344,6 +340,10 @@ func (e *Executor) runRerun(ctx context.Context, operation *Operation) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	mode, err := pipeline.EnsureDeliveryMode(ctx, e.cfg, run, filepath.Join(e.cfg.RunsDir(), run.ID))
+	if err != nil {
+		return nil, err
+	}
 	src, err := sources.NewRegistry(e.cfg).Open(run.Source)
 	if err != nil {
 		return nil, err
@@ -352,11 +352,14 @@ func (e *Executor) runRerun(ctx context.Context, operation *Operation) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	options := e.options(operation.Args)
+	options.DeliveryModeOverride = mode
 	outcome := e.runner.Execute(ctx, runner.Request{
 		Task:    task,
 		Ref:     run.Ref,
 		Repo:    run.Repo,
-		Options: e.options(operation.Args),
+		Force:   true,
+		Options: options,
 	})
 	runErr := outcome.Err
 	result := outcomeResult(outcome, runErr)

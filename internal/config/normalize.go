@@ -199,7 +199,7 @@ func (c *Config) normalizeDelivery() {
 		c.Delivery.Mode = mode
 		if derived != "" && derived != mode {
 			c.addWarning(fmt.Sprintf(
-				"delivery.mode %q conflita com delivery.pr; modo explícito vence (gate atual inalterado)",
+				"delivery.mode %q conflita com delivery.pr; modo explícito vence",
 				mode,
 			))
 		}

@@ -19,22 +19,10 @@ type localPreparation struct {
 	DiffHash string
 }
 
-func (p *Pipeline) sourceDriver(run *RunState) string {
-	return p.sourceDriverName(run.Source)
-}
-
-func (p *Pipeline) sourceDriverName(name string) string {
-	sc, err := p.Cfg.SourceConfig(name)
-	if err != nil {
-		return ""
-	}
-	return sc.Driver
-}
-
-func (p *Pipeline) deliverLocal(ctx context.Context, run *RunState, trace telemetry.Trace, driver string, budget float64) error {
+func (p *Pipeline) deliverLocal(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64) error {
 	mainRef := baseBranch(ctx, run)
 	if p.autoMerge() {
-		return p.finishLocalDelivery(ctx, run, mainRef, driver, trace, budget, false)
+		return p.finishLocalDelivery(ctx, run, mainRef, trace, budget, false)
 	}
 	prepared, err := p.prepareLocalDelivery(ctx, run, trace, mainRef, budget)
 	if err != nil {
@@ -119,7 +107,7 @@ func (p *Pipeline) markLocalReview(run *RunState, prepared *localPreparation) {
 	appendEvent(p.runDir(run), "delivery.manual_review", map[string]any{"main": prepared.MainRef, "diff_hash": prepared.DiffHash})
 }
 
-func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainRef, driver string, trace telemetry.Trace, budget float64, writeBack bool) error {
+func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainRef string, trace telemetry.Trace, budget float64, writeBack bool) error {
 	if run.Status == "succeeded" && run.Delivery != nil && run.Delivery.Status == "merged" {
 		if writeBack {
 			if err := p.writeBack(ctx, run, nil, Options{}); err != nil {
@@ -157,18 +145,18 @@ func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainR
 		if err := worktree.PushBranch(ctx, run.Repo, remote, mainRef); err != nil {
 			p.ensureLocalDelivery(run).Status = "push_failed"
 			p.save(run, p.runDir(run))
-			return fmt.Errorf("%w: push de %s: %v", ErrDeliveryPending, mainRef, err)
+			return fmt.Errorf("%w: push de %s para o remote %q falhou: %v; a task não foi concluída", ErrDeliveryPending, mainRef, remote, err)
 		}
 		remoteSHA, err := worktree.RemoteBranchSHA(ctx, run.Repo, remote, mainRef)
 		if err != nil {
 			p.ensureLocalDelivery(run).Status = "push_failed"
 			p.save(run, p.runDir(run))
-			return fmt.Errorf("%w: verificando %s remoto: %v", ErrDeliveryPending, mainRef, err)
+			return fmt.Errorf("%w: verificando %s no remote %q falhou: %v; a task não foi concluída", ErrDeliveryPending, mainRef, remote, err)
 		}
 		if remoteSHA != head {
 			p.ensureLocalDelivery(run).Status = "push_failed"
 			p.save(run, p.runDir(run))
-			return fmt.Errorf("%w: %s remoto não foi atualizado (local %s, remoto %s)", ErrDeliveryPending, mainRef, head, remoteSHA)
+			return fmt.Errorf("%w: %s no remote %q não foi atualizado (local %s, remoto %s); a task não foi concluída", ErrDeliveryPending, mainRef, remote, head, remoteSHA)
 		}
 	}
 	delivery := p.ensureLocalDelivery(run)
@@ -194,13 +182,28 @@ func (p *Pipeline) MergeRun(ctx context.Context, runID string) (*RunState, error
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(run.PRURL) != "" {
+	dir := p.runDir(run)
+	p.ensureCodebaseState(ctx, run, dir)
+	mode, err := p.ensureDeliveryMode(run, dir)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case DeliveryModePR:
+		if strings.TrimSpace(run.PRURL) == "" {
+			return nil, fmt.Errorf("run %s em delivery.mode pr sem PR registrado; sem fallback para merge local", runID)
+		}
 		if err := p.MergePR(ctx, runID); err != nil {
 			return nil, err
 		}
 		return LoadRun(p.Cfg, runID)
+	case DeliveryModeLocal:
+		return p.MergeLocal(ctx, runID)
+	case DeliveryModeNone:
+		return nil, fmt.Errorf("run %s em delivery.mode none; nenhuma entrega será feita", runID)
+	default:
+		return nil, fmt.Errorf("delivery_mode inválido %q", mode)
 	}
-	return p.MergeLocal(ctx, runID)
 }
 
 func (p *Pipeline) MergeLocal(ctx context.Context, runID string) (*RunState, error) {
@@ -208,14 +211,26 @@ func (p *Pipeline) MergeLocal(ctx context.Context, runID string) (*RunState, err
 	if err != nil {
 		return nil, err
 	}
-	driver := p.sourceDriver(run)
-	if driver != "github" && driver != "folder" {
-		return nil, fmt.Errorf("source %s não suporta merge local", driver)
+	dir := p.runDir(run)
+	// backfill de codebase ANTES de inferir o modo em runs antigas.
+	p.ensureCodebaseState(ctx, run, dir)
+	mode, err := p.ensureDeliveryMode(run, dir)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case DeliveryModePR:
+		return nil, fmt.Errorf("run %s em delivery.mode pr; faça o merge do PR %s", runID, run.PRURL)
+	case DeliveryModeNone:
+		return nil, fmt.Errorf("run %s em delivery.mode none; nenhuma entrega será feita", runID)
+	case DeliveryModeLocal:
+	default:
+		return nil, fmt.Errorf("delivery_mode inválido %q", mode)
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge_local"})
 	mainRef := baseBranch(ctx, run)
 	defer trace.End(map[string]any{"run_id": run.ID, "main": mainRef}, nil)
-	if err := p.finishLocalDelivery(ctx, run, mainRef, driver, trace, 0, true); err != nil {
+	if err := p.finishLocalDelivery(ctx, run, mainRef, trace, 0, true); err != nil {
 		return nil, err
 	}
 	return run, nil
@@ -230,7 +245,7 @@ func (p *Pipeline) failLocalConflict(ctx context.Context, run *RunState, err err
 
 func (p *Pipeline) ensureLocalDelivery(run *RunState) *DeliveryState {
 	if run.Delivery == nil {
-		run.Delivery = &DeliveryState{Provider: p.sourceDriver(run), Kind: "local", Branch: run.Branch}
+		run.Delivery = &DeliveryState{Provider: codebaseProvider(run), Kind: "local", Branch: run.Branch}
 	}
 	if run.Delivery.Kind == "" {
 		run.Delivery.Kind = "local"
@@ -238,6 +253,7 @@ func (p *Pipeline) ensureLocalDelivery(run *RunState) *DeliveryState {
 	if run.Delivery.Branch == "" {
 		run.Delivery.Branch = run.Branch
 	}
+	run.Delivery.Provider = codebaseProvider(run)
 	return run.Delivery
 }
 

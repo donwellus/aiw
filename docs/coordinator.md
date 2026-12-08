@@ -265,6 +265,8 @@ aiw_config_get
 aiw_config_preview {set: {"delivery.pr": true}}
   → mostra diff, base_hash/new_hash, preview_id, restart_required e runs ativas
   → não altera o arquivo
+  → delivery.pr é legado operacional: só deriva delivery.mode quando mode está
+    ausente e não controla runs existentes
 
 confirmação explícita do humano no OpenCode
 
@@ -550,9 +552,12 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `clean_apply` também exige `confirm=true` no MCP.
 - `manual_review` exige `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
-- `delivery.mode: pr` (ou o legado `delivery.pr: true`) define PR no GitHub;
-  folder ignora. Nesta parte o gate ainda lê `delivery.pr`/`PREnabled()`. Sem
-  PR, o GitHub conclui somente após integração local + push verificado.
+- A entrega é decidida pelo **modo persistido na run** (`delivery_mode`,
+  resolvido de `delivery.mode` + codebase/provider): `pr` abre PR no GitHub,
+  `local` faz push git (inclusive remote não-GitHub), `none` não entrega. O
+  tracker (`folder`, `linear`, `jira`) não bloqueia PR; `folder` não é regra de
+  entrega. `delivery.pr` é legado de config e não controla runs existentes.
+  `push_failed` mantém a task fora de done e pode ser tentado novamente.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.

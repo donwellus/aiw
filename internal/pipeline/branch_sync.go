@@ -502,7 +502,7 @@ func (p *Pipeline) branchAlreadyMerged(ctx context.Context, run *RunState) (bool
 	if run.Delivery != nil && run.Delivery.Status == "merged" {
 		return true, nil
 	}
-	if strings.TrimSpace(run.PRURL) != "" && p.sourceDriver(run) == "github" {
+	if strings.TrimSpace(run.PRURL) != "" && p.deliveryModeOf(run) == DeliveryModePR {
 		status, err := p.readPRStatus(ctx, run.PRURL)
 		if err != nil {
 			return false, err
@@ -518,19 +518,26 @@ func (p *Pipeline) updateDeliveryAfterSync(run *RunState) {
 	if IsPreImplementationStage(run.Stage) {
 		return
 	}
+	mode := p.deliveryModeOf(run)
+	if mode == DeliveryModeNone {
+		return
+	}
 	if run.Delivery != nil {
 		if run.Delivery.Kind == "local" {
 			run.Delivery.Status = "manual_review"
 			run.Delivery.ReviewMain = ""
 			run.Delivery.ReviewDiffHash = ""
-		} else {
+			return
+		}
+		if mode == DeliveryModePR {
 			run.Delivery.Status = "waiting_ci"
+			run.Delivery.Provider = "github"
 		}
 		return
 	}
-	if strings.TrimSpace(run.PRURL) != "" {
+	if strings.TrimSpace(run.PRURL) != "" && mode == DeliveryModePR {
 		run.Delivery = &DeliveryState{
-			Provider: p.sourceDriver(run),
+			Provider: "github",
 			Kind:     "pull_request",
 			URL:      run.PRURL,
 			Branch:   run.Branch,
@@ -538,9 +545,9 @@ func (p *Pipeline) updateDeliveryAfterSync(run *RunState) {
 		}
 		return
 	}
-	if p.sourceDriver(run) == "folder" {
+	if mode == DeliveryModeLocal {
 		run.Delivery = &DeliveryState{
-			Provider: p.sourceDriver(run),
+			Provider: codebaseProvider(run),
 			Kind:     "local",
 			Branch:   run.Branch,
 			Status:   "manual_review",
