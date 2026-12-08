@@ -209,7 +209,7 @@ func TestRunAutomationRejectsActiveClaim(t *testing.T) {
 	if err != nil || !acquired {
 		t.Fatalf("claim: %v %v", acquired, err)
 	}
-	defer claim.Release()
+	defer func() { _ = claim.Release() }()
 
 	result, err := Run(ctx, cfg, store, Options{OnlyRunID: run.ID, RequireMergedDelivery: true})
 	if err != nil {
