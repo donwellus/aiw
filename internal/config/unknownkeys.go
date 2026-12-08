@@ -142,7 +142,7 @@ func yamlFieldTypes(typ reflect.Type) map[string]reflect.Type {
 }
 
 func indirectType(typ reflect.Type) reflect.Type {
-	for typ != nil && typ.Kind() == reflect.Ptr {
+	for typ != nil && typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
 	return typ
