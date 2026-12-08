@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	hostgithub "github.com/donwellus/aiw/internal/host/github"
 )
 
 const cliDoctorDelegatedConfig = `engines:
@@ -198,15 +200,15 @@ func TestGitHubSlugFromRemote(t *testing.T) {
 		"":                                     "",
 	}
 	for raw, want := range cases {
-		got, ok := githubSlugFromRemote(raw)
+		got, ok := hostgithub.SlugFromRemote(raw)
 		if want == "" {
 			if ok {
-				t.Fatalf("githubSlugFromRemote(%q) = %q; esperado inválido", raw, got)
+				t.Fatalf("SlugFromRemote(%q) = %q; esperado inválido", raw, got)
 			}
 			continue
 		}
 		if !ok || got != want {
-			t.Fatalf("githubSlugFromRemote(%q) = %q, %v; esperado %q", raw, got, ok, want)
+			t.Fatalf("SlugFromRemote(%q) = %q, %v; esperado %q", raw, got, ok, want)
 		}
 	}
 }

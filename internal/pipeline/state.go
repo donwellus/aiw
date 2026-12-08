@@ -120,6 +120,11 @@ type DeliveryState struct {
 	AutoMergeEnabled   bool      `json:"auto_merge_enabled,omitempty"`
 	AutoMergeMethod    string    `json:"auto_merge_method,omitempty"`
 	AutoMergeEnabledAt time.Time `json:"auto_merge_enabled_at,omitempty"`
+
+	// NextPollAt é o hint operacional de quando o daemon pretende executar a
+	// próxima passagem periódica de delivery. Não é gate; é sobrescrito no
+	// próximo enqueue e limpo na conclusão.
+	NextPollAt time.Time `json:"next_poll_at,omitempty"`
 }
 
 type NetworkState struct {

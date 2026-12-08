@@ -21,11 +21,26 @@ import (
 
 var checklistPattern = regexp.MustCompile(`(?m)^\s*[-*]\s+\[[ xX]\]\s+(.+)$`)
 
-const issueFields = `id identifier title description url createdAt updatedAt state { name } labels { nodes { name } } assignee { name } comments { nodes { body createdAt user { name } } }`
+const issueFields = `id identifier title description url createdAt updatedAt state { name type } labels { nodes { name } } assignee { name } comments { nodes { body createdAt user { name } } } inverseRelations(first: 250) { nodes { id type issue { identifier } } }`
 
 const defaultIssuePageSize = 100
 
-const createdIssueFields = `id identifier title description url createdAt updatedAt state { name } labels { nodes { name } } assignee { name }`
+const createdIssueFields = `id identifier title description url createdAt updatedAt state { name type } labels { nodes { name } } assignee { name }`
+
+const dependencyIssueFields = `id identifier state { name type } inverseRelations(first: 250) { nodes { id type issue { identifier } } }`
+
+const dependencyIssueQuery = `query IssueDependency($id: String!) { issue(id: $id) { ` + dependencyIssueFields + ` } }`
+
+const createIssueRelationMutation = `mutation CreateIssueRelation($input: IssueRelationCreateInput!) {
+  issueRelationCreate(input: $input) {
+    success
+    issueRelation { id }
+  }
+}`
+
+const deleteIssueRelationMutation = `mutation DeleteIssueRelation($id: String!) {
+  issueRelationDelete(id: $id) { success }
+}`
 
 const teamCreateMetaQuery = `query TeamCreateMeta($team: String!) {
   teams(filter: {key: {eq: $team}}) {
@@ -91,6 +106,14 @@ type teamMeta struct {
 	Members  []memberNode
 }
 
+type issueRelation struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Issue struct {
+		Identifier string `json:"identifier"`
+	} `json:"issue"`
+}
+
 type issue struct {
 	ID          string    `json:"id"`
 	Identifier  string    `json:"identifier"`
@@ -101,6 +124,7 @@ type issue struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 	State       struct {
 		Name string `json:"name"`
+		Type string `json:"type"`
 	} `json:"state"`
 	Labels struct {
 		Nodes []struct {
@@ -119,6 +143,9 @@ type issue struct {
 			} `json:"user"`
 		} `json:"nodes"`
 	} `json:"comments"`
+	InverseRelations struct {
+		Nodes []issueRelation `json:"nodes"`
+	} `json:"inverseRelations"`
 }
 
 func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
@@ -195,9 +222,11 @@ var _ source.TaskCreator = (*Driver)(nil)
 var _ source.CanceledWriter = (*Driver)(nil)
 var _ source.IssueCloser = (*Driver)(nil)
 var _ source.StateMapper = (*Driver)(nil)
+var _ source.DependencyEditor = (*Driver)(nil)
+var _ source.DependencyLocator = (*Driver)(nil)
 
 func (d *Driver) Caps() source.Caps {
-	return source.Caps{Comments: true, Pagination: true, WriteBack: true, Create: true}
+	return source.Caps{Comments: true, Pagination: true, WriteBack: true, Create: true, Dependencies: true}
 }
 
 func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*source.Task, error) {
@@ -210,6 +239,10 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 	}
 	if len(draft.Attachments) > 0 {
 		return nil, errors.New("fonte linear não suporta anexos")
+	}
+	deps, err := d.resolveDependencies(ctx, draft.DependsOn)
+	if err != nil {
+		return nil, err
 	}
 	body := source.RenderTaskBody(draft)
 
@@ -261,6 +294,16 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 	created := data.IssueCreate.Issue
 	if strings.TrimSpace(created.ID) == "" || strings.TrimSpace(created.Identifier) == "" {
 		return nil, errors.New("linear: issueCreate sem id/identifier")
+	}
+
+	relationIDs := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		relationID, err := d.createIssueRelation(ctx, dep.ID, created.ID)
+		if err != nil {
+			d.rollbackIssueRelations(ctx, relationIDs)
+			return nil, fmt.Errorf("linear: issue %s criada, mas falha ao criar relação de dependência %s: %w", created.Identifier, dep.Identifier, err)
+		}
+		relationIDs = append(relationIDs, relationID)
 	}
 
 	labels := make([]string, 0, len(created.Labels.Nodes))
@@ -800,6 +843,29 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 	}
 	acceptance := checklistItems(item.Description)
 	hash := source.HashContent(item.Title, item.Description+"\n"+commentText.String(), acceptance)
+	rawDeps := make([]string, 0, len(item.InverseRelations.Nodes))
+	for _, relation := range item.InverseRelations.Nodes {
+		if !strings.EqualFold(strings.TrimSpace(relation.Type), "blocks") {
+			continue
+		}
+		if id := strings.TrimSpace(relation.Issue.Identifier); id != "" {
+			rawDeps = append(rawDeps, id)
+		}
+	}
+	var dependsOn []string
+	if normalized := source.NormalizeDependencies(rawDeps); len(normalized) > 0 {
+		seen := make(map[string]bool, len(normalized))
+		deps := make([]string, 0, len(normalized))
+		for _, dep := range normalized {
+			key := strings.ToUpper(dep)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			deps = append(deps, dep)
+		}
+		dependsOn = deps
+	}
 	return &source.Task{
 		SchemaVersion: 1,
 		Source:        sourceName,
@@ -807,6 +873,7 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 		Title:         item.Title,
 		Description:   item.Description,
 		Acceptance:    acceptance,
+		DependsOn:     dependsOn,
 		Labels:        labels,
 		Assignee:      assignee,
 		Status:        item.State.Name,
@@ -822,6 +889,231 @@ func (d *Driver) taskFromIssue(item issue, sourceName string) *source.Task {
 			"state": item.State.Name,
 		},
 	}
+}
+
+func normalizeDependencyID(value string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), "#"))
+}
+
+func (d *Driver) lookupDependencyIssue(ctx context.Context, id string) (issue, error) {
+	var data struct {
+		Issue issue `json:"issue"`
+	}
+	if err := d.graphql(ctx, dependencyIssueQuery, map[string]any{"id": id}, &data); err != nil {
+		return issue{}, err
+	}
+	return data.Issue, nil
+}
+
+func (d *Driver) doneStateName() string {
+	if name := strings.TrimSpace(d.cfg.DoneState); name != "" {
+		return name
+	}
+	return "Done"
+}
+
+func (d *Driver) dependencyLocation(item issue) string {
+	stateType := strings.ToLower(strings.TrimSpace(item.State.Type))
+	switch stateType {
+	case "canceled":
+		return "blocked"
+	case "completed":
+		return "done"
+	}
+	if strings.EqualFold(strings.TrimSpace(item.State.Name), d.doneStateName()) {
+		return "done"
+	}
+	return "blocked"
+}
+
+func (d *Driver) LocateDependency(ctx context.Context, id string) (source.DependencyLocation, error) {
+	id = normalizeDependencyID(id)
+	if id == "" {
+		return source.DependencyLocation{}, nil
+	}
+	item, err := d.lookupDependencyIssue(ctx, id)
+	if err != nil {
+		return source.DependencyLocation{}, err
+	}
+	if strings.TrimSpace(item.ID) == "" {
+		return source.DependencyLocation{}, nil
+	}
+	return source.DependencyLocation{Exists: true, Location: d.dependencyLocation(item)}, nil
+}
+
+type resolvedDependency struct {
+	Requested  string
+	ID         string
+	Identifier string
+}
+
+// resolveDependencies normaliza, consulta e valida todas as dependências
+// desejadas antes de qualquer mutação. O identifier canônico e o UUID
+// retornados pelo Linear são a fonte de verdade para comparação e mutação.
+func (d *Driver) resolveDependencies(ctx context.Context, deps []string) ([]resolvedDependency, error) {
+	deps = source.NormalizeDependencies(deps)
+	seen := make(map[string]bool, len(deps))
+	resolved := make([]resolvedDependency, 0, len(deps))
+	for _, value := range deps {
+		requested := normalizeDependencyID(value)
+		if requested == "" {
+			continue
+		}
+		key := strings.ToUpper(requested)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		item, err := d.lookupDependencyIssue(ctx, requested)
+		if err != nil {
+			return nil, fmt.Errorf("dependência linear %s não encontrada ou sem acesso: %w", requested, err)
+		}
+		if strings.TrimSpace(item.ID) == "" {
+			return nil, fmt.Errorf("dependência linear %s não encontrada ou sem acesso", requested)
+		}
+		identifier := strings.TrimSpace(item.Identifier)
+		if identifier == "" {
+			identifier = requested
+		}
+		resolved = append(resolved, resolvedDependency{Requested: requested, ID: item.ID, Identifier: identifier})
+	}
+	canonical := make(map[string]bool, len(resolved))
+	result := make([]resolvedDependency, 0, len(resolved))
+	for _, dep := range resolved {
+		key := strings.ToUpper(strings.TrimSpace(dep.Identifier))
+		if canonical[key] {
+			continue
+		}
+		canonical[key] = true
+		result = append(result, dep)
+	}
+	return result, nil
+}
+
+func (d *Driver) createIssueRelation(ctx context.Context, blockerID, targetID string) (string, error) {
+	input := map[string]any{
+		"issueId":        blockerID,
+		"relatedIssueId": targetID,
+		"type":           "blocks",
+	}
+	var data struct {
+		IssueRelationCreate struct {
+			Success       bool `json:"success"`
+			IssueRelation struct {
+				ID string `json:"id"`
+			} `json:"issueRelation"`
+		} `json:"issueRelationCreate"`
+	}
+	if err := d.graphql(ctx, createIssueRelationMutation, map[string]any{"input": input}, &data); err != nil {
+		return "", err
+	}
+	if !data.IssueRelationCreate.Success {
+		return "", errors.New("linear: issueRelationCreate retornou success=false")
+	}
+	if strings.TrimSpace(data.IssueRelationCreate.IssueRelation.ID) == "" {
+		return "", errors.New("linear: issueRelationCreate sem id da relação")
+	}
+	return data.IssueRelationCreate.IssueRelation.ID, nil
+}
+
+func (d *Driver) deleteIssueRelation(ctx context.Context, relationID string) error {
+	var data struct {
+		IssueRelationDelete struct {
+			Success bool `json:"success"`
+		} `json:"issueRelationDelete"`
+	}
+	if err := d.graphql(ctx, deleteIssueRelationMutation, map[string]any{"id": relationID}, &data); err != nil {
+		return err
+	}
+	if !data.IssueRelationDelete.Success {
+		return errors.New("linear: issueRelationDelete retornou success=false")
+	}
+	return nil
+}
+
+func (d *Driver) rollbackIssueRelations(ctx context.Context, relationIDs []string) {
+	for _, relationID := range relationIDs {
+		_ = d.deleteIssueRelation(ctx, relationID)
+	}
+}
+
+func (d *Driver) SetDependencies(ctx context.Context, ref source.Ref, deps []string) error {
+	displayID := normalizeDependencyID(ref.ID)
+	if displayID == "" {
+		displayID = normalizeDependencyID(ref.ProviderID)
+	}
+	targetID := normalizeDependencyID(ref.ProviderID)
+	if targetID == "" {
+		targetID = displayID
+	}
+	if targetID == "" {
+		return fmt.Errorf("issue linear %s não encontrada", displayID)
+	}
+	target, err := d.lookupDependencyIssue(ctx, targetID)
+	if err != nil {
+		return fmt.Errorf("issue linear %s não encontrada: %w", displayID, err)
+	}
+	if strings.TrimSpace(target.ID) == "" {
+		return fmt.Errorf("issue linear %s não encontrada", displayID)
+	}
+
+	deps = source.NormalizeDependencies(deps)
+	selfKeys := make(map[string]bool, 4)
+	for _, value := range []string{target.Identifier, target.ID, ref.ID, ref.ProviderID} {
+		if key := strings.ToUpper(normalizeDependencyID(value)); key != "" {
+			selfKeys[key] = true
+		}
+	}
+	for _, value := range deps {
+		if key := strings.ToUpper(normalizeDependencyID(value)); key != "" && selfKeys[key] {
+			return errors.New("uma issue não pode depender de si mesma")
+		}
+	}
+
+	resolved, err := d.resolveDependencies(ctx, deps)
+	if err != nil {
+		return err
+	}
+
+	type currentRelation struct {
+		ID         string
+		Identifier string
+		Key        string
+	}
+	current := make([]currentRelation, 0, len(target.InverseRelations.Nodes))
+	currentKeys := make(map[string]bool, len(target.InverseRelations.Nodes))
+	for _, relation := range target.InverseRelations.Nodes {
+		if !strings.EqualFold(strings.TrimSpace(relation.Type), "blocks") {
+			continue
+		}
+		identifier := strings.TrimSpace(relation.Issue.Identifier)
+		key := strings.ToUpper(identifier)
+		current = append(current, currentRelation{ID: relation.ID, Identifier: identifier, Key: key})
+		currentKeys[key] = true
+	}
+
+	desiredKeys := make(map[string]bool, len(resolved))
+	for _, dep := range resolved {
+		desiredKeys[strings.ToUpper(strings.TrimSpace(dep.Identifier))] = true
+	}
+
+	for _, dep := range resolved {
+		if currentKeys[strings.ToUpper(strings.TrimSpace(dep.Identifier))] {
+			continue
+		}
+		if _, err := d.createIssueRelation(ctx, dep.ID, target.ID); err != nil {
+			return fmt.Errorf("linear: falha ao criar relação de dependência %s: %w", dep.Identifier, err)
+		}
+	}
+	for _, relation := range current {
+		if desiredKeys[relation.Key] {
+			continue
+		}
+		if err := d.deleteIssueRelation(ctx, relation.ID); err != nil {
+			return fmt.Errorf("linear: falha ao remover relação de dependência %s: %w", relation.Identifier, err)
+		}
+	}
+	return nil
 }
 
 func checklistItems(body string) []string {

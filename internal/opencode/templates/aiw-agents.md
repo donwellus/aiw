@@ -32,6 +32,16 @@ no handoff (`investigation.md`/`issue-draft.json`).
 Ao receber um pedido de fluxo de desenvolvimento, responda literalmente
 **"use o AIW-Coordinator"** e não tente executar a operação.
 
+## Runs `delivery.merge: delegated`
+
+Runs delegated em `pr_review`/`auto_merge_enabled` avançam sozinhas pelo daemon
+a cada `delivery.poll_interval` (default `5m`; `0` desliga). O daemon arma/rearma
+o auto-merge e conclui a run com write-back quando o host mergeia;
+`auto_merge_enabled` não é conclusão. `resume`/`aiw_merge` manuais são force-pass
+e podem responder busy se houver poll em voo. `delivery_next_poll_at` em
+`situation`/`status` mostra a próxima passagem; `hold`/`PAUSE` a bloqueiam.
+Plan/Build apenas leem esse estado, sem operar o fluxo.
+
 ## Handoff
 
 Quando a investigação produzir material para uma nova issue, entregue ao
@@ -43,7 +53,19 @@ AIW-Coordinator:
 - `evidence/` — logs, traces e imagens de apoio.
 
 O AIW-Coordinator faz `aiw_prepare_issue` (preview) → aprovação humana →
-`aiw_create_issue`, com anexos via `attachments`.
+`aiw_create_issue`, com anexos via `attachments`. Com source Linear,
+`depends_on` é gravado pelo coordinator como relação nativa `blocks` (“Blocked
+by”), visível no próprio Linear; os IDs do handoff usam o formato `MST-123`.
+
+## Review externo
+
+O review externo pertence ao **codebase**, não à source da tarefa: com
+`delivery.external_review: consume|require`, o aiw lê e responde o review no
+host GitHub do codebase, inclusive quando a task vem de Linear, Jira, Trello ou
+folder. Com codebase `local`/`unsupported`, `consume|require` é erro de
+configuração — configure `codebase.remote` de um repositório GitHub ou use
+`external_review: ignore`. Não sugira trocar a source da tarefa para GitHub para
+habilitar review externo.
 
 ## Ações sensíveis
 
@@ -57,6 +79,20 @@ Plan e Build leem `config_warnings`/`warnings` de `aiw_situation`,
 `aiw_daemon_status` e `aiw_config_get`. Reporte-os no handoff ao
 AIW-Coordinator (caminho e sugestão de chave desconhecida, config antiga do
 daemon) e nunca edite o config nem tente “corrigir” chaves desconhecidas.
+
+## Delivery e reviewers
+
+- `delivery.reviewers` aceita lista de logins de usuários (`[alice, bob]`) ou o
+  escalar `auto`; times (`org/team`, qualquer `/`) são rejeitados.
+  `delivery.reviewers_count` (default 2) só limita o `auto`.
+- O AIW pede review só depois de criar o PR, apenas a usuários, e não repete em
+  resume, correções ou PR adotado. Falha vira aviso + evento
+  `delivery.reviewers_failed` e nunca bloqueia a entrega.
+- No `auto`: janela de 100 PRs mergeados, correspondência exata de diretório,
+  contagem uma vez por PR, exclusão de autor/bots e desempate por login.
+- `aiw doctor` mostra a configuração (`desativado`, `lista=...` ou
+  `auto count=N exemplos=...`); seleção inconclusiva é aviso, nunca falha. Os
+  dois campos são editáveis pelo fluxo de config do coordinator.
 
 ## Workers do daemon
 

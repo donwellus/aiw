@@ -120,7 +120,10 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   exato. Nunca escolha uma source manualmente.
 - `mcp__aiw__create_issue` cria na source ativa do daemon (ou
   `default_source` se o daemon estiver parado); não use edit/shell para isso.
-  Para alterar dependências depois, use `mcp__aiw__set_dependencies`.
+  Para alterar dependências depois, use `mcp__aiw__set_dependencies`. Com source
+  Linear, `depends_on` vira relação nativa `blocks` (visível como “Blocked by”),
+  inclusive no `create_issue`; só relações `blocks` são gerenciadas e
+  `related`/`duplicate`/`similar` não são tocadas.
 - O handoff de Plan/Build chega como `investigation.md`, `issue-draft.json` e
   `evidence/`. Estruture o draft e execute `mcp__aiw__prepare_issue` (preview)
   antes de `mcp__aiw__create_issue`, com anexos via `attachments` após
@@ -162,7 +165,9 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `mcp__aiw__cancel`; feche a issue com `mcp__aiw__close_issue` e
   `cancel_run=true` (se `closed=false`, não diga que fechou); crie as fatias com
   `mcp__aiw__prepare_issue` → confirmação → `mcp__aiw__create_issue`; ajuste
-  `depends_on` com `mcp__aiw__set_dependencies`; atualize os dependentes;
+  `depends_on` com `mcp__aiw__set_dependencies` (no Linear vira relação nativa
+  `blocks`/“Blocked by” e fases sequenciais funcionam sem hold); atualize os
+  dependentes;
   preserve blockers/decisões nos corpos; garanta que a issue substituída não
   seja coletável (close efetivo ou `mcp__aiw__hold` como fallback).
 - Exemplo: #77 escalou no gate `spec` e foi dividida em #81, #82 (depende de
@@ -184,12 +189,26 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   bloqueada até a dependência concluir. `mcp__aiw__hold`/`mcp__aiw__unhold`
   ficam para pausa manual. Dependências são resolvidas na mesma source; não
   invente referências cross-source.
+- Com source Linear, `depends_on` é relação nativa `blocks` (“Blocked by”), tanto
+  em `create_issue` quanto em `set_dependencies`. Só relações `blocks` são
+  gerenciadas; `related`, `duplicate` e `similar` não são tocadas. Relações
+  `blocks` criadas manualmente no Linear viram `depends_on` e a dependência é
+  satisfeita por `tasks.done_state` ou estado com `type: completed`; `canceled`
+  **não** libera a task.
 
 ## Merge
 
 - `delivery.status=manual_review`: use `mcp__aiw__diff` para mostrar o diff e só
   chame `mcp__aiw__merge` após confirmação humana. O merge faz merge de PR ou
   integração local conforme a source.
+- Em `delivery.merge: delegated`, o daemon faz uma passagem leve a cada
+  `delivery.poll_interval` (default `5m`; `0` desliga): arma/rearma o auto-merge
+  nativo e conclui a run com write-back quando o host mergeia.
+  `auto_merge_enabled` NÃO é conclusão; a conclusão vem da passagem que vê
+  `delivery.Status=merged`. `resume`/`mcp__aiw__merge` manuais são force-pass; se
+  houver poll em voo, a tool pode responder busy — aguarde a operação atual.
+- `delivery_next_poll_at` em `mcp__aiw__situation`/`mcp__aiw__status` mostra a
+  próxima passagem; `hold`/`PAUSE` da run a bloqueiam.
 - `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `mcp__aiw__config_preview` → confirmação → `mcp__aiw__config_apply`. Com
@@ -202,6 +221,32 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   mova para done e tente o merge novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Para PR existente, informe `pr_url`
   ou adote antes com `aiw pr adopt`.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa. Funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, `consume|require` é erro de configuração (detectado no
+  `aiw run`/`resume`/`merge` e no `aiw doctor`): configure `codebase.remote` de
+  um repositório GitHub ou use `external_review: ignore`. Nunca sugira trocar a
+  source da tarefa para GitHub como forma de habilitar review externo.
+
+## Reviewers do PR
+
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de
+  usuários (`[alice, bob]`) ou o escalar `auto`; times (`org/team`, qualquer
+  `/`) são rejeitados. `delivery.reviewers_count` (default 2) só limita o
+  `auto`.
+- O pedido acontece depois de abrir o PR e apenas a usuários. Não é refeito em
+  resume, correções ou PR adotado. Falha ao pedir review não bloqueia a entrega:
+  vira aviso e evento `delivery.reviewers_failed` com `pr_url`, `source`,
+  `reviewers` e `error`.
+- No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa
+  correspondência exata de diretório dos arquivos alterados, conta cada revisor
+  uma vez por PR, exclui o autor e bots e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
+  `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
+- `delivery.reviewers` e `delivery.reviewers_count` são editáveis via
+  `mcp__aiw__config_preview`/`mcp__aiw__config_apply`, inclusive o escalar
+  `auto` e a lista.
 
 ## Daemon e config
 

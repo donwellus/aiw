@@ -30,6 +30,9 @@ var deliveryFields = map[string]fieldKind{
 	"external_reply":      kindString,
 	"resolve_conflicts":   kindString,
 	"conflict_max_rounds": kindInt,
+	"poll_interval":       kindDuration,
+	"reviewers":           kindReviewers,
+	"reviewers_count":     kindInt,
 }
 
 var defaultsFields = map[string]fieldKind{
@@ -207,9 +210,52 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		return list, nil
 	case kindGate:
 		return normalizeGate(value)
+	case kindReviewers:
+		return normalizeReviewersValue(spec.path, value)
 	default:
 		return nil, fmt.Errorf("%s: tipo desconhecido", spec.path)
 	}
+}
+
+// normalizeReviewersValue mantém a distinção entre o escalar `auto` e uma
+// sequência de logins. A lista é normalizada pela mesma regra usada no load.
+func normalizeReviewersValue(path string, value any) (any, error) {
+	switch v := value.(type) {
+	case string:
+		parsed, err := config.ParseReviewersScalar(v)
+		if err != nil {
+			return nil, err
+		}
+		if !parsed.Enabled() {
+			return []string{}, nil
+		}
+		if parsed.Auto {
+			return "auto", nil
+		}
+		return []string{}, nil
+	case []string:
+		return normalizeReviewersLogins(path, v)
+	case []any:
+		logins := make([]string, 0, len(v))
+		for _, item := range v {
+			login, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: esperado lista de logins", path)
+			}
+			logins = append(logins, login)
+		}
+		return normalizeReviewersLogins(path, logins)
+	default:
+		return nil, fmt.Errorf("%s: esperado auto ou lista de logins", path)
+	}
+}
+
+func normalizeReviewersLogins(path string, logins []string) ([]string, error) {
+	normalized, err := config.NormalizeReviewersList(logins)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return normalized, nil
 }
 
 func toBool(value any) (bool, error) {

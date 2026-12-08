@@ -312,7 +312,9 @@ func TestResumeBackfillsCodebaseState(t *testing.T) {
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
 
-	p.ensureCodebaseState(context.Background(), run, dir)
+	if err := p.ensureCodebaseState(context.Background(), run, dir); err != nil {
+		t.Fatalf("ensureCodebaseState: %v", err)
+	}
 	reloaded, err := LoadRun(cfg, run.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +325,9 @@ func TestResumeBackfillsCodebaseState(t *testing.T) {
 	if events := codebaseWarningsEvents(t, cfg, run.ID); len(events) != 1 {
 		t.Fatalf("eventos codebase.warning = %+v", events)
 	}
-	p.ensureCodebaseState(context.Background(), reloaded, dir)
+	if err := p.ensureCodebaseState(context.Background(), reloaded, dir); err != nil {
+		t.Fatalf("ensureCodebaseState (idempotente): %v", err)
+	}
 	if events := codebaseWarningsEvents(t, cfg, run.ID); len(events) != 1 {
 		t.Fatalf("backfill reemitiu warning: %+v", events)
 	}

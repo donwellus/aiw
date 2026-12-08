@@ -177,7 +177,9 @@ func (p *Pipeline) MergeRun(ctx context.Context, runID string) (*RunState, error
 		return nil, err
 	}
 	dir := p.runDir(run)
-	p.ensureCodebaseState(ctx, run, dir)
+	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
+		return nil, err
+	}
 	mode, err := p.ensureDeliveryMode(run, dir)
 	if err != nil {
 		return nil, err
@@ -207,7 +209,9 @@ func (p *Pipeline) MergeLocal(ctx context.Context, runID string) (*RunState, err
 	}
 	dir := p.runDir(run)
 	// backfill de codebase ANTES de inferir o modo em runs antigas.
-	p.ensureCodebaseState(ctx, run, dir)
+	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
+		return nil, err
+	}
 	mode, err := p.ensureDeliveryMode(run, dir)
 	if err != nil {
 		return nil, err

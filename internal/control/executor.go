@@ -45,6 +45,10 @@ type Executor struct {
 	// operationRunner é uma seam de teste; em produção permanece nil.
 	operationRunner func(context.Context, *Operation) (map[string]any, error)
 
+	// deliveryPoller é uma seam de teste do PollDelivery; em produção permanece
+	// nil e usa pipeline.New(cfg).PollDelivery.
+	deliveryPoller func(context.Context, string) (*pipeline.DeliveryPollResult, error)
+
 	// cleanupHook recebe os run IDs que terminaram succeeded. O daemon liga a
 	// fila serializada de cleanup; nil desliga o gatilho de controle.
 	cleanupHook func(runID string)
@@ -329,6 +333,8 @@ func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[
 		return e.runMerge(ctx, operation)
 	case ActionSyncBranch:
 		return e.runSyncBranch(ctx, operation)
+	case ActionDeliveryPoll:
+		return e.runDeliveryPoll(ctx, operation)
 	default:
 		return nil, errors.New("ação de operação desconhecida: " + operation.Action)
 	}
@@ -630,20 +636,99 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 	if !completed {
 		return result, nil
 	}
+	if err := e.completeTaskRecord(run); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+// completeTaskRecord marca a tarefa da run como concluída no state.Store,
+// preferindo o registro ligado ao run e caindo para o ID externo da tarefa.
+func (e *Executor) completeTaskRecord(run *pipeline.RunState) error {
+	if run == nil {
+		return nil
+	}
 	if record, found := e.store.FindByRunID(run.ID); found {
 		record.Status = "succeeded"
 		record.RunID = run.ID
 		record.ContentHash = run.Task.ContentHash
-		if err := e.store.Put(record); err != nil {
-			return result, err
-		}
-	} else if record, found := e.store.FindByID(run.Task.ExternalID); found {
+		return e.store.Put(record)
+	}
+	if record, found := e.store.FindByID(run.Task.ExternalID); found {
 		record.Status = "succeeded"
 		record.RunID = run.ID
 		record.ContentHash = run.Task.ContentHash
-		if err := e.store.Put(record); err != nil {
+		return e.store.Put(record)
+	}
+	return nil
+}
+
+// runDeliveryPoll executa a passagem leve periódica de uma run delegated. A
+// operação é succeeded mesmo quando a run segue paused; apenas erros reais
+// finalizam a operação como failed.
+func (e *Executor) runDeliveryPoll(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if err := ValidateRunID(operation.RunID); err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	poller := e.deliveryPoller
+	if poller == nil {
+		p := pipeline.New(e.cfg)
+		poller = p.PollDelivery
+	}
+	poll, err := poller(ctx, operation.RunID)
+	if err != nil {
+		result := deliveryPollResultMap(operation.RunID, poll)
+		if result["result"] == "" {
+			result["result"] = pipeline.DeliveryPollError
+		}
+		return result, err
+	}
+	if poll == nil {
+		return nil, errors.New("passagem de delivery não retornou resultado")
+	}
+	result := deliveryPollResultMap(operation.RunID, poll)
+	if poll.Skipped {
+		return result, nil
+	}
+	if poll.RunStatus == "succeeded" {
+		run, loadErr := pipeline.LoadRun(e.cfg, operation.RunID)
+		if loadErr != nil {
+			return result, loadErr
+		}
+		if err := e.completeTaskRecord(run); err != nil {
 			return result, err
 		}
 	}
 	return result, nil
+}
+
+func deliveryPollResultMap(runID string, poll *pipeline.DeliveryPollResult) map[string]any {
+	result := map[string]any{
+		"run_id":             runID,
+		"task_id":            "",
+		"status":             "",
+		"result":             "",
+		"reason":             "",
+		"pr_url":             "",
+		"delivery_status":    "",
+		"merged":             false,
+		"auto_merge_enabled": false,
+		"next_poll_at":       time.Time{},
+	}
+	if poll == nil {
+		return result
+	}
+	result["task_id"] = poll.TaskID
+	result["status"] = poll.RunStatus
+	if poll.Skipped {
+		result["status"] = "skipped"
+	}
+	result["result"] = poll.Result
+	result["reason"] = poll.Reason
+	result["pr_url"] = poll.PRURL
+	result["delivery_status"] = poll.DeliveryStatus
+	result["merged"] = poll.Merged
+	result["auto_merge_enabled"] = poll.AutoMergeEnabled
+	result["next_poll_at"] = poll.NextPollAt
+	return result
 }

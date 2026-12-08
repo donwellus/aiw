@@ -1029,3 +1029,72 @@ func TestDefaultConfigYAMLIncludesLinearAssignee(t *testing.T) {
 		t.Fatalf("DefaultConfigYAML inválido: %v", err)
 	}
 }
+
+func TestDeliveryPollInterval(t *testing.T) {
+	load := func(extra string) (*Config, error) {
+		root := t.TempDir()
+		path := filepath.Join(root, DefaultConfigPath)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+` + extra
+		if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load(root, "")
+	}
+
+	cfg, err := load("  merge: delegated\n")
+	if err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	if cfg.Delivery.PollInterval != nil {
+		t.Fatalf("PollInterval deveria ser nil no default: %+v", cfg.Delivery.PollInterval)
+	}
+	if got := cfg.Delivery.PollIntervalValue(); got != 5*time.Minute {
+		t.Fatalf("PollIntervalValue default = %s", got)
+	}
+
+	cfg, err = load("  poll_interval: 0\n")
+	if err != nil {
+		t.Fatalf("zero: %v", err)
+	}
+	if cfg.Delivery.PollInterval == nil || cfg.Delivery.PollIntervalValue() != 0 {
+		t.Fatalf("poll_interval 0 = %+v", cfg.Delivery.PollInterval)
+	}
+
+	cfg, err = load("  poll_interval: 30s\n")
+	if err != nil {
+		t.Fatalf("30s: %v", err)
+	}
+	if got := cfg.Delivery.PollIntervalValue(); got != 30*time.Second {
+		t.Fatalf("poll_interval 30s = %s", got)
+	}
+
+	if _, err := load("  poll_interval: -1s\n"); err == nil || !strings.Contains(err.Error(), "delivery.poll_interval") {
+		t.Fatalf("negativo deveria falhar com delivery.poll_interval: %v", err)
+	}
+
+	parsed, err := ParseBytes(t.TempDir(), []byte(`engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  poll_interval: -1s
+`))
+	if err == nil || !strings.Contains(err.Error(), "delivery.poll_interval") {
+		t.Fatalf("ParseBytes negativo = %v", err)
+	}
+	_ = parsed
+}

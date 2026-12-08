@@ -307,10 +307,6 @@ func (s *reviewTestSource) ReplyPullRequestFeedback(_ context.Context, _ source.
 }
 
 func TestDelegatedPRCreationReturnsPending(t *testing.T) {
-	reviewer := &reviewTestSource{review: source.PullRequestReview{
-		Decision: "CHANGES_REQUESTED",
-		Feedback: []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "ajuste"}},
-	}}
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -328,7 +324,9 @@ func TestDelegatedPRCreationReturnsPending(t *testing.T) {
 		return prStatus{}, errors.New("pipeline não deveria consultar CI na abertura")
 	}}
 	p.CheckProvider = stub
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return nil, errors.New("reviewer não deveria ser chamado na abertura do PR")
+	}
 
 	res, err := p.Run(context.Background(), task, ref, "", Options{AutoApprove: true, DisableWriteBack: true})
 	if !errors.Is(err, ErrDeliveryPending) || res == nil || res.Status != "paused" {
@@ -422,7 +420,9 @@ func TestDelegatedChangesRequestedProcessesFeedback(t *testing.T) {
 		Decision: "CHANGES_REQUESTED",
 		Feedback: []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "ajuste pequeno", Author: "reviewer"}},
 	}}
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
 	p.CheckProvider = stub
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "CHANGES_REQUESTED"}
 	err := p.MergePR(context.Background(), run.ID)
@@ -608,7 +608,9 @@ func TestDelegatedRequireExternalReviewApprovedArms(t *testing.T) {
 	cfg.Delivery.RequireCI = boolPtr(true)
 	cfg.Delivery.RequiredChecks = []string{"verify"}
 	reviewer := &reviewTestSource{review: source.PullRequestReview{Decision: "APPROVED"}}
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
 	stub.Status = prStatus{
 		State:          "OPEN",
 		Mergeable:      "MERGEABLE",
@@ -683,7 +685,9 @@ func TestDelegatedArmedButUnapprovedStaysReview(t *testing.T) {
 func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-open-non-resume")
 	cfg.Delivery.ExternalReview = "require"
-	p.Sources = netTestOpener{err: errors.New("reviewer não deveria ser aberto sem resume")}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return nil, errors.New("reviewer não deveria ser aberto sem resume")
+	}
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 
 	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, nil, nil)
@@ -856,7 +860,9 @@ func TestManualResumeProcessesExternalFeedback(t *testing.T) {
 			{ID: "thread:91", Kind: "thread-comment", Body: "comentário na linha", Author: "reviewer"},
 		},
 	}}
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
 	stub.Status.ReviewDecision = "CHANGES_REQUESTED"
 
 	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
@@ -913,5 +919,99 @@ func TestManualResumeMergedPRReconciles(t *testing.T) {
 	event := lastEvent(t, cfg.Root, run.ID, "delivery.merged")
 	if event["pr_url"] != run.PRURL {
 		t.Fatalf("evento delivery.merged = %+v", event)
+	}
+}
+
+func TestMergePRMergedWritesBack(t *testing.T) {
+	p, cfg, run, seam, stub := newMergeModeFixture(t, "manual", "run-manual-merged-writeback")
+	src := &pollWriteBackSource{}
+	p.Sources = netTestOpener{src: src}
+	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE"}
+	run.Delivery.NextPollAt = time.Now().Add(5 * time.Minute).UTC()
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.MergePR(context.Background(), run.ID); err != nil {
+		t.Fatalf("MergePR: %v", err)
+	}
+	if src.markDoneCount() != 1 {
+		t.Fatalf("MarkDone chamado %d vez(es)", src.markDoneCount())
+	}
+	if len(seam.mergeCalls()) != 0 {
+		t.Fatalf("manual não deveria chamar gh pr merge: %+v", seam.mergeCalls())
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "succeeded" || !loaded.PRMerged {
+		t.Fatalf("run = %+v", loaded)
+	}
+	if loaded.Delivery == nil || !loaded.Delivery.NextPollAt.IsZero() {
+		t.Fatalf("next_poll_at deveria ser zero: %+v", loaded.Delivery)
+	}
+	lastEvent(t, cfg.Root, run.ID, "writeback.done")
+}
+
+func TestMergePRDelegatedMergedWritesBack(t *testing.T) {
+	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-merged-writeback")
+	src := &pollWriteBackSource{}
+	p.Sources = netTestOpener{src: src}
+	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE"}
+	if err := p.MergePR(context.Background(), run.ID); err != nil {
+		t.Fatalf("MergePR: %v", err)
+	}
+	if src.markDoneCount() != 1 {
+		t.Fatalf("MarkDone chamado %d vez(es)", src.markDoneCount())
+	}
+	if len(seam.mergeCalls()) != 0 {
+		t.Fatalf("PR já MERGED não deveria chamar gh pr merge: %+v", seam.mergeCalls())
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "succeeded" || !loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusMerged {
+		t.Fatalf("run = %+v %+v", loaded, loaded.Delivery)
+	}
+}
+
+func TestRunPipelineSuccessClearsNextPoll(t *testing.T) {
+	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	run := &RunState{
+		ID:           "run-next-poll-success",
+		Task:         *task,
+		Source:       task.Source,
+		Ref:          ref,
+		Repo:         filepath.Join(cfg.Root, "demo"),
+		Worktree:     t.TempDir(),
+		Branch:       "aiw/run-next-poll-success",
+		Status:       "running",
+		Stage:        "done",
+		DeliveryMode: DeliveryModeLocal,
+		Delivery:     &DeliveryState{Status: DeliveryStatusMerged, NextPollAt: time.Now().Add(time.Minute).UTC()},
+		Gates:        map[string]string{},
+		Artifacts:    map[string]string{},
+	}
+	for _, name := range stageOrder {
+		run.Stages = append(run.Stages, StageState{Name: name, Status: "done"})
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	if _, err := p.runPipeline(context.Background(), run, Options{DisableWriteBack: true}); err != nil {
+		t.Fatalf("runPipeline: %v", err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "succeeded" {
+		t.Fatalf("status = %q", loaded.Status)
+	}
+	if loaded.Delivery == nil || !loaded.Delivery.NextPollAt.IsZero() {
+		t.Fatalf("next_poll_at deveria ser zero: %+v", loaded.Delivery)
 	}
 }

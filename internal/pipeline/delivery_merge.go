@@ -278,7 +278,7 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 		if err := p.markAutoMergeEnabled(run, method, at, emit); err != nil {
 			return delegatedOutcome{}, err
 		}
-		return delegatedOutcome{AutoMergeEnabled: true}, nil
+		return delegatedOutcome{AutoMergeEnabled: true, Result: DeliveryPollAutoMerge, Reason: "auto-merge já armado no host"}, nil
 	}
 
 	method := p.mergeMethod()
@@ -296,7 +296,7 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 				if _, recordErr := p.recordPRMerged(run, reread); recordErr != nil {
 					return delegatedOutcome{}, recordErr
 				}
-				return delegatedOutcome{Merged: true, AutoMergeEnabled: true}, nil
+				return delegatedOutcome{Merged: true, AutoMergeEnabled: true, Result: DeliveryPollMerged, Reason: "PR mergeado pelo host"}, nil
 			}
 			if reread.AutoMergeRequest != nil {
 				observed := firstNonEmpty(
@@ -309,11 +309,11 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 				if markErr := p.markAutoMergeEnabled(run, observed, at, emit); markErr != nil {
 					return delegatedOutcome{}, markErr
 				}
-				return delegatedOutcome{AutoMergeEnabled: true}, nil
+				return delegatedOutcome{AutoMergeEnabled: true, Result: DeliveryPollAutoMerge, Reason: "auto-merge já armado no host"}, nil
 			}
 		}
 		p.ensurePRReview(run)
-		return delegatedOutcome{}, fmt.Errorf("%w: %v", ErrDeliveryPending, classified)
+		return delegatedOutcome{Result: DeliveryPollChecksFailed, Reason: strings.TrimSpace(classified.Error())}, fmt.Errorf("%w: %v", ErrDeliveryPending, classified)
 	}
 
 	if err := p.markAutoMergeEnabled(run, method, time.Now().UTC(), true); err != nil {
@@ -325,10 +325,10 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 			if _, recordErr := p.recordPRMerged(run, reread); recordErr != nil {
 				return delegatedOutcome{}, recordErr
 			}
-			return delegatedOutcome{Merged: true, AutoMergeEnabled: true}, nil
+			return delegatedOutcome{Merged: true, AutoMergeEnabled: true, Result: DeliveryPollMerged, Reason: "PR mergeado pelo host"}, nil
 		}
 	}
-	return delegatedOutcome{AutoMergeEnabled: true}, nil
+	return delegatedOutcome{AutoMergeEnabled: true, Result: DeliveryPollAutoMerge, Reason: "auto-merge armado"}, nil
 }
 
 // deliverPR é o dispatch de entrega por modo para delivery.mode: pr.

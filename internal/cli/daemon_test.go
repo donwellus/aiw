@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestResolveControlWorkers(t *testing.T) {
@@ -44,5 +47,44 @@ func TestResolveControlWorkersMessage(t *testing.T) {
 	_, err := resolveControlWorkers(true, 0, 1)
 	if err == nil || !strings.Contains(err.Error(), "--control-workers precisa ser >= 1") {
 		t.Fatalf("mensagem inesperada: %v", err)
+	}
+}
+
+func TestRunDeliveryPollLoop(t *testing.T) {
+	var ticks atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runDeliveryPollLoop(ctx, 5*time.Millisecond, func() { ticks.Add(1) })
+	}()
+	deadline := time.After(2 * time.Second)
+	for ticks.Load() < 2 {
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatalf("ticks = %d; esperado tick imediato + periódico", ticks.Load())
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("loop não encerrou após cancelamento")
+	}
+}
+
+func TestRunDeliveryPollLoopDisabled(t *testing.T) {
+	calls := 0
+	runDeliveryPollLoop(context.Background(), 0, func() { calls++ })
+	runDeliveryPollLoop(context.Background(), -time.Second, func() { calls++ })
+	runDeliveryPollLoop(context.Background(), time.Minute, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runDeliveryPollLoop(ctx, time.Minute, func() { calls++ })
+	if calls != 0 {
+		t.Fatalf("calls = %d; esperado 0", calls)
 	}
 }

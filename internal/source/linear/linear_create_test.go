@@ -90,8 +90,11 @@ func TestCapsCreate(t *testing.T) {
 	if !caps.Create {
 		t.Fatal("Caps().Create deveria ser true")
 	}
-	if caps.Attachments || caps.Dependencies {
-		t.Fatalf("attachments/dependencies deveriam ser false: %+v", caps)
+	if !caps.Dependencies {
+		t.Fatal("Caps().Dependencies deveria ser true")
+	}
+	if caps.Attachments {
+		t.Fatalf("attachments deveria ser false: %+v", caps)
 	}
 	if !caps.Comments || !caps.Pagination || !caps.WriteBack {
 		t.Fatalf("caps de leitura/write-back deveriam estar ativos: %+v", caps)
@@ -382,14 +385,22 @@ func TestCreateTaskRejectsAttachments(t *testing.T) {
 }
 
 func TestCreateTaskBodyHasNoDependencyBlock(t *testing.T) {
-	collector, server := newCreateServer(t, nil)
+	collector, server := newCreateServer(t, func(s *linearServer) {
+		s.issueNodes = []linearIssueNode{{
+			ID:         "uuid-eng-70",
+			Identifier: "ENG-70",
+			Title:      "Dependência",
+			State:      linearNamed{Name: "Todo"},
+			StateType:  "unstarted",
+		}}
+	})
 	driver := newTestDriverWithConfig(t, server, nil)
 	draft := source.TaskDraft{
 		Title:       "Fase 2",
 		Description: "Contexto da fase.",
 		Acceptance:  []string{"Funciona."},
 		Pending:     []string{"repo"},
-		DependsOn:   []string{"72"},
+		DependsOn:   []string{"#ENG-70"},
 	}
 	if _, err := driver.CreateTask(context.Background(), draft); err != nil {
 		t.Fatal(err)
@@ -404,10 +415,13 @@ func TestCreateTaskBodyHasNoDependencyBlock(t *testing.T) {
 			t.Fatalf("description sem %q:\n%s", want, body)
 		}
 	}
-	for _, forbidden := range []string{"aiw:depends-on", "## Dependências", "#72"} {
+	for _, forbidden := range []string{"aiw:depends-on", "## Dependências", "#ENG-70"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("description contém %q:\n%s", forbidden, body)
 		}
+	}
+	if got := collector.count("mutation CreateIssueRelation("); got != 1 {
+		t.Fatalf("CreateIssueRelation = %d, esperado 1", got)
 	}
 }
 
@@ -563,5 +577,146 @@ func TestCreateTaskCachesTeamMeta(t *testing.T) {
 	}
 	if got := collector.countIssueCreates(); got != 2 {
 		t.Fatalf("CreateIssue = %d, esperado 2", got)
+	}
+}
+
+func TestCreateTaskWithDependencies(t *testing.T) {
+	collector, server := newCreateServer(t, func(s *linearServer) {
+		s.issueNodes = []linearIssueNode{
+			dependencyNode("uuid-eng-70", "ENG-70", "Todo", "unstarted"),
+			dependencyNode("uuid-eng-71", "ENG-71", "Todo", "unstarted"),
+		}
+	})
+	driver := newTestDriverWithConfig(t, server, nil)
+	draft := baseDraft()
+	draft.DependsOn = []string{"#ENG-70", "ENG-71", "eng-70"}
+
+	task, err := driver.CreateTask(context.Background(), draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.DependsOn != nil {
+		t.Fatalf("DependsOn do retorno deveria ser nil: %v", task.DependsOn)
+	}
+	inputs := collector.relationCreateInputsSnapshot()
+	if len(inputs) != 2 {
+		t.Fatalf("CreateIssueRelation = %d, esperado 2", len(inputs))
+	}
+	wantBlockers := []string{"uuid-eng-70", "uuid-eng-71"}
+	for index, input := range inputs {
+		if input["issueId"] != wantBlockers[index] {
+			t.Fatalf("input[%d].issueId = %v, esperado %q", index, input["issueId"], wantBlockers[index])
+		}
+		if input["relatedIssueId"] != "uuid-created" {
+			t.Fatalf("input[%d].relatedIssueId = %v", index, input["relatedIssueId"])
+		}
+		if input["type"] != "blocks" {
+			t.Fatalf("input[%d].type = %v", index, input["type"])
+		}
+	}
+	body, _ := collector.issueInput(t)["description"].(string)
+	for _, forbidden := range []string{"aiw:depends-on", "## Dependências", "#ENG-70"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("description contém %q:\n%s", forbidden, body)
+		}
+	}
+}
+
+func TestCreateTaskDependencyValidationFailsBeforeIssueCreate(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*linearServer)
+		deps    []string
+		wantErr []string
+	}{
+		{
+			name:    "dependência inexistente",
+			deps:    []string{"ENG-404"},
+			wantErr: []string{"ENG-404", "não encontrada ou sem acesso"},
+		},
+		{
+			name: "erro de permissão no lookup",
+			mutate: func(s *linearServer) {
+				s.issueLookupErrors = map[string]string{"ENG-500": "permissão negada"}
+			},
+			deps:    []string{"ENG-500"},
+			wantErr: []string{"ENG-500", "não encontrada ou sem acesso", "permissão negada"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			collector, server := newCreateServer(t, func(s *linearServer) {
+				s.issueNodes = []linearIssueNode{dependencyNode("uuid-eng-70", "ENG-70", "Todo", "unstarted")}
+				if tc.mutate != nil {
+					tc.mutate(s)
+				}
+			})
+			driver := newTestDriverWithConfig(t, server, nil)
+			draft := baseDraft()
+			draft.DependsOn = tc.deps
+			task, err := driver.CreateTask(context.Background(), draft)
+			if err == nil {
+				t.Fatal("esperava erro")
+			}
+			if task != nil {
+				t.Fatalf("task deveria ser nil: %+v", task)
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("erro = %q, esperado conter %q", err.Error(), want)
+				}
+			}
+			if got := collector.countIssueCreates(); got != 0 {
+				t.Fatalf("CreateIssue = %d, esperado 0", got)
+			}
+			if got := collector.countRelationCreates(); got != 0 {
+				t.Fatalf("CreateIssueRelation = %d, esperado 0", got)
+			}
+			if got := collector.count("query TeamCreateMeta"); got != 0 {
+				t.Fatalf("TeamCreateMeta = %d, esperado 0", got)
+			}
+			if got := collector.countLabelCreates(); got != 0 {
+				t.Fatalf("CreateIssueLabel = %d, esperado 0", got)
+			}
+		})
+	}
+}
+
+func TestCreateTaskRelationFailureRollsBack(t *testing.T) {
+	collector, server := newCreateServer(t, func(s *linearServer) {
+		s.issueNodes = []linearIssueNode{
+			dependencyNode("uuid-eng-70", "ENG-70", "Todo", "unstarted"),
+			dependencyNode("uuid-eng-71", "ENG-71", "Todo", "unstarted"),
+		}
+		s.relationCreateFailAt = 2
+	})
+	driver := newTestDriverWithConfig(t, server, nil)
+	draft := baseDraft()
+	draft.DependsOn = []string{"ENG-70", "ENG-71"}
+
+	task, err := driver.CreateTask(context.Background(), draft)
+	if err == nil {
+		t.Fatal("esperava erro")
+	}
+	if task != nil {
+		t.Fatalf("task deveria ser nil: %+v", task)
+	}
+	for _, want := range []string{"ENG-123", "ENG-71", "falha ao criar relação"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("erro = %q, esperado conter %q", err.Error(), want)
+		}
+	}
+	if got := collector.countIssueCreates(); got != 1 {
+		t.Fatalf("CreateIssue = %d, esperado 1", got)
+	}
+	if got := collector.countRelationCreates(); got != 2 {
+		t.Fatalf("CreateIssueRelation = %d, esperado 2", got)
+	}
+	ids := collector.relationDeleteIDsSnapshot()
+	if len(ids) != 1 || ids[0] != "rel-created-1" {
+		t.Fatalf("DeleteIssueRelation = %v, esperado [rel-created-1]", ids)
+	}
+	if got := collector.count("mutation DeleteIssue("); got != 0 {
+		t.Fatalf("issue criada não deveria ser apagada: %d", got)
 	}
 }

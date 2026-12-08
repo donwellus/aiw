@@ -191,7 +191,7 @@ aiw resume <run-id>
 | `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>] [--width N]` | relatório read-only de todas as tarefas, custos, claims e alertas |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
-| `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado; em `delegated` processa review/CI e arma o auto-merge nativo |
+| `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado; em `delegated` força uma passagem de review/CI e arma o auto-merge nativo (o daemon também faz essa passagem periodicamente) |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
 | `aiw cancel <run-id>` | cancela uma run em andamento/pausada/needs_input |
 | `aiw approve <run-id> <gate>` | aprova `intake`, `spec` ou `plan` |
@@ -361,13 +361,18 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   libera uma issue `manual` no próximo ciclo; uma política `deny` continua
   negando mesmo com o label.
 - `aiw_set_dependencies` define dependências na mesma source. GitHub usa
-  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
-  O estado local (`depends_on`, `blocked_by` e status) é atualizado
+  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter;
+  Linear grava relações nativas `blocks` (visíveis como “Blocked by”), inclusive
+  em `create_issue` com `depends_on`. Só relações `blocks` são gerenciadas;
+  `related`, `duplicate` e `similar` não são tocadas, e relações `blocks`
+  criadas manualmente no Linear viram `depends_on` da tarefa. O estado local
+  (`depends_on`, `blocked_by` e status) é atualizado
   imediatamente e de forma atômica, sem esperar a próxima coleta; o bucket
   `blocked` do `aiw_situation` já reflete a mudança.
   Tasks bloqueadas aparecem em `blocked` no `aiw_situation` e são liberadas
   automaticamente quando a dependência conclui (GitHub: run succeeded/PR
-  mergeado; folder: `done_dir`/succeeded). O hold continua sendo pausa manual.
+  mergeado; folder: `done_dir`/succeeded; Linear: `tasks.done_state` ou estado
+  com `type: completed`, nunca `canceled`). O hold continua sendo pausa manual.
 - Antes de retomar runs pré-implementação, o AIW verifica se o worktree contém
   a base atual. Se estiver atrasado, faz fetch/merge da base, registra
   `base_sync` e continua sem intervenção humana. Conflitos em requisitos,
@@ -446,18 +451,21 @@ implement → test → review
 - Com modo resolvido `pr`, o comportamento vem de `delivery.merge`:
   - `auto`: o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável (comportamento síncrono);
   - `manual`: o worker abre o PR, marca `manual_review` e retorna pendente; o review/merge acontece no host. `resume` processa feedback/CI, e `aiw merge` apenas reconcilia um PR já `MERGED`;
-  - `delegated`: o worker abre o PR, marca `pr_review` e retorna pendente — sem esperar review humano nem CI. Em `resume`/`aiw merge`, o AIW processa feedback externo, conflito e CI e, com `reviewDecision: APPROVED`, `MERGEABLE` e checks obrigatórios verdes (quando `require_ci`), habilita o auto-merge nativo com `gh pr merge <url> --auto --<method>` e deixa o host concluir. O AIW nunca faz merge direto nesse modo, usa `--admin` ou bypassa branch protection.
-- Em `delegated`, `external_review: consume|require` continua sendo consultado em `resume`/`aiw merge`, mas a aprovação que libera o auto-merge vem sempre de `reviewDecision: APPROVED` no host.
+  - `delegated`: o worker abre o PR, marca `pr_review` e retorna pendente — sem esperar review humano nem CI. O daemon contínuo faz uma passagem leve a cada `delivery.poll_interval` (default `5m`; `0` desliga): processa feedback externo, conflito e CI e, com `reviewDecision: APPROVED`, `MERGEABLE` e checks obrigatórios verdes (quando `require_ci`), habilita o auto-merge nativo com `gh pr merge <url> --auto --<method>` e deixa o host concluir. Quando o host mergeia, a passagem seguinte conclui a run com write-back. `resume`/`aiw merge` apenas forçam uma passagem imediata. O AIW nunca faz merge direto nesse modo, usa `--admin` ou bypassa branch protection.
+- Em `delegated`, `external_review: consume|require` continua sendo consultado na passagem periódica e em `resume`/`aiw merge`, mas a aprovação que libera o auto-merge vem sempre de `reviewDecision: APPROVED` no host.
+- O review externo é lido e respondido no **host do codebase GitHub**, não na source da tarefa: `consume|require` funciona com qualquer source (Linear, Jira, Trello, folder) desde que o codebase seja GitHub. Com codebase `local`/`unsupported`, esses modos são erro de configuração detectado em `Run`/`Resume`/`MergePR` e no `aiw doctor`; configure `codebase.remote` de um repositório GitHub ou use `external_review: ignore`.
 - O PR gera `delivery.external_id`/`delivery.status=pr_open`; o PR guard impede que uma nova run seja criada para uma issue que já tem PR aberto.
 - `aiw merge <run-id>` adota PRs existentes ou executa a integração local. Em `auto`, faz o merge direto; em `manual`, só reconcilia PR `MERGED` (PR aberto retorna erro claro); em `delegated`, arma/reconhece o auto-merge e mantém a task pendente até o host mergear. `succeeded` só é gravado quando `run.Status == succeeded`, `run.PRMerged` ou `delivery.Status == merged`.
 - O tracker não decide a entrega: uma task `folder`, `linear` ou `jira` com codebase GitHub em `mode: pr` abre PR; `local` entrega local mesmo sem provider GitHub e `none` não entrega.
 - CI falhou, conflito ou PR não mergeável → a etapa de delivery resolve conflitos automaticamente; nada é mergeado sem `--admin`.
 - Conflito de merge é resolvido no mesmo loop do review externo, com merge da base na branch, corretor dedicado, testes e push; `spec.md`/`plan.md`/intake pausam para decisão humana.
+- No `auto`, a detecção de bots cobre `author.is_bot` do `gh` e logins com sufixo `[bot]`; revisores de App sem esses marcadores podem aparecer como candidatos.
 - O merge é serializado por repositório (`merge_concurrency`, default 1). O merge usa `Closes #N`; a issue fecha no merge.
 - `external_review` aceita `ignore`, `consume` ou `require`:
   - `ignore`: não lê reviews externos (padrão solo);
   - `consume`: processa `CHANGES_REQUESTED`/threads/comentários e espera o revisor liberar quando houver pedido de mudança;
   - `require`: além de processar, só mergeia com `reviewDecision: APPROVED`.
+  - `consume`/`require` exige codebase GitHub, independentemente da source da tarefa; codebase `local`/`unsupported` é erro de configuração.
 - O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana.
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. Respostas do aiw levam um marcador oculto e não são reinjetadas.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
@@ -468,14 +476,19 @@ implement → test → review
 - Após implementação, a base é sincronizada também em `implement/test/review/deliver`; em `deliver` o resultado é refletido no PR via push ou `update-branch`, gerando novo CI. Worktree sujo apenas registra `base.sync.skipped` e o `deliver` sincroniza após o commit.
 
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
-- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.status` nas transições (incluindo `pr_review` e `auto_merge_enabled`), `delivery.auto_merge_enabled` ao armar e `delivery.merged`/`pr.merged` na reconciliação do merge.
+- A passagem periódica é leve: não faz o sync preventivo de base (`syncBaseIfNeeded`/`ensureBaseInBranch`) nem o push decorrente dele. Ela mantém a mesma `resume_policy` do `resume` e pode resolver conflito real, aplicar `update-branch`/rerun e corrigir CI/review externo — ações que podem dar push como resposta observada, não como sync preventivo.
+- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.status` nas transições (incluindo `pr_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada (com `result`/`reason`), `delivery.auto_merge_enabled` ao armar e `delivery.merged`/`pr.merged` na reconciliação do merge.
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
+- Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
+- Falha ao pedir review nunca bloqueia a entrega: fica como aviso no log e evento `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`; o PR permanece aberto e a run segue o fluxo normal. No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa correspondência exata de diretório dos arquivos alterados, conta cada revisor uma vez por PR, exclui autor/bots (`is_bot` ou sufixo `[bot]`) e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou `auto count=N exemplos=...`; seleção inconclusiva (sem `gh`, remote não GitHub, erro de consulta) vira aviso, nunca falha.
 
 Limitações desta versão:
 
-- Em `delivery.merge: auto`, o worker fica ocupado enquanto aguarda CI/merge. Em `delegated`, a abertura e a passagem de review não bloqueiam o worker: a retomada é por `resume`, daemon ou `aiw merge`, sem webhooks.
+- Em `delivery.merge: auto`, o worker fica ocupado enquanto aguarda CI/merge. Em `delegated`, a abertura e a passagem de review não bloqueiam o worker: o daemon contínuo faz a passagem periódica a cada `delivery.poll_interval` (default `5m`; `0` desliga) e conclui quando o host mergeia, sem webhooks. Sem daemon, `resume`/`aiw merge` forçam uma passagem; com `poll_interval: 0`, a run depende de ação manual.
 - Conflitos de merge pausam; não há rebase automático nem merge queue avançada.
-- Review externo síncrono no worker e espera de aprovação humana ocupam o slot de delivery apenas em `auto`; `delegated` não faz polling na passagem, mas a task só conclui quando o host mergear e exigir uma nova passagem.
+- Review externo síncrono no worker e espera de aprovação humana ocupam o slot de delivery apenas em `auto`; `delegated` avança pela passagem periódica do daemon e só conclui quando o host mergear.
 - `delegated` depende de GitHub (auto-merge nativo e `reviewDecision`); a branch protection/ruleset com required reviews é responsabilidade do host. Não há contagem própria de approvals nem `--admin`/bypass.
 - Conflito de review externo com requisitos/spec/plano pausa a run; não há merge nem resposta automática nesse caso.
 - Conflitos de merge usam merge da base na branch, sem force-push; limite `conflict_max_rounds`.
@@ -535,7 +548,7 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - `/status` traz um resumo vivo (ciclos, totais por status, runs em andamento, claims); `/healthz` responde `ok`.
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
 - `aiw daemon pause` ativa o **modo idle**: o daemon para de coletar, mantém `/status`, `/healthz` e webhooks vivos e volta sozinho quando `aiw daemon unpause` (ou `aiw resume --all`) remove `.aiw/PAUSE`. `aiw daemon pause` não encerra o processo; para encerrar use `aiw daemon stop`.
-- Tarefas `paused`/`needs_input` ficam fora da fila até `resume` ou mudança de conteúdo.
+- Tarefas `paused`/`needs_input` ficam fora da fila até `resume` ou mudança de conteúdo. Exceção: runs `delivery.merge: delegated` em `pr_review`/`auto_merge_enabled` avançam pela passagem periódica do daemon (respeitando pausa global, drain, `PAUSE` da run e `aiw:hold`).
 - SIGINT para de coletar e pausa cada run no próximo boundary de estágio; o run fica `paused`, o claim é liberado e o daemon encerra. `--drain-timeout` limita estágios longos e o segundo SIGINT força o cancelamento. SIGTERM é cancelamento imediato (usado por `--force`).
 - `--pause-poll` (default 10s) controla a checagem da pausa global no `work` e no idle do daemon.
 - **Webhooks GitHub** (`--webhook-addr`): o endpoint `/webhooks/github` valida HMAC (`X-Hub-Signature-256`), deduplica por `X-GitHub-Delivery`, responde 202 e acorda o ciclo do daemon. O payload não vira task direto: o daemon reconsulta a issue via `gh`. Use HTTPS/reverse proxy ou túnel em dev; o polling continua como fallback. Requer `webhook_secret_env` (default `GITHUB_WEBHOOK_SECRET`).
@@ -813,6 +826,9 @@ delivery:
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
+  poll_interval: 5m            # 0 desliga; default 5m
+  reviewers: []                # lista de logins de usuários ou auto; times são rejeitados
+  reviewers_count: 2           # só no auto; default 2
 
 cleanup:
   enabled: false               # automação desligada por default
@@ -894,6 +910,8 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
   em execução ainda usa o hash antigo.
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
+  incluindo `delivery.reviewers` (escalar `auto` ou lista de logins) e
+  `delivery.reviewers_count`,
   `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` e
@@ -1068,10 +1086,19 @@ aiw daemon --source linear --interval 60s
   ```
 
   O corpo enviado vem de descrição + `## Critérios de aceite` +
-  `## Campos pendentes`; dependências não são escritas no Linear.
+  `## Campos pendentes`; dependências são gravadas como relações nativas
+  `blocks` (“Blocked by”), fora do corpo.
 
-- Limitações: sem anexos (erro explícito no preview), `priority` é ignorada
-  (não é enviada nem devolvida) e dependências/relations não são suportadas.
+- Dependências (`Caps.Dependencies`): `depends_on` em `create_issue` e em
+  `aiw_set_dependencies` vira relação nativa `blocks` (a dependência bloqueia a
+  issue). Só `blocks` são gerenciadas; `related`, `duplicate` e `similar` não
+  são tocadas, e relações `blocks` criadas manualmente no Linear são lidas como
+  `depends_on`. Uma dependência é satisfeita quando a issue está em
+  `tasks.done_state` ou em estado com `type: completed`; `canceled` nunca
+  libera. Fases sequenciais e splits com `depends_on` funcionam sem hold manual.
+
+- Limitações: sem anexos (erro explícito no preview) e `priority` é ignorada
+  (não é enviada nem devolvida).
 
 #### Jira
 
@@ -1250,13 +1277,13 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - `tasks/` é local ao clone; daemon e conectores remotos (GitHub/Linear/Jira/Trello) cobrem o uso compartilhado.
 - `resume` retoma por estágio; loops parciais de teste/review são reexecutados.
 - Resposta inline de `needs_input` e refinamento de gates existem via MCP/coordenador; ainda não há comandos CLI dedicados.
-- Review externo exige token com permissão de leitura/escrita no PR e ocupa o worker enquanto aguarda aprovação.
+- Review externo exige codebase GitHub (não apenas a source da tarefa) e ocupa o worker enquanto aguarda aprovação; `consume|require` com codebase `local`/`unsupported` é erro de configuração.
 - Runs antigas com PR aberto precisam de `aiw merge` ou reconciliação; o guard só age nas coletas novas.
 - Auto-merge valida CI pelo aiw porque o repo de exemplo não tem branch protection; não usa `--admin`.
 - Prioridade e notificações proativas ainda não estão expostas ao coordenador;
   dependências são same-source. Sincronização automática de base é limitada a
   estágios pré-implementação com worktree limpo.
-- Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`).
+- Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`); runs `delegated` também têm a passagem periódica do daemon, e `resume` continua sendo o caminho explícito/pesado com sync de base.
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
 - Worktrees/branches locais podem ser removidos automaticamente após entrega merged com `cleanup.enabled: true` (ADR 055); sem isso, use `aiw clean`. Branches remotas/PRs não são apagadas.
 - O coordenador requer OpenCode; o `resume` assíncrono exige daemon ativo. Sem daemon, ele ainda consulta estado e executa ações síncronas; pode iniciar via `aiw_daemon_start` depois de confirmação. O daemon sempre usa a raiz/config do repositório principal; uma sessão aberta em worktree AIW é redirecionada para o repo principal.

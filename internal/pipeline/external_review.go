@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/donwellus/aiw/internal/codebase"
+	hostgithub "github.com/donwellus/aiw/internal/host/github"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/telemetry"
 	"github.com/donwellus/aiw/internal/worktree"
@@ -25,27 +27,37 @@ type externalVerdict struct {
 }
 
 func (p *Pipeline) externalReviewMode() string {
-	switch strings.ToLower(strings.TrimSpace(p.Cfg.Delivery.ExternalReview)) {
-	case "consume", "require":
-		return strings.ToLower(strings.TrimSpace(p.Cfg.Delivery.ExternalReview))
-	default:
-		return "ignore"
-	}
+	return codebase.ExternalReviewMode(p.Cfg)
 }
 
-func (p *Pipeline) externalReviewer(run *RunState) (source.PullRequestReviewer, error) {
+// externalReviewer resolve o reviewer pelo host do codebase, nunca pela source
+// da tarefa. O slug owner/repo vem de run.PRURL e, como fallback, do remote do
+// codebase.
+func (p *Pipeline) externalReviewer(ctx context.Context, run *RunState) (source.PullRequestReviewer, error) {
 	if p.externalReviewMode() == "ignore" {
 		return nil, nil
 	}
-	src, err := p.Sources.Open(run.Source)
-	if err != nil {
+	if err := codebase.ValidateExternalReviewMode(p.Cfg, run.CodebaseProvider); err != nil {
 		return nil, err
 	}
-	reviewer, ok := src.(source.PullRequestReviewer)
-	if !ok {
-		return nil, fmt.Errorf("fonte %s não suporta ingestão de review externo", run.Source)
+	if p.reviewerFn != nil {
+		return p.reviewerFn(run)
 	}
-	return reviewer, nil
+	slug, ok := hostgithub.SlugFromPullRequestURL(strings.TrimSpace(run.PRURL))
+	if !ok {
+		if remote := remoteEfetivo(run); remote != "" {
+			if raw, exists, err := worktree.RemoteURL(ctx, run.Repo, remote); err == nil && exists {
+				slug, ok = hostgithub.SlugFromRemote(raw)
+			}
+		}
+	}
+	if !ok {
+		return nil, fmt.Errorf(
+			"delivery.external_review: %s exige PR GitHub em run.PRURL ou codebase.remote GitHub (PRURL=%q)",
+			p.externalReviewMode(), run.PRURL,
+		)
+	}
+	return hostgithub.NewReviewer(slug, nil), nil
 }
 
 func (p *Pipeline) externalState(run *RunState) *ExternalReviewState {

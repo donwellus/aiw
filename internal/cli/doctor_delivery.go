@@ -13,6 +13,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
+	hostgithub "github.com/donwellus/aiw/internal/host/github"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -88,7 +89,7 @@ func delegatedDeliveryDiagnostics(ctx context.Context, cfg *config.Config, resol
 		}
 		return true, append(warnings, "não foi possível resolver o remote para o diagnóstico de delivery delegated: "+message)
 	}
-	slug, ok := githubSlugFromRemote(remoteURL)
+	slug, ok := hostgithub.SlugFromRemote(remoteURL)
 	if !ok {
 		return true, append(warnings, fmt.Sprintf(
 			"remote %q não é github.com; diagnóstico de delivery delegated inconclusivo",
@@ -214,44 +215,95 @@ func rulesetRequiredReviews(detail rulesetDetail) bool {
 	return false
 }
 
-// githubSlugFromRemote extrai owner/repo de URLs HTTPS, SSH e scp-like do
-// GitHub.
-func githubSlugFromRemote(raw string) (string, bool) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		return "", false
+// deliveryPollSummary descreve a passagem periódica de delivery configurada.
+func deliveryPollSummary(cfg *config.Config) string {
+	poll := cfg.Delivery.PollIntervalValue()
+	if poll <= 0 {
+		return "delivery.poll_interval: 0 (desligado)"
 	}
-	value = strings.TrimSuffix(value, "/")
-	value = strings.TrimSuffix(value, ".git")
+	return fmt.Sprintf("delivery.poll_interval: %s", poll)
+}
 
-	var host, pathPart string
-	switch {
-	case strings.Contains(value, "://"):
-		parsed, err := url.Parse(value)
+// externalReviewDiagnostic descreve a origem do reviewer externo e as
+// limitações detectadas no gh.
+type externalReviewDiagnostic struct {
+	Applicable bool
+	Reviewer   string
+	Mode       string
+	Warnings   []string
+}
+
+// externalReviewDiagnostics avalia, best-effort, o reviewer externo do host do
+// codebase: origem/modo, presença e autenticação do gh e permissões de leitura
+// de reviews e escrita em threads. Nunca incrementa failures.
+func externalReviewDiagnostics(ctx context.Context, cfg *config.Config, resolved codebase.Resolved) externalReviewDiagnostic {
+	mode := codebase.ExternalReviewMode(cfg)
+	if mode == "ignore" {
+		return externalReviewDiagnostic{}
+	}
+	diag := externalReviewDiagnostic{Applicable: true, Mode: mode}
+	if resolved.Provider != codebase.ProviderGitHub {
+		diag.Reviewer = "codebase " + resolved.Provider
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf(
+			"provider %s não suporta leitura/escrita de review; configure codebase.remote GitHub ou use delivery.external_review: ignore",
+			resolved.Provider,
+		))
+		return diag
+	}
+
+	remoteURL, ok, err := worktree.RemoteURL(ctx, resolved.Path, resolved.Remote)
+	if err != nil || !ok || strings.TrimSpace(remoteURL) == "" {
+		message := "remote não resolvido"
 		if err != nil {
-			return "", false
+			message = err.Error()
 		}
-		host = parsed.Hostname()
-		pathPart = parsed.Path
-	case strings.Contains(value, "@") && strings.Contains(value, ":"):
-		rest := value[strings.Index(value, "@")+1:]
-		colon := strings.Index(rest, ":")
-		if colon < 0 {
-			return "", false
-		}
-		host = rest[:colon]
-		pathPart = rest[colon+1:]
-	default:
-		return "", false
+		diag.Reviewer = "codebase github (remote=" + resolved.Remote + ")"
+		diag.Warnings = append(diag.Warnings, "não foi possível resolver owner/repo do codebase: "+message)
+		return diag
 	}
-	if !strings.EqualFold(host, "github.com") {
-		return "", false
+	slug, ok := hostgithub.SlugFromRemote(remoteURL)
+	if !ok {
+		diag.Reviewer = "codebase github (remote=" + resolved.Remote + ")"
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf(
+			"remote %q não é github.com; leitura/escrita de review inconclusiva",
+			remoteURL,
+		))
+		return diag
 	}
-	parts := strings.Split(strings.Trim(pathPart, "/"), "/")
-	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		return "", false
+	diag.Reviewer = "codebase github (" + slug + ")"
+
+	if _, err := exec.LookPath("gh"); err != nil {
+		diag.Warnings = append(diag.Warnings, "gh ausente; leitura/escrita de review inconclusiva")
+		return diag
 	}
-	return parts[0] + "/" + parts[1], true
+	if _, err := doctorRunGH(ctx, "auth", "status"); err != nil {
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf("gh não autenticado: %v", err))
+		return diag
+	}
+	data, err := doctorRunGH(ctx, "api", "repos/"+slug)
+	if err != nil {
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf("diagnóstico de review inconclusivo por API/rede em %s: %v", slug, err))
+		return diag
+	}
+	var payload struct {
+		Permissions struct {
+			Pull     bool `json:"pull"`
+			Push     bool `json:"push"`
+			Maintain bool `json:"maintain"`
+			Admin    bool `json:"admin"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf("diagnóstico de review inconclusivo: resposta inválida de %s", slug))
+		return diag
+	}
+	if !payload.Permissions.Pull {
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf("sem permissão de leitura de reviews em %s", slug))
+	}
+	if !payload.Permissions.Push && !payload.Permissions.Maintain && !payload.Permissions.Admin {
+		diag.Warnings = append(diag.Warnings, fmt.Sprintf("sem permissão de escrita para responder threads em %s", slug))
+	}
+	return diag
 }
 
 func doctorRunGH(ctx context.Context, args ...string) ([]byte, error) {

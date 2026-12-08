@@ -319,6 +319,8 @@ func TestAllowlistAccepts(t *testing.T) {
 		"delivery.external_reply":      "auto",
 		"delivery.resolve_conflicts":   "off",
 		"delivery.conflict_max_rounds": int64(1),
+		"delivery.reviewers":           "auto",
+		"delivery.reviewers_count":     int64(2),
 		"defaults.workers":             int64(3),
 		"defaults.budget_usd":          2.5,
 		"defaults.timeout":             "45m",
@@ -896,5 +898,41 @@ func TestPreviewRejectsInvalidTasksStateType(t *testing.T) {
 	cfg := writeConfigContent(t, t.TempDir(), tasksConfig)
 	if _, err := BuildPreview(cfg, nil, Patch{Set: map[string]any{"tasks.canceled_state": 123}}); err == nil || !strings.Contains(err.Error(), "esperado texto") {
 		t.Fatalf("erro = %v", err)
+	}
+}
+
+func TestConfigPreviewDeliveryPollInterval(t *testing.T) {
+	cfg := newTestConfig(t, "delivery:\n  mode: local\n")
+	store := newTestStore(t, cfg)
+	preview, err := BuildPreview(cfg, store, Patch{Set: map[string]any{"delivery.poll_interval": "5m"}})
+	if err != nil {
+		t.Fatalf("BuildPreview: %v", err)
+	}
+	if !strings.Contains(preview.Diff, "poll_interval") {
+		t.Fatalf("diff sem poll_interval:\n%s", preview.Diff)
+	}
+	// Sem daemon ativo, restart_required é false por definição.
+	if preview.RestartRequired {
+		t.Fatalf("restart_required sem daemon = %v", preview.RestartRequired)
+	}
+	if _, err := Apply(cfg, store, ApplyOptions{
+		PreviewID: preview.PreviewID,
+		Confirm:   true,
+		Reason:    "teste poll interval",
+		Origin:    OriginCLI,
+	}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reloaded, err := config.Load(cfg.Root, "")
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if got := reloaded.Delivery.PollIntervalValue(); got != 5*time.Minute {
+		t.Fatalf("poll_interval após apply = %s", got)
+	}
+
+	invalid := newTestConfig(t, "delivery:\n  mode: local\n")
+	if _, err := BuildPreview(invalid, nil, Patch{Set: map[string]any{"delivery.poll_interval": "-1s"}}); err == nil || !strings.Contains(err.Error(), "delivery.poll_interval") {
+		t.Fatalf("negativo deveria falhar com delivery.poll_interval: %v", err)
 	}
 }

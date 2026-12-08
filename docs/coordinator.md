@@ -248,7 +248,7 @@ Controle:
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
-| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source |
+| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
@@ -291,7 +291,9 @@ aiw_daemon_restart {confirm: true}
   fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
-- Allowlist: `delivery.*` operacional (exceto `delivery.mode`),
+- Allowlist: `delivery.*` operacional (exceto `delivery.mode`), incluindo
+  `delivery.reviewers` (escalar `auto` ou lista de logins) e
+  `delivery.reviewers_count`,
   `defaults.workers/budget_usd/timeout/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
@@ -476,8 +478,10 @@ estado geral.
    `aiw_create_issue {preview_id}`. Campos faltantes exigem
    `allow_incomplete=true` + `acknowledged_missing` exato.
 6. **Definir dependências**: use `depends_on` no draft e/ou
-   `aiw_set_dependencies {issue_id, depends_on}` na mesma source. Não use
-   `aiw:hold` para fases sequenciais.
+   `aiw_set_dependencies {issue_id, depends_on}` na mesma source. Com Linear, o
+   `depends_on` vira relação nativa `blocks` (visível como “Blocked by”) e fases
+   sequenciais funcionam sem `aiw:hold`. Não use `aiw:hold` para fases
+   sequenciais.
 7. **Atualizar dependentes**: aponte as issues dependentes para a fatia correta
    (ex.: #78 passa a depender de #81, #82 e #83), inclusive no corpo/comentário
    quando necessário, sem referências cross-source.
@@ -540,10 +544,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `folder` aceita labels no frontmatter, mas não adiciona/remove labels
   dinamicamente; a seção `## Campos pendentes` é o marcador universal.
 - Dependências são resolvidas na mesma source. GitHub usa o marcador
-  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
-  Uma dependência folder é satisfeita por `done_dir` ou estado `succeeded`;
-  GitHub exige run `succeeded` ou PR mergeado. O coordinator vê o bucket
-  `blocked` em `aiw_situation` e não precisa usar `aiw:hold` para fases.
+  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter;
+  Linear usa relações nativas `blocks` (visíveis como “Blocked by”), tanto em
+  `create_issue` com `depends_on` quanto em `aiw_set_dependencies`. Só relações
+  `blocks` são gerenciadas; `related`, `duplicate` e `similar` não são tocadas.
+  Relações `blocks` criadas manualmente no Linear também viram `depends_on` da
+  tarefa. Uma dependência folder é satisfeita por `done_dir` ou estado
+  `succeeded`; GitHub exige run `succeeded` ou PR mergeado; Linear é satisfeita
+  quando a issue está em `tasks.done_state` ou em um estado com `type:
+  completed`, e `canceled` **não** libera. O coordinator vê o bucket `blocked`
+  em `aiw_situation` e não precisa usar `aiw:hold` para fases.
 - Worktrees pré-implementação atrasados em relação à base são sincronizados
   automaticamente pelo AIW (`base_sync`). O coordinator não deve pedir
   cancelamento/rerun só por isso. Se `base_sync.status` for `conflict` ou o
@@ -587,14 +597,43 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   entrega. `delivery.pr` é legado de config e não controla runs existentes.
   `push_failed` mantém a task fora de done e pode ser tentado novamente.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
-  fica `auto_merge_enabled`, `PRMerged=false` e a task só vai para done quando o
-  host mergear e `resume`/`aiw_merge` reconciliar `delivery.Status=merged`.
+  fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
+  cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
+  auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
+  são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
+  responder busy e o coordinator deve aguardar a operação atual.
   `aiw_merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
   claro e nunca chama `gh pr merge`.
+- `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
+  passagem; `aiw:hold` e `PAUSE` da run impedem a passagem periódica.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
   estão ausentes ou quando a API está inconclusiva.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa: funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, esses modos são erro de configuração (detectado em
+  `Run`/`Resume`/`MergePR` e no `aiw doctor`); oriente configurar
+  `codebase.remote` de um repositório GitHub ou usar `external_review: ignore`.
+  Nunca sugira trocar a source da tarefa para GitHub como forma de habilitar
+  review externo. Com codebase GitHub, `aiw doctor` mostra
+  `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa sobre `gh`
+  ausente/desautenticado/sem permissão.
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins
+  de usuários ou o escalar `auto`; times (`org/team`, qualquer `/`) são
+  rejeitados. `delivery.reviewers_count` (default 2) só limita o `auto`. O
+  pedido ocorre após abrir o PR, só a usuários, e não é refeito em
+  resume/correções nem para PR adotado.
+- Falha ao pedir review nunca bloqueia a entrega: fica como aviso e evento
+  `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`.
+  No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa
+  correspondência exata de diretório dos arquivos alterados, conta cada revisor
+  uma vez por PR, exclui autor/bots e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
+  `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
+  `delivery.reviewers` e `delivery.reviewers_count` são editáveis pelo fluxo
+  `config_preview`/`config_apply`, inclusive o escalar `auto` e a lista.
 - `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `aiw_config_preview` → confirmação humana → `aiw_config_apply` (com o
