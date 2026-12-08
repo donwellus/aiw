@@ -63,6 +63,9 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 						AutoApprove: auto,
 						BudgetUSD:   budget,
 					})
+					if runErr == nil && outcome.Status == "succeeded" {
+						cleanupAfterSuccess(ctx, cfg, store, outcome.RunID)
+					}
 					switch {
 					case runErr == nil && outcome.Status == "succeeded":
 						fmt.Fprintf(out, "[%s] ok run=%s\n", outcome.TaskID, outcome.RunID)
@@ -95,6 +98,9 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 				AutoApprove: auto,
 				BudgetUSD:   budget,
 			})
+			if runErr == nil && outcome.Status == "succeeded" {
+				cleanupAfterSuccess(ctx, cfg, store, outcome.RunID)
+			}
 			switch outcome.Status {
 			case "busy":
 				return fmt.Errorf("tarefa %s está em execução em outro processo", outcome.TaskID)

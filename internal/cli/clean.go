@@ -44,6 +44,7 @@ func newCleanCommand(opts *rootOptions) *cobra.Command {
 				Force:          force,
 				KeepBranches:   keepBranches,
 				SkipSuperseded: skipSuperseded,
+				Record:         &clean.RecordOptions{Trigger: "manual"},
 			})
 			if err != nil {
 				return err
@@ -118,6 +119,6 @@ func renderCleanTable(out io.Writer, result *clean.Result) {
 	fmt.Fprintf(out, "pulados: worktrees %d, branches %d\n", result.Summary.WorktreesSkipped, result.Summary.BranchesSkipped)
 	fmt.Fprintf(out, "erros: %d\n", result.Summary.Errors)
 	for _, err := range result.Errors {
-		fmt.Fprintf(out, "  prune: %s\n", oneLine(err, 160))
+		fmt.Fprintf(out, "  erro: %s\n", oneLine(err, 160))
 	}
 }

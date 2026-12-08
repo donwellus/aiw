@@ -86,6 +86,10 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 					DisableWriteBack: noWriteBack,
 				},
 			})
+			if outcome.Status == "succeeded" {
+				// O claim já foi liberado pelo defer do runner.Execute.
+				cleanupAfterSuccess(ctx, cfg, store, outcome.RunID)
+			}
 
 			output := cmd.OutOrStdout()
 			switch outcome.Status {

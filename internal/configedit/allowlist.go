@@ -40,6 +40,14 @@ var defaultsFields = map[string]fieldKind{
 	"claim_ttl":         kindDuration,
 }
 
+var cleanupFields = map[string]fieldKind{
+	"enabled":       kindBool,
+	"on_success":    kindBool,
+	"interval":      kindDuration,
+	"keep_branches": kindBool,
+	"force":         kindBool,
+}
+
 var validStages = map[string]bool{
 	"intake":       true,
 	"requirements": true,
@@ -89,6 +97,11 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 	}
 	if len(parts) == 2 && parts[0] == "defaults" {
 		if kind, ok := defaultsFields[parts[1]]; ok {
+			return fieldSpec{path: trimmed, kind: kind}, nil
+		}
+	}
+	if len(parts) == 2 && parts[0] == "cleanup" {
+		if kind, ok := cleanupFields[parts[1]]; ok {
 			return fieldSpec{path: trimmed, kind: kind}, nil
 		}
 	}

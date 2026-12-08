@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donwellus/aiw/internal/cleanup"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonevents"
@@ -202,6 +203,17 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			drain, ctx := newDrainState(drainTimeout)
 			defer drain.Close()
 
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
+			cleanupRT := newCleanupRuntime(ctx, cfg, store, drain.Draining, logger, drainTimeout, cleanup.WorkerOptions{})
+			defer cleanupRT.Shutdown(ctx)
+			go func() {
+				select {
+				case <-ctx.Done():
+				case <-drain.drain:
+				}
+				cleanupRT.BeginDrain()
+			}()
+
 			logOut := cmd.OutOrStdout()
 			if asJSON {
 				logOut = cmd.ErrOrStderr()
@@ -260,7 +272,8 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			executor := control.NewExecutor(cfg, store, ops, run, slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo})), p.Telemetry, cfg.Delivery.PREnabled())
+			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry, cfg.Delivery.PREnabled())
+			executor.SetCleanupHook(cleanupRT.HandleRunID)
 			execCtx, cancelExec := context.WithCancel(ctx)
 			var execWG sync.WaitGroup
 			execWG.Add(1)
@@ -365,7 +378,10 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				case wake <- struct{}{}:
 				default:
 				}
+				cleanupRT.HandleOutcome(outcome)
 			})
+			// O cleanup é encerrado pelo defer registrado antes do executor:
+			// ele roda depois de pool.Wait e execWG.Wait, sem chamada duplicada.
 			defer func() {
 				pool.Stop()
 				pool.Wait()
@@ -374,6 +390,12 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			drained := false
 			drainTicker := time.NewTicker(drainPoll)
 			defer drainTicker.Stop()
+
+			if cleanupRT.SweepEnabled() && !once {
+				cleanupTicker := time.NewTicker(cfg.Cleanup.IntervalValue())
+				defer cleanupTicker.Stop()
+				go cleanupRT.SweepLoop(ctx, cleanupTicker.C)
+			}
 
 		loop:
 			for !drain.Draining() {
@@ -390,7 +412,8 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					})
 					fmt.Fprintf(logOut, "[daemon] draining iniciado reason=%s\n", drainState.Reason)
 					pool.SetPaused(true)
-					switch waitDrain(ctx, cfg.DataDir(), pool, executor, drainPoll) {
+					cleanupRT.BeginDrain()
+					switch waitDrain(ctx, cfg.DataDir(), pool, cleanupRT.worker, executor, drainPoll) {
 					case drainAborted:
 						pool.SetPaused(false)
 						fmt.Fprintln(logOut, "[daemon] draining cancelado; retomando")
@@ -542,6 +565,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					}
 				}
 			}
+			cleanupRT.BeginDrain()
 			stopReason := "stopped"
 			if ctx.Err() != nil {
 				stopReason = "forced"
@@ -676,10 +700,10 @@ const (
 	drainForced
 )
 
-// waitDrain aguarda as runs e operações de controle em voo terminarem na
-// fronteira atual. Se o arquivo de drain for removido, aborta (reversível). Se
-// o contexto for cancelado, retorna o caminho forçado.
-func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, executor *control.Executor, poll time.Duration) drainOutcome {
+// waitDrain aguarda as runs, os jobs de cleanup e operações de controle em voo
+// terminarem na fronteira atual. Se o arquivo de drain for removido, aborta
+// (reversível). Se o contexto for cancelado, retorna o caminho forçado.
+func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, cleanupWorker *cleanup.Worker, executor *control.Executor, poll time.Duration) drainOutcome {
 	if poll <= 0 {
 		poll = time.Second
 	}
@@ -687,12 +711,16 @@ func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, executor 
 	defer ticker.Stop()
 	for {
 		if !draining.Active(dataDir) {
+			cleanupWorker.AbortDrain()
 			executor.AbortDrain()
 			return drainAborted
 		}
 		// BeginDrain sincroniza com o claim do executor: só retorna true quando
 		// não há operação em voo e nenhuma nova pode ser claimada.
-		if pool.Active() == 0 && executor.BeginDrain() {
+		poolIdle := pool.Active() == 0
+		cleanupIdle := cleanupWorker.BeginDrain()
+		if poolIdle && cleanupIdle && executor.BeginDrain() {
+			cleanupWorker.DiscardPending()
 			return drainCompleted
 		}
 		select {

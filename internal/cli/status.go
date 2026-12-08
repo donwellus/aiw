@@ -97,6 +97,7 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 	out := cmd.OutOrStdout()
 	if len(active) == 0 {
 		fmt.Fprintln(out, "nenhuma tarefa em andamento (running/queued/blocked/pr_open/paused/needs_approval/needs_input/waiting_network/failed)")
+		printCleanupStatus(out, cfg)
 		return nil
 	}
 	runs := make(map[string]*pipeline.RunState, len(active))
@@ -136,5 +137,6 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 			fmt.Fprintln(out)
 		}
 	}
+	printCleanupStatus(out, cfg)
 	return nil
 }

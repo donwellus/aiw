@@ -257,11 +257,37 @@ aiw clean --skip-superseded              # mantém runs antigas needs_input/paus
 - A tarefa é identificada pela claim key canônica (aliases folder incluídos); runs `running` e estados ainda ativos ficam de fora.
 - Worktree é removido com `git worktree remove`; se estiver sujo, é preservado até `--force`.
 - Branch local `aiw/<run-id>` só é apagada se estiver merged na branch padrão; `--force` usa `-D`.
+- Entrega confirmada pelo estado da run (`PRMerged` ou `delivery.status=merged`) também autoriza apagar a branch, inclusive squash-merged, **sem** `--force`; o motivo registra “branch entregue (squash)”.
+- `--force`/`--keep-branches`/`--dry-run`/`--skip-superseded`/`--status`/`--json` manuais continuam iguais.
 - Nunca remove `.aiw/runs`: custo/histórico do `report` permanece.
 - Após remover ou detectar worktree ausente, roda `git worktree prune`.
 - Proteção contra corrida: `clean` adquire o claim da tarefa, relê `run.json` e só então remove.
 - `--force` não remove run ativa/claim ativo; branch remota/PR não é tocada.
-- Merge é verificado localmente, sem `fetch`; branches squash-merged ou remotas exigem `--force` consciente.
+- Merge é verificado localmente, sem `fetch`; branches remotas continuam exigindo limpeza manual.
+
+#### Limpeza automática (`cleanup`)
+
+A automação é **opt-in** e off por default. Com `cleanup.enabled: true`:
+
+- após uma run ficar `succeeded` **e** a entrega estar merged (`PRMerged` ou
+  `delivery.status=merged`), `aiw run`, `aiw resume`, `aiw work`, `aiw merge` e
+  o daemon removem o worktree e, se `keep_branches=false`, a branch;
+- a elegibilidade é estrita: só `succeeded`, branch `aiw/`, entrega merged, sem
+  claim ativo e sem estado mais recente não-`succeeded`; `failed`/`canceled`/
+  `paused`/`manual_review`/`pr_open` nunca são tocados automaticamente;
+- `on_success: false` desliga só o gatilho por run; `interval` controla a
+  varredura periódica do daemon (`0` desabilita);
+- `keep_branches: true` remove só o worktree; `force: true` permite remover
+  worktree sujo (sem efeito enquanto `enabled=false`);
+- squash-merged entregue é apagado sem exigir `--force` do usuário;
+- o último resultado fica em `.aiw/control/cleanup.json` (`trigger`,
+  `dry_run`, `summary`, `actions`, `errors`) e os eventos `cleanup.done`/
+  `cleanup.skipped` vão para `.aiw/control/daemon-events.jsonl` (e para
+  `events.jsonl` da run);
+- falha de cleanup é não fatal: não muda o status da run, `TaskRecord` nem o
+  exit code; use `aiw clean --dry-run` para inspecionar;
+- as tools MCP `clean_preview`/`clean_apply` continuam sem gravar
+  `cleanup.json`/eventos e herdam apenas a correção de squash.
 
 ### Coordenador via OpenCode + MCP
 
@@ -488,6 +514,7 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - `aiw daemon pause` apenas deixa o daemon idle; `aiw daemon stop` encerra o processo. Para aplicar uma nova configuração, use `aiw daemon restart` (aplica o config atual) ou `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`).
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
 - `--control-workers` (default `defaults.control_workers`, `1`) define quantas operações de controle (`resume`/`refine`/`merge`) rodam em paralelo. Operações da mesma run são serializadas por lease; `resume_all` serializa com todas. O teto efetivo é `workers + control_workers`; `max_concurrency` por engine continua valendo para o pool e o executor.
+- Cleanup automático: com `cleanup.enabled: true` e `cleanup.interval > 0`, um ticker próprio enfileira uma varredura de worktrees/branches de runs `succeeded` com entrega merged. O worker é dedicado e serializado (o callback do pool e o ticker só enfileiram, sem bloquear workers). Pausa global e drain não iniciam nova varredura; o drain aguarda o job em andamento e descarta pendentes no drain concluído (drain cancelado reabilita). `--once` não inicia o ticker, mas processa no shutdown os `on_success` já enfileirados. Detalhes no ADR 055.
 - Sem resumo global fixo: imprime uma linha por tarefa concluída e uma linha por ciclo quando há trabalho.
 - `/status` traz um resumo vivo (ciclos, totais por status, runs em andamento, claims); `/healthz` responde `ok`.
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
@@ -711,6 +738,13 @@ delivery:
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
 
+cleanup:
+  enabled: false               # automação desligada por default
+  on_success: true             # limpa após run succeeded + entrega merged
+  interval: 10m                # varredura periódica do daemon; 0 desabilita
+  keep_branches: false         # true = remove só o worktree
+  force: false                 # nunca remover worktree sujo por default
+
 network:
   enabled: true                # false restaura o comportamento antigo (failed)
   timeout: 30s                 # timeout das operações/probes de rede
@@ -785,6 +819,7 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   em execução ainda usa o hash antigo.
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
   `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
+  `cleanup.enabled/on_success/interval/keep_branches/force`,
   `workspace.gates.<intake|spec|plan|review>` e
   `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`, `tasks.*`,
   `codebase.*`, `delivery.mode`, `intake.*`, `default_source`,
@@ -1127,5 +1162,5 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
   estágios pré-implementação com worktree limpo.
 - Pausa é por estágio; não há checkpoint dentro de um tool call. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`).
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
-- Worktrees/branches não são removidos automaticamente após a entrega; use `aiw clean` (branches remotas/PRs não são apagadas).
+- Worktrees/branches locais podem ser removidos automaticamente após entrega merged com `cleanup.enabled: true` (ADR 055); sem isso, use `aiw clean`. Branches remotas/PRs não são apagadas.
 - O coordenador requer OpenCode; o `resume` assíncrono exige daemon ativo. Sem daemon, ele ainda consulta estado e executa ações síncronas; pode iniciar via `aiw_daemon_start` depois de confirmação. O daemon sempre usa a raiz/config do repositório principal; uma sessão aberta em worktree AIW é redirecionada para o repo principal.

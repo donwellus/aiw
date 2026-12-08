@@ -370,6 +370,34 @@ type CodebaseConfig struct {
 	TestCommands []string `yaml:"test_commands"`
 }
 
+// CleanupConfig controla a limpeza automática de worktrees/branches locais
+// após uma run succeeded com entrega confirmada como merged. Defaults são
+// seguros: nada roda sem enabled=true.
+type CleanupConfig struct {
+	Enabled      bool      `yaml:"enabled"`
+	OnSuccess    *bool     `yaml:"on_success"`
+	Interval     *Duration `yaml:"interval"`
+	KeepBranches bool      `yaml:"keep_branches"`
+	Force        bool      `yaml:"force"`
+}
+
+// OnSuccessEnabled distingue ausência (default true) de false explícito.
+func (c CleanupConfig) OnSuccessEnabled() bool {
+	if c.OnSuccess == nil {
+		return true
+	}
+	return *c.OnSuccess
+}
+
+// IntervalValue devolve o intervalo efetivo da varredura. Ausência usa 10m;
+// 0 explícito desabilita.
+func (c CleanupConfig) IntervalValue() time.Duration {
+	if c.Interval == nil {
+		return 10 * time.Minute
+	}
+	return c.Interval.Std()
+}
+
 type Config struct {
 	Engines       map[string]EngineConfig `yaml:"engines"`
 	Defaults      Defaults                `yaml:"defaults"`
@@ -382,6 +410,7 @@ type Config struct {
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
+	Cleanup       CleanupConfig           `yaml:"cleanup"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
 
@@ -640,6 +669,17 @@ func (c *Config) applyDefaults() {
 		c.Delivery.ResumePolicy = "refresh"
 	}
 
+	// cleanup: preencher somente ponteiros nil para preservar on_success=false
+	// e interval=0 explícitos.
+	if c.Cleanup.OnSuccess == nil {
+		onSuccess := true
+		c.Cleanup.OnSuccess = &onSuccess
+	}
+	if c.Cleanup.Interval == nil {
+		interval := Duration(10 * time.Minute)
+		c.Cleanup.Interval = &interval
+	}
+
 	if c.Network.Enabled == nil {
 		enabled := true
 		c.Network.Enabled = &enabled
@@ -748,6 +788,9 @@ func (c *Config) Validate() error {
 	}
 	if err := validateCIFixTestPatterns(c.Delivery.CIFixTestFiles); err != nil {
 		return err
+	}
+	if c.Cleanup.IntervalValue() < 0 {
+		return fmt.Errorf("cleanup.interval não pode ser negativo")
 	}
 	if c.Network.EnabledValue() {
 		if c.Network.MaxRetries < 1 {
@@ -1045,6 +1088,13 @@ delivery:
   method: squash
   require_ci: true
   required_checks: []
+
+cleanup:
+  enabled: false        # automação desligada por default
+  on_success: true      # limpa após run succeeded + entrega merged
+  interval: 10m         # varredura periódica do daemon; 0 desabilita
+  keep_branches: false  # true = remove só o worktree
+  force: false          # nunca remover worktree sujo por default
 
 network:
   enabled: true

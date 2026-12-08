@@ -43,11 +43,20 @@ var supersedingStatuses = map[string]bool{
 }
 
 type Options struct {
-	Statuses       []string
-	DryRun         bool
-	Force          bool
-	KeepBranches   bool
-	SkipSuperseded bool
+	Statuses              []string
+	DryRun                bool
+	Force                 bool
+	KeepBranches          bool
+	SkipSuperseded        bool
+	OnlyRunID             string
+	RequireMergedDelivery bool
+	Record                *RecordOptions
+}
+
+// RecordOptions liga a persistência do último resultado e a emissão de eventos
+// de cleanup. nil preserva o contrato das tools MCP e de callers antigos.
+type RecordOptions struct {
+	Trigger string
 }
 
 type Action struct {
@@ -108,6 +117,10 @@ func ParseStatuses(value string) ([]string, error) {
 
 func Run(ctx context.Context, cfg *config.Config, store *state.Store, opts Options) (*Result, error) {
 	statuses := opts.Statuses
+	if opts.RequireMergedDelivery {
+		// A automação nunca habilita failed/canceled por engano.
+		statuses = []string{"succeeded"}
+	}
 	if len(statuses) == 0 {
 		statuses = defaultStatuses
 	}
@@ -118,8 +131,63 @@ func Run(ctx context.Context, cfg *config.Config, store *state.Store, opts Optio
 		}
 		selected[status] = true
 	}
+
+	result := &Result{DryRun: opts.DryRun, Actions: []Action{}}
+	if opts.Record != nil {
+		defer func() {
+			if result != nil {
+				recordAndEmit(cfg, opts, result)
+			}
+		}()
+	}
+
+	keys := taskkey.New(cfg)
+	records := latestRecords(store.All(), keys)
+	bases := map[baseKey]string{}
+	prune := map[string]bool{}
+
+	if opts.OnlyRunID != "" {
+		run, err := pipeline.LoadRun(cfg, opts.OnlyRunID)
+		if err != nil {
+			reason := "falha ao carregar run.json: " + err.Error()
+			if errors.Is(err, os.ErrNotExist) {
+				reason = "run não encontrada"
+			}
+			addAction(result, Action{
+				RunID:          opts.OnlyRunID,
+				WorktreeAction: "skip",
+				BranchAction:   "skip",
+				Reason:         reason,
+			})
+			pruneWorktrees(ctx, result, prune, opts.DryRun)
+			return result, nil
+		}
+		if opts.RequireMergedDelivery {
+			if reason, ok := automationEligibility(ctx, cfg, store, run, records, keys, true); !ok {
+				addAction(result, Action{
+					RunID:          run.ID,
+					Status:         run.Status,
+					Repo:           run.Repo,
+					Worktree:       run.Worktree,
+					Branch:         run.Branch,
+					WorktreeAction: "skip",
+					BranchAction:   "skip",
+					Reason:         reason,
+				})
+				pruneWorktrees(ctx, result, prune, opts.DryRun)
+				return result, nil
+			}
+		}
+		addAction(result, processRun(ctx, cfg, store, run, opts, keys, bases, prune, true, ""))
+		pruneWorktrees(ctx, result, prune, opts.DryRun)
+		return result, nil
+	}
+
 	runs, err := loadRuns(cfg)
 	if err != nil {
+		// loadRuns fatal não grava último resultado; o caller (cleanup.Sweep)
+		// registra o erro via clean.RecordError.
+		result = nil
 		return nil, err
 	}
 	sort.Slice(runs, func(i, j int) bool {
@@ -128,13 +196,14 @@ func Run(ctx context.Context, cfg *config.Config, store *state.Store, opts Optio
 		}
 		return runs[i].ID < runs[j].ID
 	})
-
-	result := &Result{DryRun: opts.DryRun, Actions: []Action{}}
-	keys := taskkey.New(cfg)
-	records := latestRecords(store.All(), keys)
-	bases := map[baseKey]string{}
-	prune := map[string]bool{}
 	for _, run := range runs {
+		if opts.RequireMergedDelivery {
+			if _, ok := automationEligibility(ctx, cfg, store, run, records, keys, true); !ok {
+				continue
+			}
+			addAction(result, processRun(ctx, cfg, store, run, opts, keys, bases, prune, true, ""))
+			continue
+		}
 		byStatus := selected[run.Status]
 		supersededByRun := ""
 		if !byStatus {
@@ -146,42 +215,111 @@ func Run(ctx context.Context, cfg *config.Config, store *state.Store, opts Optio
 				continue
 			}
 		}
-		action := processRun(ctx, cfg, store, run, opts, keys, bases, prune, byStatus, supersededByRun)
-		result.Summary.Runs++
-		switch action.WorktreeAction {
-		case "remove":
-			result.Summary.WorktreesRemoved++
-		case "skip":
-			result.Summary.WorktreesSkipped++
-		}
-		switch action.BranchAction {
-		case "delete":
-			result.Summary.BranchesDeleted++
-		case "skip":
-			result.Summary.BranchesSkipped++
-		}
-		if action.SupersededBy != "" {
-			result.Summary.Superseded++
-		}
-		if action.Error != "" {
+		addAction(result, processRun(ctx, cfg, store, run, opts, keys, bases, prune, byStatus, supersededByRun))
+	}
+	pruneWorktrees(ctx, result, prune, opts.DryRun)
+	return result, nil
+}
+
+// addAction é o único ponto que contabiliza Summary, evitando duplicação.
+func addAction(result *Result, action Action) {
+	result.Summary.Runs++
+	switch action.WorktreeAction {
+	case "remove":
+		result.Summary.WorktreesRemoved++
+	case "skip":
+		result.Summary.WorktreesSkipped++
+	}
+	switch action.BranchAction {
+	case "delete":
+		result.Summary.BranchesDeleted++
+	case "skip":
+		result.Summary.BranchesSkipped++
+	}
+	if action.SupersededBy != "" {
+		result.Summary.Superseded++
+	}
+	if action.Error != "" {
+		result.Summary.Errors++
+	}
+	result.Actions = append(result.Actions, action)
+}
+
+func pruneWorktrees(ctx context.Context, result *Result, prune map[string]bool, dryRun bool) {
+	if dryRun {
+		return
+	}
+	repos := make([]string, 0, len(prune))
+	for repo := range prune {
+		repos = append(repos, repo)
+	}
+	sort.Strings(repos)
+	for _, repo := range repos {
+		if err := worktree.Prune(ctx, repo); err != nil {
+			result.Errors = append(result.Errors, err.Error())
 			result.Summary.Errors++
 		}
-		result.Actions = append(result.Actions, action)
 	}
-	if !opts.DryRun {
-		repos := make([]string, 0, len(prune))
-		for repo := range prune {
-			repos = append(repos, repo)
+}
+
+// delivered indica entrega confirmada pelo estado persistido da run. É a
+// única fonte para reconhecer squash merge, sem rede.
+func delivered(run *pipeline.RunState) bool {
+	if run == nil {
+		return false
+	}
+	if run.Delivery != nil && run.Delivery.Status == "merged" {
+		return true
+	}
+	return run.PRMerged
+}
+
+// automationEligibility aplica a elegibilidade estrita do cleanup automático.
+// checkClaims deve ser true apenas antes de adquirir o claim.
+func automationEligibility(ctx context.Context, cfg *config.Config, store *state.Store, run *pipeline.RunState, records map[string]state.TaskRecord, keys *taskkey.Keyer, checkClaims bool) (string, bool) {
+	if run == nil {
+		return "run ausente", false
+	}
+	if run.Status != "succeeded" {
+		return fmt.Sprintf("status %s não elegível para cleanup automático", run.Status), false
+	}
+	if !strings.HasPrefix(run.Branch, "aiw/") {
+		return "branch fora do prefixo aiw/", false
+	}
+	if run.Delivery != nil {
+		if run.Delivery.Status != "merged" {
+			return fmt.Sprintf("entrega mergeada não confirmada (status %s)", run.Delivery.Status), false
 		}
-		sort.Strings(repos)
-		for _, repo := range repos {
-			if err := worktree.Prune(ctx, repo); err != nil {
-				result.Errors = append(result.Errors, err.Error())
-				result.Summary.Errors++
+	} else if !run.PRMerged {
+		return "entrega mergeada não confirmada", false
+	}
+	if latest, found := records[runKey(run, keys)]; found && latest.Status != "succeeded" {
+		return "tarefa com estado " + latest.Status + " (não succeeded)", false
+	}
+	if strings.TrimSpace(run.Task.Source) == "" || strings.TrimSpace(run.Task.ExternalID) == "" {
+		return "run sem identidade de tarefa", false
+	}
+	if checkClaims {
+		identity := source.IdentityKey(run.Ref, &run.Task)
+		for _, claim := range store.Claims() {
+			if claim.RunID == run.ID {
+				return fmt.Sprintf("claim ativo (pid %d)", claim.PID), false
+			}
+			if claim.Key != "" && claim.Key == identity {
+				return "claim ativo: outra execução está com a tarefa", false
+			}
+			if claim.Source == run.Task.Source && claim.ID == run.Task.ExternalID {
+				return "claim ativo: outra execução está com a tarefa", false
 			}
 		}
 	}
-	return result, nil
+	if _, err := worktree.TopLevel(ctx, run.Repo); err != nil {
+		return "repo inválido: " + err.Error(), false
+	}
+	if run.Worktree != "" && !within(cfg.WorktreesDir(), run.Worktree) {
+		return "worktree fora de .aiw/worktrees", false
+	}
+	return "", true
 }
 
 type baseKey struct {
@@ -272,29 +410,36 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 		action.Worktree = run.Worktree
 		action.Branch = run.Branch
 		records := latestRecords(store.All(), keys)
-		latest, hasLatest := records[runKey(run, keys)]
-		if hasLatest && activeStatuses[latest.Status] {
-			return skip("tarefa com estado ativo: " + latest.Status)
-		}
-		if byStatus {
-			if !terminalStatuses[run.Status] {
-				return skip("status mudou para " + run.Status)
+		if opts.RequireMergedDelivery {
+			if reason, ok := automationEligibility(ctx, cfg, store, run, records, keys, false); !ok {
+				return skip(reason)
 			}
 			action.SupersededBy = ""
 		} else {
-			if terminalStatuses[run.Status] {
+			latest, hasLatest := records[runKey(run, keys)]
+			if hasLatest && activeStatuses[latest.Status] {
+				return skip("tarefa com estado ativo: " + latest.Status)
+			}
+			if byStatus {
+				if !terminalStatuses[run.Status] {
+					return skip("status mudou para " + run.Status)
+				}
 				action.SupersededBy = ""
-			} else if supersedableStatuses[run.Status] {
-				if hasLatest {
-					action.SupersededBy = supersededByRecord(run, latest)
-				} else {
-					action.SupersededBy = ""
-				}
-				if action.SupersededBy == "" {
-					return skip("run não está mais superada")
-				}
 			} else {
-				return skip("status mudou para " + run.Status)
+				if terminalStatuses[run.Status] {
+					action.SupersededBy = ""
+				} else if supersedableStatuses[run.Status] {
+					if hasLatest {
+						action.SupersededBy = supersededByRecord(run, latest)
+					} else {
+						action.SupersededBy = ""
+					}
+					if action.SupersededBy == "" {
+						return skip("run não está mais superada")
+					}
+				} else {
+					return skip("status mudou para " + run.Status)
+				}
 			}
 		}
 	}
@@ -364,10 +509,14 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 		action.BranchAction = "skip"
 		return action
 	}
-	if !merged && !opts.Force {
+	isDelivered := delivered(run)
+	if !merged && !isDelivered && !opts.Force {
 		action.BranchAction = "skip"
 		action.Reason = appendReason(action.Reason, fmt.Sprintf("branch não merged em %s; use --force", base))
 		return action
+	}
+	if isDelivered && !merged {
+		action.Reason = appendReason(action.Reason, "branch entregue (squash); apagada com -D")
 	}
 	if opts.DryRun {
 		action.BranchAction = "delete"
@@ -381,7 +530,6 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 	action.BranchAction = "delete"
 	return action
 }
-
 func latestRecords(records []state.TaskRecord, keys *taskkey.Keyer) map[string]state.TaskRecord {
 	latest := make(map[string]state.TaskRecord, len(records))
 	for _, record := range records {

@@ -44,6 +44,10 @@ type Executor struct {
 
 	// operationRunner é uma seam de teste; em produção permanece nil.
 	operationRunner func(context.Context, *Operation) (map[string]any, error)
+
+	// cleanupHook recebe os run IDs que terminaram succeeded. O daemon liga a
+	// fila serializada de cleanup; nil desliga o gatilho de controle.
+	cleanupHook func(runID string)
 }
 
 func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, tel telemetry.Client, createPR bool) *Executor {
@@ -62,6 +66,58 @@ func (e *Executor) options(args map[string]any) pipeline.Options {
 		options.CreatePR = true
 	}
 	return options
+}
+
+// SetCleanupHook registra o receptor de run IDs succeeded. O hook deve apenas
+// enfileirar; nunca executar cleanup dentro do worker de controle.
+func (e *Executor) SetCleanupHook(hook func(runID string)) {
+	e.cleanupHook = hook
+}
+
+func (e *Executor) enqueueCleanup(runIDs ...string) {
+	if e.cleanupHook == nil {
+		return
+	}
+	for _, runID := range runIDs {
+		if runID != "" {
+			e.cleanupHook(runID)
+		}
+	}
+}
+
+func successfulRunIDs(result map[string]any) []string {
+	if result == nil {
+		return nil
+	}
+	ids := make([]string, 0)
+	take := func(item map[string]any) {
+		if item == nil || item["status"] != "succeeded" {
+			return
+		}
+		if id, _ := item["run_id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if runs, ok := result["runs"].([]map[string]any); ok {
+		for _, item := range runs {
+			take(item)
+		}
+		return ids
+	}
+	if runs, ok := result["runs"].([]any); ok {
+		for _, raw := range runs {
+			if item, ok := raw.(map[string]any); ok {
+				take(item)
+			}
+		}
+		return ids
+	}
+	if result["status"] == "succeeded" {
+		if id, _ := result["run_id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (e *Executor) Run(ctx context.Context) {
@@ -234,6 +290,9 @@ func (e *Executor) execute(ctx context.Context, operation *Operation) {
 	if finishErr := e.ops.Finish(operation.ID, status, result, errMessage); finishErr != nil {
 		e.log.Warn("falha ao finalizar operação", "operation_id", operation.ID, "error", finishErr)
 		return
+	}
+	if status == StatusSucceeded {
+		e.enqueueCleanup(successfulRunIDs(result)...)
 	}
 	e.log.Info("operação de controle concluída", "operation_id", operation.ID, "action", operation.Action, "status", status)
 }
