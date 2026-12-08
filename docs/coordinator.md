@@ -248,7 +248,7 @@ Controle:
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
-| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source |
+| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
@@ -478,8 +478,10 @@ estado geral.
    `aiw_create_issue {preview_id}`. Campos faltantes exigem
    `allow_incomplete=true` + `acknowledged_missing` exato.
 6. **Definir dependências**: use `depends_on` no draft e/ou
-   `aiw_set_dependencies {issue_id, depends_on}` na mesma source. Não use
-   `aiw:hold` para fases sequenciais.
+   `aiw_set_dependencies {issue_id, depends_on}` na mesma source. Com Linear, o
+   `depends_on` vira relação nativa `blocks` (visível como “Blocked by”) e fases
+   sequenciais funcionam sem `aiw:hold`. Não use `aiw:hold` para fases
+   sequenciais.
 7. **Atualizar dependentes**: aponte as issues dependentes para a fatia correta
    (ex.: #78 passa a depender de #81, #82 e #83), inclusive no corpo/comentário
    quando necessário, sem referências cross-source.
@@ -542,10 +544,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `folder` aceita labels no frontmatter, mas não adiciona/remove labels
   dinamicamente; a seção `## Campos pendentes` é o marcador universal.
 - Dependências são resolvidas na mesma source. GitHub usa o marcador
-  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
-  Uma dependência folder é satisfeita por `done_dir` ou estado `succeeded`;
-  GitHub exige run `succeeded` ou PR mergeado. O coordinator vê o bucket
-  `blocked` em `aiw_situation` e não precisa usar `aiw:hold` para fases.
+  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter;
+  Linear usa relações nativas `blocks` (visíveis como “Blocked by”), tanto em
+  `create_issue` com `depends_on` quanto em `aiw_set_dependencies`. Só relações
+  `blocks` são gerenciadas; `related`, `duplicate` e `similar` não são tocadas.
+  Relações `blocks` criadas manualmente no Linear também viram `depends_on` da
+  tarefa. Uma dependência folder é satisfeita por `done_dir` ou estado
+  `succeeded`; GitHub exige run `succeeded` ou PR mergeado; Linear é satisfeita
+  quando a issue está em `tasks.done_state` ou em um estado com `type:
+  completed`, e `canceled` **não** libera. O coordinator vê o bucket `blocked`
+  em `aiw_situation` e não precisa usar `aiw:hold` para fases.
 - Worktrees pré-implementação atrasados em relação à base são sincronizados
   automaticamente pelo AIW (`base_sync`). O coordinator não deve pedir
   cancelamento/rerun só por isso. Se `base_sync.status` for `conflict` ou o

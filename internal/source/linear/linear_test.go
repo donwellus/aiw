@@ -57,16 +57,32 @@ func (t linearTeamFixture) wire() map[string]any {
 }
 
 type linearIssueNode struct {
-	ID          string
-	Identifier  string
-	Title       string
-	Description string
-	URL         string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	State       linearNamed
-	Labels      []linearNamed
-	Assignee    *linearNamed
+	ID               string
+	Identifier       string
+	Title            string
+	Description      string
+	URL              string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	State            linearNamed
+	StateType        string
+	Labels           []linearNamed
+	Assignee         *linearNamed
+	InverseRelations []linearIssueRelation
+}
+
+type linearIssueRelation struct {
+	ID         string
+	Type       string
+	Identifier string
+}
+
+func (r linearIssueRelation) wire() map[string]any {
+	return map[string]any{
+		"id":    r.ID,
+		"type":  r.Type,
+		"issue": map[string]any{"identifier": r.Identifier},
+	}
 }
 
 func (n linearIssueNode) wire() map[string]any {
@@ -74,17 +90,22 @@ func (n linearIssueNode) wire() map[string]any {
 	if n.Assignee != nil {
 		assignee = map[string]any{"name": n.Assignee.Name}
 	}
+	relations := make([]any, 0, len(n.InverseRelations))
+	for _, relation := range n.InverseRelations {
+		relations = append(relations, relation.wire())
+	}
 	return map[string]any{
-		"id":          n.ID,
-		"identifier":  n.Identifier,
-		"title":       n.Title,
-		"description": n.Description,
-		"url":         n.URL,
-		"createdAt":   n.CreatedAt,
-		"updatedAt":   n.UpdatedAt,
-		"state":       map[string]any{"name": n.State.Name},
-		"labels":      map[string]any{"nodes": n.Labels},
-		"assignee":    assignee,
+		"id":               n.ID,
+		"identifier":       n.Identifier,
+		"title":            n.Title,
+		"description":      n.Description,
+		"url":              n.URL,
+		"createdAt":        n.CreatedAt,
+		"updatedAt":        n.UpdatedAt,
+		"state":            map[string]any{"name": n.State.Name, "type": n.StateType},
+		"labels":           map[string]any{"nodes": n.Labels},
+		"assignee":         assignee,
+		"inverseRelations": map[string]any{"nodes": relations},
 	}
 }
 
@@ -102,6 +123,14 @@ type linearServer struct {
 	issuesByID            map[string]linearIssueNode
 	requireAssigneeFilter bool
 	applyIssueFilter      bool
+
+	issueLookupErrors    map[string]string
+	relationCreateFails  bool
+	relationCreateFailAt int
+	relationCreateCount  int
+	relationDeleteFails  bool
+	relationCreateInputs []map[string]any
+	relationDeleteIDs    []string
 }
 
 func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -174,22 +203,42 @@ func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
 			{"id":"uuid-1","identifier":"ENG-1","title":"Primeira","description":"Descrição\n- [ ] critério A\n- [x] critério B","url":"https://linear.app/eng/issue/ENG-1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Todo"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":{"name":"ana"},"comments":{"nodes":[{"body":"comentário","createdAt":"2026-01-03T00:00:00Z","user":{"name":"bia"}}]}},
 			{"id":"uuid-2","identifier":"ENG-2","title":"Concluída","description":"x","url":"https://linear.app/eng/issue/ENG-2","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Done"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":null,"comments":{"nodes":[]}}
 		]}}}`))
-	case strings.Contains(request.Query, "query Issue("):
-		if issuesByID != nil {
-			id, _ := request.Variables["id"].(string)
-			node, ok := issuesByID[id]
-			if !ok {
-				_, _ = w.Write([]byte(`{"data":{"issue":null}}`))
-				return
-			}
-			writeGraphQL(w, map[string]any{"issue": node.wire()})
+	case strings.Contains(request.Query, "query IssueDependency"):
+		id, _ := request.Variables["id"].(string)
+		s.mu.Lock()
+		node, ok, errMessage := s.findIssueLocked(id)
+		s.mu.Unlock()
+		if errMessage != "" {
+			writeGraphQLErrors(w, errMessage)
 			return
 		}
-		_, _ = w.Write([]byte(`{"data":{"issue":{"id":"uuid-1","identifier":"ENG-1","title":"Primeira","description":"Descrição\n- [ ] critério A\n- [x] critério B","url":"https://linear.app/eng/issue/ENG-1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Todo"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":{"name":"ana"},"comments":{"nodes":[{"body":"comentário","createdAt":"2026-01-03T00:00:00Z","user":{"name":"bia"}}]}}}}`))
+		if !ok {
+			_, _ = w.Write([]byte(`{"data":{"issue":null}}`))
+			return
+		}
+		writeGraphQL(w, map[string]any{"issue": node.wire()})
+	case strings.Contains(request.Query, "query Issue("):
+		if issuesByID == nil && issueNodes == nil {
+			_, _ = w.Write([]byte(`{"data":{"issue":{"id":"uuid-1","identifier":"ENG-1","title":"Primeira","description":"Descrição\n- [ ] critério A\n- [x] critério B","url":"https://linear.app/eng/issue/ENG-1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Todo","type":"unstarted"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":{"name":"ana"},"comments":{"nodes":[{"body":"comentário","createdAt":"2026-01-03T00:00:00Z","user":{"name":"bia"}}]},"inverseRelations":{"nodes":[]}}}}`))
+			return
+		}
+		id, _ := request.Variables["id"].(string)
+		s.mu.Lock()
+		node, ok, _ := s.findIssueLocked(id)
+		s.mu.Unlock()
+		if !ok {
+			_, _ = w.Write([]byte(`{"data":{"issue":null}}`))
+			return
+		}
+		writeGraphQL(w, map[string]any{"issue": node.wire()})
 	case strings.Contains(request.Query, "query IssueByNumber"):
 		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[]}}}`))
 	case strings.Contains(request.Query, "query States"):
 		_, _ = w.Write([]byte(`{"data":{"workflowStates":{"nodes":[{"id":"state-progress","name":"In Progress"},{"id":"state-done","name":"Done"},{"id":"state-todo","name":"Todo"},{"id":"state-canceled","name":"Canceled"}]}}}`))
+	case strings.Contains(request.Query, "mutation CreateIssueRelation("):
+		s.handleCreateIssueRelation(w, request)
+	case strings.Contains(request.Query, "mutation DeleteIssueRelation("):
+		s.handleDeleteIssueRelation(w, request)
 	case strings.Contains(request.Query, "mutation UpdateIssue"):
 		_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true}}}`))
 	case strings.Contains(request.Query, "mutation AddComment"):
@@ -226,6 +275,148 @@ func writeGraphQL(w http.ResponseWriter, data map[string]any) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
+func writeGraphQLErrors(w http.ResponseWriter, message string) {
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"errors": []map[string]any{{"message": message}},
+	})
+}
+
+func normalizeFakeIssueID(value string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), "#"))
+}
+
+func (s *linearServer) findIssueLocked(id string) (linearIssueNode, bool, string) {
+	want := normalizeFakeIssueID(id)
+	if message, ok := s.issueLookupErrors[want]; ok {
+		return linearIssueNode{}, false, message
+	}
+	if message, ok := s.issueLookupErrors[strings.ToUpper(want)]; ok {
+		return linearIssueNode{}, false, message
+	}
+	matches := func(node linearIssueNode) bool {
+		return strings.EqualFold(normalizeFakeIssueID(node.ID), want) ||
+			strings.EqualFold(normalizeFakeIssueID(node.Identifier), want)
+	}
+	if node, ok := s.issuesByID[want]; ok {
+		return node, true, ""
+	}
+	for _, node := range s.issuesByID {
+		if matches(node) {
+			return node, true, ""
+		}
+	}
+	for _, node := range s.issueNodes {
+		if matches(node) {
+			return node, true, ""
+		}
+	}
+	return linearIssueNode{}, false, ""
+}
+
+func (s *linearServer) storeIssueLocked(node linearIssueNode) {
+	if s.issuesByID != nil {
+		s.issuesByID[node.ID] = node
+		s.issuesByID[node.Identifier] = node
+	}
+	for index := range s.issueNodes {
+		if s.issueNodes[index].ID == node.ID || s.issueNodes[index].Identifier == node.Identifier {
+			s.issueNodes[index] = node
+		}
+	}
+}
+
+func (s *linearServer) handleCreateIssueRelation(w http.ResponseWriter, request gqlRequest) {
+	s.mu.Lock()
+	s.relationCreateCount++
+	input, _ := request.Variables["input"].(map[string]any)
+	inputCopy := map[string]any{}
+	for key, value := range input {
+		inputCopy[key] = value
+	}
+	s.relationCreateInputs = append(s.relationCreateInputs, inputCopy)
+	failAt := s.relationCreateFailAt
+	fails := s.relationCreateFails
+	relationID := "rel-created-" + strconv.Itoa(s.relationCreateCount)
+	shouldFail := fails || (failAt > 0 && s.relationCreateCount >= failAt)
+	var target linearIssueNode
+	targetOK := false
+	var blocker linearIssueNode
+	blockerOK := false
+	if !shouldFail {
+		blockerID, _ := input["issueId"].(string)
+		targetID, _ := input["relatedIssueId"].(string)
+		relationType, _ := input["type"].(string)
+		target, targetOK, _ = s.findIssueLocked(targetID)
+		blocker, blockerOK, _ = s.findIssueLocked(blockerID)
+		if targetOK && blockerOK && strings.EqualFold(relationType, "blocks") {
+			target.InverseRelations = append(target.InverseRelations, linearIssueRelation{
+				ID:         relationID,
+				Type:       relationType,
+				Identifier: blocker.Identifier,
+			})
+			s.storeIssueLocked(target)
+		}
+	}
+	s.mu.Unlock()
+	if shouldFail {
+		writeGraphQL(w, map[string]any{"issueRelationCreate": map[string]any{
+			"success":       false,
+			"issueRelation": map[string]any{"id": ""},
+		}})
+		return
+	}
+	writeGraphQL(w, map[string]any{"issueRelationCreate": map[string]any{
+		"success":       true,
+		"issueRelation": map[string]any{"id": relationID},
+	}})
+}
+
+func (s *linearServer) handleDeleteIssueRelation(w http.ResponseWriter, request gqlRequest) {
+	relationID, _ := request.Variables["id"].(string)
+	s.mu.Lock()
+	s.relationDeleteIDs = append(s.relationDeleteIDs, relationID)
+	shouldFail := s.relationDeleteFails
+	if !shouldFail {
+		for index := range s.issueNodes {
+			node := s.issueNodes[index]
+			kept := make([]linearIssueRelation, 0, len(node.InverseRelations))
+			for _, relation := range node.InverseRelations {
+				if relation.ID != relationID {
+					kept = append(kept, relation)
+				}
+			}
+			if len(kept) != len(node.InverseRelations) {
+				node.InverseRelations = kept
+				s.issueNodes[index] = node
+				if s.issuesByID != nil {
+					s.issuesByID[node.ID] = node
+					s.issuesByID[node.Identifier] = node
+				}
+			}
+		}
+		seen := map[string]bool{}
+		for _, node := range s.issuesByID {
+			if seen[node.ID] {
+				continue
+			}
+			seen[node.ID] = true
+			kept := make([]linearIssueRelation, 0, len(node.InverseRelations))
+			for _, relation := range node.InverseRelations {
+				if relation.ID != relationID {
+					kept = append(kept, relation)
+				}
+			}
+			if len(kept) != len(node.InverseRelations) {
+				node.InverseRelations = kept
+				s.issuesByID[node.ID] = node
+				s.issuesByID[node.Identifier] = node
+			}
+		}
+	}
+	s.mu.Unlock()
+	writeGraphQL(w, map[string]any{"issueRelationDelete": map[string]any{"success": !shouldFail}})
+}
+
 func (s *linearServer) snapshot() []gqlRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -248,6 +439,52 @@ func (s *linearServer) countIssueCreates() int {
 
 func (s *linearServer) countLabelCreates() int {
 	return s.count("mutation CreateIssueLabel(")
+}
+
+func (s *linearServer) countRelationCreates() int {
+	return s.count("mutation CreateIssueRelation(")
+}
+
+func (s *linearServer) countRelationDeletes() int {
+	return s.count("mutation DeleteIssueRelation(")
+}
+
+func (s *linearServer) relationCreateInputsSnapshot() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make([]map[string]any, 0, len(s.relationCreateInputs))
+	for _, input := range s.relationCreateInputs {
+		copied := make(map[string]any, len(input))
+		for key, value := range input {
+			copied[key] = value
+		}
+		result = append(result, copied)
+	}
+	return result
+}
+
+func (s *linearServer) relationDeleteIDsSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string{}, s.relationDeleteIDs...)
+}
+
+func (s *linearServer) lastRelationCreateInput(t *testing.T) map[string]any {
+	t.Helper()
+	inputs := s.relationCreateInputsSnapshot()
+	if len(inputs) == 0 {
+		t.Fatal("nenhuma mutation CreateIssueRelation registrada")
+	}
+	return inputs[len(inputs)-1]
+}
+
+func (s *linearServer) lastRelationDeleteID(t *testing.T) string {
+	t.Helper()
+	ids := s.relationDeleteIDsSnapshot()
+	if len(ids) == 0 {
+		t.Fatal("nenhuma mutation DeleteIssueRelation registrada")
+	}
+	return ids[len(ids)-1]
 }
 
 func (s *linearServer) lastRequest(substr string) (gqlRequest, bool) {
@@ -1417,5 +1654,418 @@ func TestListClientFilterDefense(t *testing.T) {
 	want := []string{"ENG-3"}
 	if got := refIDs(refs); !slices.Equal(got, want) {
 		t.Fatalf("refs = %v, esperado %v", got, want)
+	}
+}
+
+func dependencyNode(id, identifier, stateName, stateType string, relations ...linearIssueRelation) linearIssueNode {
+	return linearIssueNode{
+		ID:               id,
+		Identifier:       identifier,
+		Title:            "Issue " + identifier,
+		State:            linearNamed{Name: stateName},
+		StateType:        stateType,
+		InverseRelations: relations,
+	}
+}
+
+func newDependencyServer(t *testing.T, nodes ...linearIssueNode) (*linearServer, *httptest.Server) {
+	t.Helper()
+	collector := &linearServer{issuesByID: map[string]linearIssueNode{}}
+	for _, node := range nodes {
+		collector.issuesByID[node.ID] = node
+		collector.issuesByID[node.Identifier] = node
+	}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	t.Cleanup(server.Close)
+	return collector, server
+}
+
+func TestFetchReadsInverseBlocks(t *testing.T) {
+	target := dependencyNode("uuid-eng-1", "ENG-1", "Todo", "unstarted",
+		linearIssueRelation{ID: "rel-1", Type: "blocks", Identifier: "MST-70"},
+		linearIssueRelation{ID: "rel-2", Type: "related", Identifier: "MST-50"},
+		linearIssueRelation{ID: "rel-3", Type: "duplicate", Identifier: "MST-51"},
+		linearIssueRelation{ID: "rel-4", Type: "similar", Identifier: "MST-52"},
+		linearIssueRelation{ID: "rel-5", Type: "blocks", Identifier: "#MST-71"},
+		linearIssueRelation{ID: "rel-6", Type: "blocks", Identifier: "mst-70"},
+		linearIssueRelation{ID: "rel-7", Type: "blocks", Identifier: ""},
+	)
+	_, server := newDependencyServer(t, target)
+	driver := newTestDriver(t, server)
+
+	task, err := driver.Fetch(context.Background(), source.Ref{Source: "linear", ID: "ENG-1", ProviderID: "uuid-eng-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"MST-70", "MST-71"}; !slices.Equal(task.DependsOn, want) {
+		t.Fatalf("DependsOn = %v, esperado %v", task.DependsOn, want)
+	}
+
+	empty := dependencyNode("uuid-eng-2", "ENG-2", "Todo", "unstarted")
+	emptyServer := &linearServer{issuesByID: map[string]linearIssueNode{"uuid-eng-2": empty, "ENG-2": empty}}
+	server2 := httptest.NewServer(http.HandlerFunc(emptyServer.handler))
+	defer server2.Close()
+	driver2 := newTestDriver(t, server2)
+	task, err = driver2.Fetch(context.Background(), source.Ref{Source: "linear", ID: "ENG-2", ProviderID: "uuid-eng-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.DependsOn != nil {
+		t.Fatalf("DependsOn deveria ser nil sem relações: %v", task.DependsOn)
+	}
+}
+
+func TestListAndFetchQueriesIncludeDependencyFields(t *testing.T) {
+	collector := &linearServer{issueNodes: []linearIssueNode{{
+		ID:         "uuid-1",
+		Identifier: "ENG-1",
+		Title:      "Primeira",
+		State:      linearNamed{Name: "Todo"},
+		StateType:  "unstarted",
+		Labels:     []linearNamed{{Name: "aiw"}},
+	}}}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriver(t, server)
+
+	if _, err := driver.List(context.Background(), source.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.Fetch(context.Background(), source.Ref{Source: "linear", ID: "ENG-1", ProviderID: "uuid-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, substr := range []string{"query Issues", "query Issue("} {
+		request, ok := collector.lastRequest(substr)
+		if !ok {
+			t.Fatalf("nenhuma %q registrada", substr)
+		}
+		for _, want := range []string{"state { name type }", "inverseRelations(first: 250)"} {
+			if !strings.Contains(request.Query, want) {
+				t.Fatalf("%q sem %q: %s", substr, want, request.Query)
+			}
+		}
+	}
+}
+
+func TestLocateDependency(t *testing.T) {
+	cases := []struct {
+		name       string
+		node       linearIssueNode
+		mutate     func(*config.SourceConfig)
+		lookupID   string
+		wantExists bool
+		want       string
+		wantErr    string
+		lookupErr  string
+	}{
+		{
+			name:       "done_state",
+			node:       dependencyNode("uuid-eng-1", "ENG-1", "Done", ""),
+			lookupID:   "ENG-1",
+			wantExists: true,
+			want:       "done",
+		},
+		{
+			name:       "completed_com_nome_customizado",
+			node:       dependencyNode("uuid-eng-1", "ENG-1", "Finished", "completed"),
+			lookupID:   "ENG-1",
+			wantExists: true,
+			want:       "done",
+		},
+		{
+			name:       "todo_unstarted",
+			node:       dependencyNode("uuid-eng-1", "ENG-1", "Todo", "unstarted"),
+			lookupID:   "ENG-1",
+			wantExists: true,
+			want:       "blocked",
+		},
+		{
+			name:       "in_progress_started",
+			node:       dependencyNode("uuid-eng-1", "ENG-1", "In Progress", "started"),
+			lookupID:   "ENG-1",
+			wantExists: true,
+			want:       "blocked",
+		},
+		{
+			name:       "backlog",
+			node:       dependencyNode("uuid-eng-1", "ENG-1", "Backlog", "backlog"),
+			lookupID:   "ENG-1",
+			wantExists: true,
+			want:       "blocked",
+		},
+		{
+			name:     "canceled_mesmo_igual_done_state",
+			node:     dependencyNode("uuid-eng-1", "ENG-1", "Canceled", "canceled"),
+			mutate:   func(sc *config.SourceConfig) { sc.DoneState = "Canceled" },
+			lookupID: "ENG-1", wantExists: true, want: "blocked",
+		},
+		{
+			name:       "outro_time",
+			node:       dependencyNode("uuid-mst-9", "MST-9", "Done", "completed"),
+			lookupID:   "MST-9",
+			wantExists: true,
+			want:       "done",
+		},
+		{
+			name:     "inexistente",
+			lookupID: "ENG-404",
+		},
+		{
+			name:      "erro_graphql",
+			node:      dependencyNode("uuid-eng-1", "ENG-1", "Todo", "unstarted"),
+			lookupID:  "ENG-1",
+			lookupErr: "permissão negada",
+			wantErr:   "permissão negada",
+		},
+		{
+			name:       "normaliza_hash",
+			node:       dependencyNode("uuid-eng-1", "ENG-1", "Done", "completed"),
+			lookupID:   "#ENG-1",
+			wantExists: true,
+			want:       "done",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			collector := &linearServer{issuesByID: map[string]linearIssueNode{}}
+			if tc.node.ID != "" {
+				collector.issuesByID[tc.node.ID] = tc.node
+				collector.issuesByID[tc.node.Identifier] = tc.node
+			}
+			if tc.lookupErr != "" {
+				collector.issueLookupErrors = map[string]string{normalizeFakeIssueID(tc.lookupID): tc.lookupErr}
+			}
+			server := httptest.NewServer(http.HandlerFunc(collector.handler))
+			defer server.Close()
+			driver := newTestDriverWithConfig(t, server, tc.mutate)
+
+			location, err := driver.LocateDependency(context.Background(), tc.lookupID)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("erro = %v, esperado conter %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if location.Exists != tc.wantExists || location.Location != tc.want {
+				t.Fatalf("location = %+v, esperado exists=%v location=%q", location, tc.wantExists, tc.want)
+			}
+			request, ok := collector.lastRequest("query IssueDependency")
+			if !ok {
+				t.Fatal("nenhuma query IssueDependency registrada")
+			}
+			if request.Variables["id"] != normalizeFakeIssueID(tc.lookupID) {
+				t.Fatalf("variables.id = %v", request.Variables["id"])
+			}
+			if strings.Contains(request.Query, "team:") || strings.Contains(request.Query, "project:") {
+				t.Fatalf("query de dependência não deveria filtrar team/project: %s", request.Query)
+			}
+		})
+	}
+
+	t.Run("id vazio", func(t *testing.T) {
+		collector := &linearServer{}
+		server := httptest.NewServer(http.HandlerFunc(collector.handler))
+		defer server.Close()
+		driver := newTestDriver(t, server)
+		location, err := driver.LocateDependency(context.Background(), "  #  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if location.Exists || location.Location != "" {
+			t.Fatalf("location = %+v", location)
+		}
+		if requests := collector.snapshot(); len(requests) != 0 {
+			t.Fatalf("requisições inesperadas: %+v", requests)
+		}
+	})
+}
+
+func newSetDependenciesFixture(t *testing.T) (*linearServer, *httptest.Server) {
+	t.Helper()
+	target := dependencyNode("uuid-eng-1", "ENG-1", "Todo", "unstarted",
+		linearIssueRelation{ID: "rel-1", Type: "blocks", Identifier: "MST-70"},
+		linearIssueRelation{ID: "rel-related", Type: "related", Identifier: "MST-50"},
+		linearIssueRelation{ID: "rel-dup", Type: "duplicate", Identifier: "MST-51"},
+		linearIssueRelation{ID: "rel-sim", Type: "similar", Identifier: "MST-52"},
+		linearIssueRelation{ID: "rel-5", Type: "blocks", Identifier: "MST-69"},
+	)
+	return newDependencyServer(t, target,
+		dependencyNode("uuid-mst-70", "MST-70", "Todo", "unstarted"),
+		dependencyNode("uuid-mst-71", "MST-71", "Todo", "unstarted"),
+		dependencyNode("uuid-mst-69", "MST-69", "Todo", "unstarted"),
+		dependencyNode("uuid-mst-50", "MST-50", "Todo", "unstarted"),
+	)
+}
+
+func TestSetDependenciesReconciles(t *testing.T) {
+	collector, server := newSetDependenciesFixture(t)
+	driver := newTestDriver(t, server)
+	ref := source.Ref{Source: "linear", ID: "ENG-1", ProviderID: "uuid-eng-1"}
+	ctx := context.Background()
+
+	if err := driver.SetDependencies(ctx, ref, []string{"MST-70", "#MST-71"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := collector.countRelationCreates(); got != 1 {
+		t.Fatalf("CreateIssueRelation = %d, esperado 1", got)
+	}
+	input := collector.lastRelationCreateInput(t)
+	if input["issueId"] != "uuid-mst-71" || input["relatedIssueId"] != "uuid-eng-1" || input["type"] != "blocks" {
+		t.Fatalf("input da relação = %+v", input)
+	}
+	if got := collector.countRelationDeletes(); got != 1 {
+		t.Fatalf("DeleteIssueRelation = %d, esperado 1", got)
+	}
+	if got := collector.lastRelationDeleteID(t); got != "rel-5" {
+		t.Fatalf("relação removida = %q, esperado rel-5", got)
+	}
+	for _, untouched := range []string{"rel-related", "rel-dup", "rel-sim"} {
+		for _, id := range collector.relationDeleteIDsSnapshot() {
+			if id == untouched {
+				t.Fatalf("relação %q não deveria ser removida: %v", untouched, collector.relationDeleteIDsSnapshot())
+			}
+		}
+	}
+
+	task, err := driver.Fetch(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"MST-70", "MST-71"}; !slices.Equal(task.DependsOn, want) {
+		t.Fatalf("DependsOn = %v, esperado %v", task.DependsOn, want)
+	}
+
+	if err := driver.SetDependencies(ctx, ref, []string{"MST-70", "#MST-71"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := collector.countRelationCreates(); got != 1 {
+		t.Fatalf("chamada idêntica criou relação extra: %d", got)
+	}
+	if got := collector.countRelationDeletes(); got != 1 {
+		t.Fatalf("chamada idêntica removeu relação extra: %d", got)
+	}
+}
+
+func TestSetDependenciesEmptyRemovesOnlyManagedBlocks(t *testing.T) {
+	collector, server := newSetDependenciesFixture(t)
+	driver := newTestDriver(t, server)
+	ref := source.Ref{Source: "linear", ID: "ENG-1", ProviderID: "uuid-eng-1"}
+	ctx := context.Background()
+
+	if err := driver.SetDependencies(ctx, ref, []string{"MST-70", "MST-71"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.SetDependencies(ctx, ref, nil); err != nil {
+		t.Fatal(err)
+	}
+	ids := collector.relationDeleteIDsSnapshot()
+	if len(ids) != 3 {
+		t.Fatalf("relações removidas = %v, esperado 3", ids)
+	}
+	want := map[string]bool{"rel-5": true, "rel-1": true, "rel-created-1": true}
+	for _, id := range ids {
+		if !want[id] {
+			t.Fatalf("relação removida inesperada %q: %v", id, ids)
+		}
+	}
+	for _, untouched := range []string{"rel-related", "rel-dup", "rel-sim"} {
+		for _, id := range ids {
+			if id == untouched {
+				t.Fatalf("relação %q não deveria ser removida: %v", untouched, ids)
+			}
+		}
+	}
+
+	task, err := driver.Fetch(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.DependsOn != nil {
+		t.Fatalf("DependsOn deveria ser nil depois de remover todas: %v", task.DependsOn)
+	}
+}
+
+func TestSetDependenciesValidationErrors(t *testing.T) {
+	ref := source.Ref{Source: "linear", ID: "ENG-1", ProviderID: "uuid-eng-1"}
+	cases := []struct {
+		name    string
+		mutate  func(*linearServer)
+		ref     source.Ref
+		deps    []string
+		wantErr []string
+	}{
+		{
+			name:    "issue alvo inexistente",
+			ref:     source.Ref{Source: "linear", ID: "ENG-404"},
+			deps:    []string{"MST-70"},
+			wantErr: []string{"ENG-404", "não encontrada"},
+		},
+		{
+			name:    "dependência inexistente",
+			deps:    []string{"MST-70", "MST-404"},
+			wantErr: []string{"MST-404", "não encontrada ou sem acesso"},
+		},
+		{
+			name: "erro de permissão no lookup da dependência",
+			mutate: func(s *linearServer) {
+				s.issueLookupErrors = map[string]string{"MST-500": "permissão negada"}
+			},
+			deps:    []string{"MST-500"},
+			wantErr: []string{"MST-500", "não encontrada ou sem acesso", "permissão negada"},
+		},
+		{
+			name: "erro no lookup do alvo",
+			mutate: func(s *linearServer) {
+				s.issueLookupErrors = map[string]string{"uuid-eng-1": "workspace inacessível"}
+			},
+			deps:    []string{"MST-70"},
+			wantErr: []string{"ENG-1", "workspace inacessível"},
+		},
+		{
+			name:    "auto-dependência por identifier",
+			deps:    []string{"ENG-1"},
+			wantErr: []string{"não pode depender de si mesma"},
+		},
+		{
+			name:    "auto-dependência por UUID",
+			deps:    []string{"uuid-eng-1"},
+			wantErr: []string{"não pode depender de si mesma"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			collector, server := newSetDependenciesFixture(t)
+			if tc.mutate != nil {
+				collector.mu.Lock()
+				tc.mutate(collector)
+				collector.mu.Unlock()
+			}
+			driver := newTestDriver(t, server)
+			target := ref
+			if tc.ref.ID != "" {
+				target = tc.ref
+			}
+			err := driver.SetDependencies(context.Background(), target, tc.deps)
+			if err == nil {
+				t.Fatal("esperava erro")
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("erro = %q, esperado conter %q", err.Error(), want)
+				}
+			}
+			if got := collector.countRelationCreates(); got != 0 {
+				t.Fatalf("CreateIssueRelation = %d, esperado 0", got)
+			}
+			if got := collector.countRelationDeletes(); got != 0 {
+				t.Fatalf("DeleteIssueRelation = %d, esperado 0", got)
+			}
+			if got := collector.countIssueCreates(); got != 0 {
+				t.Fatalf("CreateIssue = %d, esperado 0", got)
+			}
+		})
 	}
 }

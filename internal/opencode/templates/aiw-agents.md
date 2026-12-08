@@ -43,7 +43,9 @@ AIW-Coordinator:
 - `evidence/` — logs, traces e imagens de apoio.
 
 O AIW-Coordinator faz `aiw_prepare_issue` (preview) → aprovação humana →
-`aiw_create_issue`, com anexos via `attachments`.
+`aiw_create_issue`, com anexos via `attachments`. Com source Linear,
+`depends_on` é gravado pelo coordinator como relação nativa `blocks` (“Blocked
+by”), visível no próprio Linear; os IDs do handoff usam o formato `MST-123`.
 
 ## Ações sensíveis
 

@@ -356,13 +356,18 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   libera uma issue `manual` no próximo ciclo; uma política `deny` continua
   negando mesmo com o label.
 - `aiw_set_dependencies` define dependências na mesma source. GitHub usa
-  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter.
-  O estado local (`depends_on`, `blocked_by` e status) é atualizado
+  `<!-- aiw:depends-on #70, #72 -->`; folder usa `depends_on` no frontmatter;
+  Linear grava relações nativas `blocks` (visíveis como “Blocked by”), inclusive
+  em `create_issue` com `depends_on`. Só relações `blocks` são gerenciadas;
+  `related`, `duplicate` e `similar` não são tocadas, e relações `blocks`
+  criadas manualmente no Linear viram `depends_on` da tarefa. O estado local
+  (`depends_on`, `blocked_by` e status) é atualizado
   imediatamente e de forma atômica, sem esperar a próxima coleta; o bucket
   `blocked` do `aiw_situation` já reflete a mudança.
   Tasks bloqueadas aparecem em `blocked` no `aiw_situation` e são liberadas
   automaticamente quando a dependência conclui (GitHub: run succeeded/PR
-  mergeado; folder: `done_dir`/succeeded). O hold continua sendo pausa manual.
+  mergeado; folder: `done_dir`/succeeded; Linear: `tasks.done_state` ou estado
+  com `type: completed`, nunca `canceled`). O hold continua sendo pausa manual.
 - Antes de retomar runs pré-implementação, o AIW verifica se o worktree contém
   a base atual. Se estiver atrasado, faz fetch/merge da base, registra
   `base_sync` e continua sem intervenção humana. Conflitos em requisitos,
@@ -1027,10 +1032,19 @@ aiw daemon --source linear --interval 60s
   ```
 
   O corpo enviado vem de descrição + `## Critérios de aceite` +
-  `## Campos pendentes`; dependências não são escritas no Linear.
+  `## Campos pendentes`; dependências são gravadas como relações nativas
+  `blocks` (“Blocked by”), fora do corpo.
 
-- Limitações: sem anexos (erro explícito no preview), `priority` é ignorada
-  (não é enviada nem devolvida) e dependências/relations não são suportadas.
+- Dependências (`Caps.Dependencies`): `depends_on` em `create_issue` e em
+  `aiw_set_dependencies` vira relação nativa `blocks` (a dependência bloqueia a
+  issue). Só `blocks` são gerenciadas; `related`, `duplicate` e `similar` não
+  são tocadas, e relações `blocks` criadas manualmente no Linear são lidas como
+  `depends_on`. Uma dependência é satisfeita quando a issue está em
+  `tasks.done_state` ou em estado com `type: completed`; `canceled` nunca
+  libera. Fases sequenciais e splits com `depends_on` funcionam sem hold manual.
+
+- Limitações: sem anexos (erro explícito no preview) e `priority` é ignorada
+  (não é enviada nem devolvida).
 
 #### Jira
 
