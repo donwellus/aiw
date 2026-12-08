@@ -11,6 +11,8 @@ import (
 
 const cliDoctorExternalReviewConfig = `engines:
   fake: {driver: fake}
+  claude: {driver: fake}
+  opencode: {driver: fake}
 defaults:
   engine: fake
 telemetry:
