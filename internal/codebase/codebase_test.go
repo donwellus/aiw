@@ -74,6 +74,18 @@ func resolveOK(t *testing.T, cfg *config.Config, task *source.Task, override str
 	return resolved
 }
 
+// canonicalTestPath resolve symlinks para comparar caminhos físicos: o Git
+// devolve o top-level canônico (no macOS, /var é symlink para /private/var),
+// enquanto t.TempDir preserva o caminho configurado.
+func canonicalTestPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", path, err)
+	}
+	return resolved
+}
+
 func TestResolvePrecedence(t *testing.T) {
 	root := newGitRepoAt(t, t.TempDir(), "main")
 	demo := newGitRepoAt(t, filepath.Join(root, "demo"), "main")
@@ -268,7 +280,7 @@ func TestResolveKeepsSubdirectoryPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if wt.Repo != repo {
+	if got, want := canonicalTestPath(t, wt.Repo), canonicalTestPath(t, repo); got != want {
 		t.Fatalf("Repo = %q, esperado top-level %q", wt.Repo, repo)
 	}
 }
