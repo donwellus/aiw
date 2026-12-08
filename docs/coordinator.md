@@ -595,6 +595,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
   estão ausentes ou quando a API está inconclusiva.
+- `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
+  `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
+  `aiw_config_preview` → confirmação humana → `aiw_config_apply` (com o
+  `aiw_daemon_restart` separado). Com `pr_meta: agent`, os workers geram
+  `.aiw-run/pr.md` e usam título/corpo no commit e no PR; o coordinator não
+  edita esse artefato, não faz commit/push e reporta
+  `delivery.pr_meta_fallback` quando a entrega cair no formato fixo.
+- Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
+  `fix/<run-id>`); clean, adopt e merge reconhecem ambas. O modo `type` é
+  case-sensitive: `FEAT:`/`Delivery:` caem em `aiw/<run-id>`.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.

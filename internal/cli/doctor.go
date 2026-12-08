@@ -70,6 +70,9 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 					}
 				}
 			}
+			ok("delivery: mode=%s merge=%s pr_meta=%s branch_prefix=%s",
+				cfg.Delivery.Mode, cfg.Delivery.Merge,
+				cfg.Delivery.PRMetaValue(), cfg.Delivery.BranchPrefixValue())
 			fmt.Fprintln(out, cleanupConfigSummary(cfg))
 			fmt.Fprintln(out, cleanupLastSummary(cfg))
 			if cfg.Cleanup.Force {

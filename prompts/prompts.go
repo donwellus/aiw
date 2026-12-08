@@ -23,6 +23,8 @@ type Data struct {
 	Repo             string
 	Worktree         string
 	RunDir           string
+	RunID            string
+	Branch           string
 	Stage            string
 	IntakePath       string
 	QuestionsPath    string
@@ -37,6 +39,7 @@ type Data struct {
 	TestLogPath      string
 	TestLog          string
 	Diff             string
+	PRPath           string
 	Feedback         string
 	HumanFeedback    string
 	ReviewRound      int

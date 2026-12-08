@@ -34,7 +34,7 @@ não participa desta resolução nesta entrega.
 
 ## Nomes permitidos
 
-Somente estes 12 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
+Somente estes 13 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
 
 | Nome | Arquivo |
 |---|---|
@@ -49,6 +49,7 @@ Somente estes 12 nomes são reconhecidos (o arquivo correspondente é <nome>.md)
 | ci-correct | ci-correct.md |
 | conflict-correct | conflict-correct.md |
 | external-correct | external-correct.md |
+| pr | pr.md |
 | eval-judge | eval-judge.md |
 
 Qualquer .md fora desta lista (por exemplo README.md ou foo.md) é ignorado com
@@ -69,7 +70,7 @@ de erro contém o caminho absoluto do arquivo e o motivo.
 
 ## Campos de prompts.Data
 
-Os 11 prompts de estágio recebem prompts.Data. Campos disponíveis:
+Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 
 | Campo |
 |---|
@@ -77,6 +78,8 @@ Os 11 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.Repo |
 | prompts.Data.Worktree |
 | prompts.Data.RunDir |
+| prompts.Data.RunID |
+| prompts.Data.Branch |
 | prompts.Data.Stage |
 | prompts.Data.IntakePath |
 | prompts.Data.QuestionsPath |
@@ -91,6 +94,7 @@ Os 11 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.TestLogPath |
 | prompts.Data.TestLog |
 | prompts.Data.Diff |
+| prompts.Data.PRPath |
 | prompts.Data.Feedback |
 | prompts.Data.HumanFeedback |
 | prompts.Data.ReviewRound |

@@ -58,12 +58,19 @@ func newCleanProject(t *testing.T) (*config.Config, *state.Store) {
 type runOptions struct {
 	commit bool
 	dirty  bool
+	branch string
 }
 
 func addRun(t *testing.T, cfg *config.Config, store *state.Store, id, taskID, status string, opts runOptions) *pipeline.RunState {
 	t.Helper()
 	ctx := context.Background()
-	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), id, "")
+	var wt *worktree.Worktree
+	var err error
+	if opts.branch != "" {
+		wt, err = worktree.CreateWithBranch(ctx, cfg.Root, cfg.DataDir(), id, "", opts.branch)
+	} else {
+		wt, err = worktree.Create(ctx, cfg.Root, cfg.DataDir(), id, "")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +175,49 @@ func TestRunCleansWorktreesAndMergedBranches(t *testing.T) {
 	}
 	if ok, err := worktree.BranchExists(ctx, cfg.Root, unmerged.Branch); err != nil || ok {
 		t.Fatalf("branch não merged ainda existe após force: %v %v", ok, err)
+	}
+}
+
+func TestRunCleansTypedRunBranches(t *testing.T) {
+	cfg, store := newCleanProject(t)
+	ctx := context.Background()
+	renamed := addRun(t, cfg, store, "run-typed", "task-typed", "succeeded", runOptions{commit: true})
+	renamed.PRMerged = true
+	wt := &worktree.Worktree{Repo: renamed.Repo, Path: renamed.Worktree, Branch: renamed.Branch}
+	if err := wt.RenameBranch(ctx, "fix/run-typed"); err != nil {
+		t.Fatal(err)
+	}
+	renamed.Branch = wt.Branch
+	if err := pipeline.SaveRun(cfg, renamed); err != nil {
+		t.Fatal(err)
+	}
+
+	foreign := addRun(t, cfg, store, "run-foreign", "task-foreign", "succeeded", runOptions{commit: true})
+	foreign.PRMerged = true
+	wt = &worktree.Worktree{Repo: foreign.Repo, Path: foreign.Worktree, Branch: foreign.Branch}
+	if err := wt.RenameBranch(ctx, "feature/outra"); err != nil {
+		t.Fatal(err)
+	}
+	foreign.Branch = wt.Branch
+	if err := pipeline.SaveRun(cfg, foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Run(ctx, cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary.BranchesDeleted != 1 {
+		t.Fatalf("branches deletadas = %d; %+v", result.Summary.BranchesDeleted, result.Actions)
+	}
+	if ok, err := worktree.BranchExists(ctx, cfg.Root, "fix/run-typed"); err != nil || ok {
+		t.Fatalf("branch tipada ainda existe: %v %v", ok, err)
+	}
+	if ok, err := worktree.BranchExists(ctx, cfg.Root, "feature/outra"); err != nil || !ok {
+		t.Fatalf("branch fora do padrão deveria permanecer: %v %v", ok, err)
+	}
+	if _, err := os.Stat(foreign.Worktree); !os.IsNotExist(err) {
+		t.Fatalf("worktree de branch fora do padrão não foi removido: %v", err)
 	}
 }
 

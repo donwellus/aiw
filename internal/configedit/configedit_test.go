@@ -304,6 +304,8 @@ func TestAllowlistAccepts(t *testing.T) {
 		"delivery.pr":                  true,
 		"delivery.merge":               "auto",
 		"delivery.method":              "merge",
+		"delivery.pr_meta":             "agent",
+		"delivery.branch_prefix":       "type",
 		"delivery.require_ci":          false,
 		"delivery.required_checks":     []string{"verify"},
 		"delivery.ci_timeout":          "30m",
@@ -472,6 +474,29 @@ func TestPreviewRejectsConfigInvalido(t *testing.T) {
 	cfg := newTestConfig(t, "")
 	if _, err := BuildPreview(cfg, nil, Patch{Set: map[string]any{"delivery.merge": "banana"}}); err == nil {
 		t.Fatal("config inválido deveria falhar")
+	}
+}
+
+func TestConfigeditDeliveryMeta(t *testing.T) {
+	for _, set := range []map[string]any{
+		{"delivery.pr_meta": "outro"},
+		{"delivery.branch_prefix": "outro"},
+	} {
+		cfg := newTestConfig(t, "")
+		before, err := os.ReadFile(cfg.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BuildPreview(cfg, nil, Patch{Set: set}); err == nil {
+			t.Fatalf("valor inválido %v deveria falhar", set)
+		}
+		after, err := os.ReadFile(cfg.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("preview de %v gravou config", set)
+		}
 	}
 }
 

@@ -59,7 +59,7 @@ flowchart LR
     end
 
     F --> I
-    P --> OUT["Branch aiw/run-id"]
+    P --> OUT["Branch aiw/&lt;run-id&gt; ou &lt;tipo&gt;/&lt;run-id&gt;"]
     pipeline -. "estado + artefatos" .-> ST[(".aiw/runs")]
     pipeline -. "OTLP" .-> LF[("Langfuse v4")]
 ```
@@ -94,13 +94,13 @@ flowchart TB
 3. **implement** → alterações no worktree isolado
 4. **test** → `test.log` com os comandos reais do projeto
 5. **review** → `review.md` com loop de correção (máx. 2)
-6. **deliver** → commit na branch `aiw/<run-id>`; a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega)
+6. **deliver** → commit na branch da run (`aiw/<run-id>` ou `<tipo>/<run-id>` com `delivery.branch_prefix: type`); a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega). Com `delivery.pr_meta: agent`, o título/corpo do commit e do PR seguem a convenção do repositório.
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
 ## Prompts customizados por repositório
 
-Cada repositório de atuação pode sobrescrever os 12 prompts embutidos em
+Cada repositório de atuação pode sobrescrever os 13 prompts embutidos em
 `<repo>/.aiw/prompts/<nome>.md`. O conjunto é carregado e validado no início do
 processo e é imutável; alterações exigem restart do processo.
 
@@ -109,8 +109,9 @@ processo e é imutável; alterações exigem restart do processo.
   embedded; arquivo custom inválido ou vazio falha sem fallback silencioso.
 - Nomes aceitos: `intake`, `requirements`, `spec-validator`, `architect`,
   `plan-validator`, `implement`, `review`, `correct`, `ci-correct`,
-  `conflict-correct`, `external-correct`, `eval-judge`.
+  `conflict-correct`, `external-correct`, `pr`, `eval-judge`.
 - Prompts de estágio usam `prompts.Data`; `eval-judge` usa `prompts.JudgeData`.
+  O prompt `pr` recebe também `RunID`, `Branch` e `PRPath`.
 - `.md` fora da allowlist é ignorado com warning; não há varredura recursiva.
 - Cada render grava `prompt.selected` em `events.jsonl` apenas com `prompt`,
   `source`, `path` e `sha256` (sem o conteúdo renderizado).
@@ -126,6 +127,8 @@ aiw --root . run --task tasks/001-exemplo.md --engine fake
 Referência completa: [`docs/prompts/README.md`](docs/prompts/README.md).
 Como `.aiw/` é ignorado pelo `.gitignore`, prompts customizados são locais nesta
 entrega; a documentação canônica é versionada em `docs/prompts/README.md`.
+O prompt `pr` customizado vale para `run`/`work`/daemon; por ADR 050,
+`resume`/control usam o conjunto embutido (limitação conhecida).
 
 ## Requisitos
 
@@ -256,8 +259,9 @@ aiw clean --skip-superseded              # mantém runs antigas needs_input/paus
 - Também limpa por padrão runs `needs_input`/`paused` **superadas**: existe um estado mais recente da mesma tarefa (`succeeded`/`failed`) apontando para outra run. `--skip-superseded` desativa.
 - A tarefa é identificada pela claim key canônica (aliases folder incluídos); runs `running` e estados ainda ativos ficam de fora.
 - Worktree é removido com `git worktree remove`; se estiver sujo, é preservado até `--force`.
-- Branch local `aiw/<run-id>` só é apagada se estiver merged na branch padrão; `--force` usa `-D`.
+- Branch local de run (`aiw/<run-id>` ou `<tipo>/<run-id>`) só é apagada se estiver merged na branch padrão; `--force` usa `-D`.
 - Entrega confirmada pelo estado da run (`PRMerged` ou `delivery.status=merged`) também autoriza apagar a branch, inclusive squash-merged, **sem** `--force`; o motivo registra “branch entregue (squash)”.
+- Branches fora do padrão de run do AIW (`aiw/<id>` ou tipo seguro `^[a-z][a-z0-9-]*$`) não são removidas.
 - `--force`/`--keep-branches`/`--dry-run`/`--skip-superseded`/`--status`/`--json` manuais continuam iguais.
 - Nunca remove `.aiw/runs`: custo/histórico do `report` permanece.
 - Após remover ou detectar worktree ausente, roda `git worktree prune`.
@@ -272,7 +276,8 @@ A automação é **opt-in** e off por default. Com `cleanup.enabled: true`:
 - após uma run ficar `succeeded` **e** a entrega estar merged (`PRMerged` ou
   `delivery.status=merged`), `aiw run`, `aiw resume`, `aiw work`, `aiw merge` e
   o daemon removem o worktree e, se `keep_branches=false`, a branch;
-- a elegibilidade é estrita: só `succeeded`, branch `aiw/`, entrega merged, sem
+- a elegibilidade é estrita: só `succeeded`, branch de run do AIW
+  (`aiw/<run-id>` ou `<tipo>/<run-id>`), entrega merged, sem
   claim ativo e sem estado mais recente não-`succeeded`; `failed`/`canceled`/
   `paused`/`manual_review`/`pr_open` nunca são tocados automaticamente;
 - `on_success: false` desliga só o gatilho por run; `interval` controla a
@@ -656,7 +661,8 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
   desconhecido, `file://`) = `unsupported` (PR/CI indisponível, push git
   permitido); sem remote = `local`.
 - `codebase.branch` é a **base de criação da worktree e da entrega/PR**. A
-  branch de trabalho continua `aiw/<runID>`; `base_branch`, `codebase_remote`,
+  branch de trabalho é `aiw/<runID>` por padrão ou `<tipo>/<runID>` com
+  `delivery.branch_prefix: type`; `base_branch`, `codebase_remote`,
   `codebase_provider`, `codebase_warnings`, `base_commit` e `delivery_mode`
   ficam no `run.json`. A base prefere `refs/remotes/<remote>/<branch>` quando
   existe e cai para a branch local. Branch configurada inexistente é erro (sem
@@ -678,6 +684,47 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
   via PR, configure `codebase.remote: origin` (ou outro remote GitHub) e
   `delivery.mode: pr` (ou `auto`). Runs antigas são backfilladas pelo codebase
   atual antes de inferir o modo; o modo persistido vence mudanças de config.
+
+### Metadados de PR e branch (`delivery.pr_meta`/`delivery.branch_prefix`)
+
+- `delivery.pr_meta: fixed` (default) mantém o comportamento histórico: commit
+  `aiw: <título> (<run-id>)`, título `aiw: <título>` e corpo gerado pelo AIW.
+  `fixed` continua gravando a URL do PR em `.aiw-run/pr.md`.
+- `delivery.pr_meta: agent` (somente com `delivery.mode: pr`) roda o prompt `pr`
+  dentro do estágio `deliver`, depois do diff e antes do commit. O agente lê
+  `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md`, procura o template de PR do
+  repositório e grava `.aiw-run/pr.md` em UTF-8:
+
+  ```text
+  title: <título em uma única linha>
+  <linha em branco>
+  <corpo Markdown>
+  ```
+
+  O título deve ter no máximo 256 caracteres; o corpo não pode ser vazio. O
+  título vira a mensagem de commit (sem `(<run-id>)`) e o título do PR, e o corpo
+  vira o corpo do PR. O pipeline garante uma única linha canônica de vínculo
+  (`Closes #N` no GitHub, `Fixes <ID>` no Linear) e uma única linha
+  `Run: <run-id>`, deduplicando variantes isoladas escritas pelo agente.
+- Se o artefato estiver ausente/inválido, o engine falhar ou não houver saída
+  utilizável, a entrega continua no formato fixo e registra
+  `delivery.pr_meta_fallback` em `events.jsonl` com `path` e
+  `reason` (`missing`, `invalid`, `engine_error`, `render_error`, `write_error`,
+  `read_error`). Cancelamento/deadline propagam sem fallback nem commit/push.
+- `delivery.branch_prefix: aiw` (default) mantém `aiw/<run-id>`.
+  `delivery.branch_prefix: type` deriva o prefixo do tipo do título da tarefa
+  (`fix(ethos): ...` → `fix/<run-id>`, `hotfix: ...` → `hotfix/<run-id>`); o tipo
+  é case-sensitive e só é aceito se casar com `^[a-z][a-z0-9-]*$`. Sem tipo
+  convencional seguro, a branch continua `aiw/<run-id>`. O caminho da worktree
+  não muda (`.../worktrees/<run-id>`).
+- Em `pr_meta: agent` + `branch_prefix: type`, o pipeline pode renomear a branch
+  antes do primeiro push quando o título gerado tem outro tipo e a operação é
+  segura (sem PR, branch não publicada, sem colisão local/remota, HEAD simbólico
+  e remote acessível). O evento é `delivery.branch_renamed`; em qualquer
+  condição insegura a branch é preservada e o evento é
+  `delivery.branch_rename_skipped` com o motivo.
+- Clean, adotar PR e merge usam a branch persistida (`run.Branch`); o runner só
+  associa PR→run quando existe run registrado com a mesma branch.
 
 ```yaml
 engines:
@@ -749,6 +796,8 @@ delivery:
   mode: local                  # auto | pr | local | none; auto = pr com remote GitHub, senão local
   merge: auto                  # manual | auto | delegated (delegated usa auto-merge nativo do GitHub)
   method: squash               # squash | merge | rebase
+  pr_meta: fixed               # fixed | agent (agent usa .aiw-run/pr.md no commit/PR)
+  branch_prefix: aiw           # aiw | type (type deriva fix/<run-id>, hotfix/<run-id>, ...)
   require_ci: true
   required_checks: [verify, security]
   ci_timeout: 30m

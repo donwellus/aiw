@@ -283,8 +283,8 @@ func automationEligibility(ctx context.Context, cfg *config.Config, store *state
 	if run.Status != "succeeded" {
 		return fmt.Sprintf("status %s não elegível para cleanup automático", run.Status), false
 	}
-	if !strings.HasPrefix(run.Branch, "aiw/") {
-		return "branch fora do prefixo aiw/", false
+	if !worktree.IsRunBranchForID(run.Branch, run.ID) {
+		return "branch fora do padrão de run do AIW", false
 	}
 	if run.Delivery != nil {
 		if run.Delivery.Status != "merged" {
@@ -487,9 +487,9 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 		action.BranchAction = "keep"
 		return action
 	}
-	if run.Branch == "" || !strings.HasPrefix(run.Branch, "aiw/") {
+	if run.Branch == "" || !worktree.IsRunBranchForID(run.Branch, run.ID) {
 		action.BranchAction = "skip"
-		action.Reason = appendReason(action.Reason, "branch fora do prefixo aiw/")
+		action.Reason = appendReason(action.Reason, "branch fora do padrão de run do AIW")
 		return action
 	}
 	exists, err := worktree.BranchExists(ctx, run.Repo, run.Branch)
