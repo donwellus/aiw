@@ -110,8 +110,8 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 	if strings.Contains(rendered, "{{") {
 		t.Fatal("placeholder não renderizado")
 	}
-	if !strings.Contains(rendered, "<!-- aiw-coordinator: v2 -->") {
-		t.Fatal("marcador v2 ausente")
+	if !strings.Contains(rendered, "<!-- aiw-coordinator: v3 -->") {
+		t.Fatal("marcador v3 ausente")
 	}
 
 	for _, required := range []string{
@@ -164,6 +164,9 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		"#82",
 		"#83",
 		"cancel_run=true",
+		"canceled_state",
+		"failed_state: none",
+		"tasks.canceled_state",
 	} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("corpo da skill sem %q", required)

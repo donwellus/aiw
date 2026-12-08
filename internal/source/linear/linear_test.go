@@ -3,6 +3,7 @@ package linear
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,7 +120,7 @@ func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(request.Query, "query IssueByNumber"):
 		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[]}}}`))
 	case strings.Contains(request.Query, "query States"):
-		_, _ = w.Write([]byte(`{"data":{"workflowStates":{"nodes":[{"id":"state-progress","name":"In Progress"},{"id":"state-done","name":"Done"},{"id":"state-todo","name":"Todo"}]}}}`))
+		_, _ = w.Write([]byte(`{"data":{"workflowStates":{"nodes":[{"id":"state-progress","name":"In Progress"},{"id":"state-done","name":"Done"},{"id":"state-todo","name":"Todo"},{"id":"state-canceled","name":"Canceled"}]}}}`))
 	case strings.Contains(request.Query, "mutation UpdateIssue"):
 		_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true}}}`))
 	case strings.Contains(request.Query, "mutation AddComment"):
@@ -316,5 +317,250 @@ func TestWriteBack(t *testing.T) {
 	}
 	if comments != 3 {
 		t.Fatalf("comentários = %d, esperado 3", comments)
+	}
+}
+
+func testLinearRef() source.Ref {
+	return source.Ref{Source: "linear", ID: "ENG-1", ProviderID: "uuid-1"}
+}
+
+func lastCommentBody(t *testing.T, collector *linearServer) string {
+	t.Helper()
+	request, ok := collector.lastRequest("mutation AddComment")
+	if !ok {
+		t.Fatal("nenhum comentário registrado")
+	}
+	body, _ := request.Variables["body"].(string)
+	return body
+}
+
+func lastStateID(t *testing.T, collector *linearServer) string {
+	t.Helper()
+	request, ok := collector.lastRequest("mutation UpdateIssue")
+	if !ok {
+		t.Fatal("nenhuma mutation UpdateIssue registrada")
+	}
+	stateID, _ := request.Variables["stateId"].(string)
+	return stateID
+}
+
+func TestMarkFailedNonePreservesState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.FailedState = "none"
+	})
+	err := driver.MarkFailed(context.Background(), testLinearRef(), errors.New("falha X"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := collector.count("mutation UpdateIssue"); got != 0 {
+		t.Fatalf("UpdateIssue = %d, esperado 0", got)
+	}
+	if got := collector.count("mutation AddComment"); got != 1 {
+		t.Fatalf("AddComment = %d, esperado 1", got)
+	}
+	body := lastCommentBody(t, collector)
+	if !strings.Contains(body, "aiw: run falhou.") || !strings.Contains(body, "falha X") {
+		t.Fatalf("comentário = %q", body)
+	}
+}
+
+func TestMarkFailedNamedState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.FailedState = "Done"
+	})
+	if err := driver.MarkFailed(context.Background(), testLinearRef(), errors.New("falha Y")); err != nil {
+		t.Fatal(err)
+	}
+	if got := collector.count("mutation UpdateIssue"); got != 1 {
+		t.Fatalf("UpdateIssue = %d, esperado 1", got)
+	}
+	if got := lastStateID(t, collector); got != "state-done" {
+		t.Fatalf("stateId = %q", got)
+	}
+	if body := lastCommentBody(t, collector); !strings.Contains(body, "falha Y") {
+		t.Fatalf("comentário = %q", body)
+	}
+}
+
+func TestMarkCanceledState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.CanceledState = "Canceled"
+	})
+	if err := driver.MarkCanceled(context.Background(), testLinearRef()); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastStateID(t, collector); got != "state-canceled" {
+		t.Fatalf("stateId = %q", got)
+	}
+	if body := lastCommentBody(t, collector); body != "aiw: run cancelada." {
+		t.Fatalf("comentário = %q", body)
+	}
+	if err := driver.MarkPending(context.Background(), testLinearRef()); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastStateID(t, collector); got != "state-todo" {
+		t.Fatalf("stateId pending = %q", got)
+	}
+}
+
+func TestMarkCanceledWithoutStateFallsBackToPending(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriver(t, server)
+	if err := driver.MarkCanceled(context.Background(), testLinearRef()); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastStateID(t, collector); got != "state-todo" {
+		t.Fatalf("stateId = %q", got)
+	}
+	if got := collector.count("mutation AddComment"); got != 0 {
+		t.Fatalf("AddComment = %d, esperado 0", got)
+	}
+}
+
+func TestMarkCanceledMissingState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.CanceledState = "Nope"
+	})
+	err := driver.MarkCanceled(context.Background(), testLinearRef())
+	if err == nil || !strings.Contains(err.Error(), `estado "Nope" não encontrado no time ENG`) {
+		t.Fatalf("erro = %v", err)
+	}
+	if got := collector.count("mutation UpdateIssue"); got != 0 {
+		t.Fatalf("UpdateIssue = %d, esperado 0", got)
+	}
+	if got := collector.count("mutation AddComment"); got != 0 {
+		t.Fatalf("AddComment = %d, esperado 0", got)
+	}
+}
+
+func TestCloseIssueMovesToCanceledState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.CanceledState = "Canceled"
+	})
+	if err := driver.CloseIssue(context.Background(), testLinearRef(), "duplicada"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastStateID(t, collector); got != "state-canceled" {
+		t.Fatalf("stateId = %q", got)
+	}
+	if body := lastCommentBody(t, collector); !strings.Contains(body, "aiw: issue fechada: duplicada") {
+		t.Fatalf("comentário = %q", body)
+	}
+}
+
+func TestCloseIssueCommentsWhenCommentDisabled(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	disabled := false
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.CanceledState = "Canceled"
+		sc.Comment = &disabled
+	})
+	if err := driver.CloseIssue(context.Background(), testLinearRef(), "fora de escopo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastStateID(t, collector); got != "state-canceled" {
+		t.Fatalf("stateId = %q", got)
+	}
+	if body := lastCommentBody(t, collector); !strings.Contains(body, "aiw: issue fechada: fora de escopo") {
+		t.Fatalf("comentário = %q", body)
+	}
+}
+
+func TestCloseIssueRequiresCanceledState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriver(t, server)
+	err := driver.CloseIssue(context.Background(), testLinearRef(), "duplicada")
+	if err == nil || !strings.Contains(err.Error(), "canceled_state") || !strings.Contains(err.Error(), "tasks.canceled_state") {
+		t.Fatalf("erro = %v", err)
+	}
+	if got := len(collector.snapshot()); got != 0 {
+		t.Fatalf("requests = %d, esperado 0", got)
+	}
+}
+
+func TestCloseIssueLinearMissingState(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.CanceledState = "Nope"
+	})
+	err := driver.CloseIssue(context.Background(), testLinearRef(), "duplicada")
+	if err == nil || !strings.Contains(err.Error(), `estado "Nope" não encontrado no time ENG`) {
+		t.Fatalf("erro = %v", err)
+	}
+	if got := collector.count("mutation UpdateIssue"); got != 0 {
+		t.Fatalf("UpdateIssue = %d, esperado 0", got)
+	}
+	if got := collector.count("mutation AddComment"); got != 0 {
+		t.Fatalf("AddComment = %d, esperado 0", got)
+	}
+}
+
+func TestCloseIssueWriteBackDisabled(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	disabled := false
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.WriteBack = &disabled
+		sc.CanceledState = "Canceled"
+	})
+	err := driver.CloseIssue(context.Background(), testLinearRef(), "duplicada")
+	if err == nil || err.Error() != "write-back desabilitado na fonte linear" {
+		t.Fatalf("erro = %v", err)
+	}
+	if got := len(collector.snapshot()); got != 0 {
+		t.Fatalf("requests = %d, esperado 0", got)
+	}
+}
+
+func TestStateMappingDefaults(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.RunningState = ""
+		sc.DoneState = ""
+		sc.FailedState = ""
+		sc.PendingState = ""
+		sc.CanceledState = ""
+	})
+	mapping := driver.StateMapping()
+	if mapping.Running != "In Progress" || mapping.Done != "Done" || mapping.Failed != "Todo" || mapping.Pending != "Todo" || mapping.Canceled != "" {
+		t.Fatalf("mapping = %+v", mapping)
+	}
+
+	custom := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.RunningState = "Doing"
+		sc.DoneState = "Shipped"
+		sc.FailedState = "none"
+		sc.PendingState = "Backlog"
+		sc.CanceledState = "Canceled"
+	})
+	mapping = custom.StateMapping()
+	if mapping.Running != "Doing" || mapping.Done != "Shipped" || mapping.Failed != "none" || mapping.Pending != "Backlog" || mapping.Canceled != "Canceled" {
+		t.Fatalf("mapping custom = %+v", mapping)
 	}
 }

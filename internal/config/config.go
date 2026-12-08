@@ -290,6 +290,7 @@ type SourceConfig struct {
 	DoneState         string   `yaml:"done_state"`
 	FailedState       string   `yaml:"failed_state"`
 	PendingState      string   `yaml:"pending_state"`
+	CanceledState     string   `yaml:"canceled_state"`
 
 	Board       string `yaml:"board"`
 	List        string `yaml:"list"`
@@ -1040,8 +1041,9 @@ tasks:
   #   states: [Todo, "In Progress"]
   #   running_state: In Progress
   #   done_state: Done
-  #   failed_state: Todo
+  #   failed_state: none      # opcional: preserva o estado atual na falha
   #   pending_state: Todo
+  #   canceled_state: Canceled # obrigatório para close_issue no Linear
   #   comment: true
   #
   # jira:

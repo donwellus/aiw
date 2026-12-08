@@ -245,7 +245,7 @@ Controle:
 | `aiw_sources` | lista fontes configuradas, fonte ativa e suporte a criação |
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
-| `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa |
+| `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source |
@@ -281,16 +281,23 @@ aiw_daemon_restart {confirm: true}
 
 - Allowlist: `delivery.*` operacional (exceto `delivery.mode`),
   `defaults.workers/budget_usd/timeout/max_*/claim_ttl`,
+  `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
 - Negados: `engines.*` (incluindo MCP/headers/segredos), `telemetry.*`,
-  `tasks.*`, `codebase.*`, `delivery.mode`, `intake.*`, `default_source`,
-  `defaults.engine`,
+  `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
+  `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
   `workspace.default_repo/max_test_concurrency/repo_map` e qualquer path fora
   do config da raiz. `workspace.test_commands` (legado) também é negado; use
   `codebase.test_commands`.
-- Follow-up: `tasks.*`, `codebase.*` e `delivery.mode` ainda não estão na
-  allowlist do `configedit`; estender é trabalho futuro (mesma limitação do
-  README).
+- Follow-up: `codebase.*` e `delivery.mode` ainda não estão na allowlist do
+  `configedit`; estender é trabalho futuro (mesma limitação do README).
+- O mapeamento de estados do Linear é ajustável pelo fluxo acima:
+  `tasks.running_state`, `tasks.done_state`, `tasks.failed_state`,
+  `tasks.pending_state` e `tasks.canceled_state`. `failed_state: none` não move
+  a issue na falha (apenas comenta); `canceled_state` vazio mantém o
+  cancelamento em `pending_state` e faz `close_issue` falhar até o campo ser
+  configurado. Fluxo: `config_preview` → confirmação humana explícita →
+  `config_apply` → `daemon_restart` (o apply não reinicia sozinho).
 - O preview expira em 30 minutos e é de uso único. Conflito de hash, preview
   expirado e lock concorrente são erros explícitos.
 - Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
@@ -436,29 +443,36 @@ estado geral.
 1. **Registrar o motivo**: explique no histórico da issue/run por que o split
    foi escolhido (eixos/blockers que cruzaram), de forma auditável; não apenas
    altere labels.
-2. **Cancelar a run ativa**: chame `aiw_cancel {run_id}` e acompanhe
+2. **Confirmar o estado de fechamento no Linear**: com source Linear, confirme
+   `tasks.canceled_state` via `aiw_config_get` antes de cancelar/fechar. Se
+   estiver ausente, oriente o humano a ajustar pelo fluxo de config
+   (`config_preview` → confirmação → `config_apply` → `daemon_restart`) e tente
+   de novo; nunca edite `.aiw/config.yaml` diretamente. O fechamento da issue
+   raiz no Linear passa a ser possível via `close_issue` quando o campo está
+   configurado.
+3. **Cancelar a run ativa**: chame `aiw_cancel {run_id}` e acompanhe
    `aiw_operations`/`aiw_operation_show` até o cancelamento concluir. `pause`
    só segura a run; o fechamento exige run terminal.
-3. **Fechar/substituir a issue original**: `aiw_close_issue {issue_id, reason,
+4. **Fechar/substituir a issue original**: `aiw_close_issue {issue_id, reason,
    cancel_run=true}`. Se retornar `closed=false` por cancelamento pendente, não
    diga que fechou: aguarde e tente de novo. Nunca feche antes do cancelamento
    confirmado.
-4. **Criar as fatias menores**: em cada fatia monte `title`, `description`
+5. **Criar as fatias menores**: em cada fatia monte `title`, `description`
    (contexto comum + blockers/decisões preservados), `acceptance`, `depends_on`,
    `labels`, `priority`, `assignee` e `repo`; rode `aiw_prepare_issue`, mostre o
    preview e os campos faltantes, obtenha confirmação e só então
    `aiw_create_issue {preview_id}`. Campos faltantes exigem
    `allow_incomplete=true` + `acknowledged_missing` exato.
-5. **Definir dependências**: use `depends_on` no draft e/ou
+6. **Definir dependências**: use `depends_on` no draft e/ou
    `aiw_set_dependencies {issue_id, depends_on}` na mesma source. Não use
    `aiw:hold` para fases sequenciais.
-6. **Atualizar dependentes**: aponte as issues dependentes para a fatia correta
+7. **Atualizar dependentes**: aponte as issues dependentes para a fatia correta
    (ex.: #78 passa a depender de #81, #82 e #83), inclusive no corpo/comentário
    quando necessário, sem referências cross-source.
-7. **Preservar decisões e blockers**: os corpos das novas issues carregam os
+8. **Preservar decisões e blockers**: os corpos das novas issues carregam os
    blockers do gate e as decisões já tomadas; o contexto comum é referenciado,
    não copiado como escopo executável.
-8. **Garantir que a issue substituída não seja coletável**: o close efetivo é o
+9. **Garantir que a issue substituída não seja coletável**: o close efetivo é o
    caminho preferido; se o close não concluir, use `aiw:hold` (`aiw_hold`) +
    comentário como fallback temporário. Não mantenha close e hold como
    duplicação permanente.
@@ -533,7 +547,9 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   antes de enfileirar e o executor revalida antes de aplicar.
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
   `closed=false`, aguarde o cancelamento e tente novamente; não feche issue com
-  PR aberto.
+  PR aberto. Com Linear, o fechamento exige `tasks.canceled_state` e comenta o
+  motivo; sem o campo, a tool falha e o config deve ser ajustado pelo fluxo de
+  config (nunca editando o YAML).
 - Com política de coleta `manual`, a issue aparece em `needs_approval` (autor e
   motivo no `aiw_situation`/`aiw_status`). Após confirmação humana, use
   `aiw_approve_issue` com `issue_id` e `confirm=true`; ele adiciona

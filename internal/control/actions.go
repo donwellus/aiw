@@ -259,6 +259,14 @@ func finalizeCanceled(ctx context.Context, cfg *config.Config, store *state.Stor
 		result.Message += "; aviso: fonte indisponível para devolver tarefa"
 		return result, nil
 	}
+	if canceled, ok := src.(source.CanceledWriter); ok {
+		if err := canceled.MarkCanceled(ctx, run.Ref); err != nil {
+			result.Message += "; aviso: falha ao devolver tarefa ao inbox"
+		} else {
+			result.Message += "; tarefa devolvida ao inbox"
+		}
+		return result, nil
+	}
 	if pending, ok := src.(source.PendingWriter); ok {
 		if err := pending.MarkPending(ctx, run.Ref); err != nil {
 			result.Message += "; aviso: falha ao devolver tarefa ao inbox"

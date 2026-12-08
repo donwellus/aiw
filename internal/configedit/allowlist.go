@@ -48,6 +48,14 @@ var cleanupFields = map[string]fieldKind{
 	"force":         kindBool,
 }
 
+var tasksFields = map[string]fieldKind{
+	"running_state":  kindString,
+	"done_state":     kindString,
+	"failed_state":   kindString,
+	"pending_state":  kindString,
+	"canceled_state": kindString,
+}
+
 var validStages = map[string]bool{
 	"intake":       true,
 	"requirements": true,
@@ -102,6 +110,11 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 	}
 	if len(parts) == 2 && parts[0] == "cleanup" {
 		if kind, ok := cleanupFields[parts[1]]; ok {
+			return fieldSpec{path: trimmed, kind: kind}, nil
+		}
+	}
+	if len(parts) == 2 && parts[0] == "tasks" {
+		if kind, ok := tasksFields[parts[1]]; ok {
 			return fieldSpec{path: trimmed, kind: kind}, nil
 		}
 	}
