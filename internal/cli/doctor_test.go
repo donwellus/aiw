@@ -75,8 +75,13 @@ func TestCoordinatorWarning(t *testing.T) {
 	}
 }
 
+// doctorCodebaseConfig fixa claude/opencode como fake: `doctor` valida todos
+// os engines configurados, inclusive os defaults adicionados por Normalize;
+// sem isso o teste depende de binários externos ausentes no CI.
 const doctorCodebaseConfig = `engines:
   fake: {driver: fake}
+  claude: {driver: fake}
+  opencode: {driver: fake}
 defaults:
   engine: fake
 telemetry:
