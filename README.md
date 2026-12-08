@@ -449,6 +449,7 @@ implement → test → review
 - O tracker não decide a entrega: uma task `folder`, `linear` ou `jira` com codebase GitHub em `mode: pr` abre PR; `local` entrega local mesmo sem provider GitHub e `none` não entrega.
 - CI falhou, conflito ou PR não mergeável → a etapa de delivery resolve conflitos automaticamente; nada é mergeado sem `--admin`.
 - Conflito de merge é resolvido no mesmo loop do review externo, com merge da base na branch, corretor dedicado, testes e push; `spec.md`/`plan.md`/intake pausam para decisão humana.
+- No `auto`, a detecção de bots cobre `author.is_bot` do `gh` e logins com sufixo `[bot]`; revisores de App sem esses marcadores podem aparecer como candidatos.
 - O merge é serializado por repositório (`merge_concurrency`, default 1). O merge usa `Closes #N`; a issue fecha no merge.
 - `external_review` aceita `ignore`, `consume` ou `require`:
   - `ignore`: não lê reviews externos (padrão solo);
@@ -468,6 +469,9 @@ implement → test → review
 - Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.status` nas transições (incluindo `pr_review` e `auto_merge_enabled`), `delivery.auto_merge_enabled` ao armar e `delivery.merged`/`pr.merged` na reconciliação do merge.
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
 - Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
+- Falha ao pedir review nunca bloqueia a entrega: fica como aviso no log e evento `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`; o PR permanece aberto e a run segue o fluxo normal. No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa correspondência exata de diretório dos arquivos alterados, conta cada revisor uma vez por PR, exclui autor/bots (`is_bot` ou sufixo `[bot]`) e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou `auto count=N exemplos=...`; seleção inconclusiva (sem `gh`, remote não GitHub, erro de consulta) vira aviso, nunca falha.
 
 Limitações desta versão:
 
@@ -767,6 +771,8 @@ delivery:
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
+  reviewers: []                # lista de logins de usuários ou auto; times são rejeitados
+  reviewers_count: 2           # só no auto; default 2
 
 cleanup:
   enabled: false               # automação desligada por default
@@ -848,6 +854,8 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
   em execução ainda usa o hash antigo.
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
+  incluindo `delivery.reviewers` (escalar `auto` ou lista de logins) e
+  `delivery.reviewers_count`,
   `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` e

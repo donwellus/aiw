@@ -1869,6 +1869,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	p.writeWork(run, "pr.md", run.PRURL+"\n")
 	p.mirror(run)
 	p.save(run, p.runDir(run))
+	p.requestPRReviewers(ctx, run, wt)
 	if opts.OnDelivery != nil {
 		if err := opts.OnDelivery(run); err != nil {
 			return fmt.Errorf("registrando delivery: %w", err)

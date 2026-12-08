@@ -55,6 +55,15 @@ func findFileNames(t *testing.T, root string, names ...string) []string {
 	return found
 }
 
+func TestSkillMentionsReviewers(t *testing.T) {
+	rendered := renderSkill()
+	for _, fragment := range []string{"delivery.reviewers", "delivery.reviewers_count", "delivery.reviewers_failed"} {
+		if !strings.Contains(rendered, fragment) {
+			t.Fatalf("skill do coordinator não menciona %q", fragment)
+		}
+	}
+}
+
 func TestNameAndInspect(t *testing.T) {
 	stubVersion(t, noVersionWarning, nil)
 	target := NewTarget()

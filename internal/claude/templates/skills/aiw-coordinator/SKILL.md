@@ -202,6 +202,25 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   um repositório GitHub ou use `external_review: ignore`. Nunca sugira trocar a
   source da tarefa para GitHub como forma de habilitar review externo.
 
+## Reviewers do PR
+
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de
+  usuários (`[alice, bob]`) ou o escalar `auto`; times (`org/team`, qualquer
+  `/`) são rejeitados. `delivery.reviewers_count` (default 2) só limita o
+  `auto`.
+- O pedido acontece depois de abrir o PR e apenas a usuários. Não é refeito em
+  resume, correções ou PR adotado. Falha ao pedir review não bloqueia a entrega:
+  vira aviso e evento `delivery.reviewers_failed` com `pr_url`, `source`,
+  `reviewers` e `error`.
+- No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa
+  correspondência exata de diretório dos arquivos alterados, conta cada revisor
+  uma vez por PR, exclui o autor e bots e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
+  `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
+- `delivery.reviewers` e `delivery.reviewers_count` são editáveis via
+  `mcp__aiw__config_preview`/`mcp__aiw__config_apply`, inclusive o escalar
+  `auto` e a lista.
+
 ## Daemon e config
 
 - Use `mcp__aiw__daemon_status` antes de enfileirar um `resume`; sem daemon

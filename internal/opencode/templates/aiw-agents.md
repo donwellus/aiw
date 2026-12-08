@@ -68,6 +68,20 @@ Plan e Build leem `config_warnings`/`warnings` de `aiw_situation`,
 AIW-Coordinator (caminho e sugestão de chave desconhecida, config antiga do
 daemon) e nunca edite o config nem tente “corrigir” chaves desconhecidas.
 
+## Delivery e reviewers
+
+- `delivery.reviewers` aceita lista de logins de usuários (`[alice, bob]`) ou o
+  escalar `auto`; times (`org/team`, qualquer `/`) são rejeitados.
+  `delivery.reviewers_count` (default 2) só limita o `auto`.
+- O AIW pede review só depois de criar o PR, apenas a usuários, e não repete em
+  resume, correções ou PR adotado. Falha vira aviso + evento
+  `delivery.reviewers_failed` e nunca bloqueia a entrega.
+- No `auto`: janela de 100 PRs mergeados, correspondência exata de diretório,
+  contagem uma vez por PR, exclusão de autor/bots e desempate por login.
+- `aiw doctor` mostra a configuração (`desativado`, `lista=...` ou
+  `auto count=N exemplos=...`); seleção inconclusiva é aviso, nunca falha. Os
+  dois campos são editáveis pelo fluxo de config do coordinator.
+
 ## Workers do daemon
 
 Workers do daemon **não** são perfil de troca (Tab). Eles rodam no pipeline via
