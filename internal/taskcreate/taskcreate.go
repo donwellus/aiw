@@ -162,10 +162,7 @@ func normalizeDraft(draft source.TaskDraft, sc config.SourceConfig, cfg *config.
 	draft.Assignee = strings.TrimSpace(draft.Assignee)
 	draft.Repo = strings.TrimSpace(draft.Repo)
 	if draft.Repo == "" {
-		draft.Repo = strings.TrimSpace(sc.RepoPath)
-	}
-	if draft.Repo == "" {
-		draft.Repo = strings.TrimSpace(cfg.Workspace.DefaultRepo)
+		draft.Repo = strings.TrimSpace(cfg.Codebase.Path)
 	}
 	draft.Acceptance = normalizeStringList(draft.Acceptance)
 	draft.DependsOn = source.NormalizeDependencies(draft.DependsOn)

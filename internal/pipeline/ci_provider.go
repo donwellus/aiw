@@ -189,14 +189,17 @@ func (g *githubCIProvider) loadStatusContexts(ctx context.Context, repo, head st
 }
 
 func (g *githubCIProvider) resolveBase(ctx context.Context, run *RunState, status prStatus) string {
-	baseRef := strings.TrimSpace(status.BaseRefName)
+	baseRef := strings.TrimSpace(run.BaseBranch)
 	if baseRef == "" {
-		baseRef = worktree.DefaultBranch(ctx, run.Repo)
+		baseRef = strings.TrimSpace(status.BaseRefName)
+	}
+	if baseRef == "" {
+		baseRef = baseBranch(ctx, run)
 	}
 	if strings.TrimSpace(run.Worktree) != "" {
 		if _, err := os.Stat(run.Worktree); err == nil {
-			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
-			if sha, err := wt.RevParse(ctx, "origin/"+baseRef); err == nil && strings.TrimSpace(sha) != "" {
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+			if sha, err := wt.RevParse(ctx, remoteRef(run, baseRef)); err == nil && strings.TrimSpace(sha) != "" {
 				return strings.TrimSpace(sha)
 			}
 		}
@@ -304,10 +307,14 @@ func (g *githubCIProvider) Refresh(ctx context.Context, run *RunState, status pr
 
 	if strings.TrimSpace(run.Worktree) != "" {
 		if _, err := os.Stat(run.Worktree); err == nil {
-			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 			changed, changedErr := wt.Changed(ctx)
-			ahead, aheadErr := wt.BranchAheadOfRemote(ctx, "origin", run.Branch)
-			if changedErr == nil && !changed && aheadErr == nil && ahead {
+			canPush := false
+			if remote := remoteEfetivo(run); remote != "" {
+				ahead, aheadErr := wt.BranchAheadOfRemote(ctx, remote, run.Branch)
+				canPush = aheadErr == nil && ahead
+			}
+			if changedErr == nil && !changed && canPush {
 				if err := wt.Push(ctx); err == nil {
 					head, _ := wt.Head(ctx)
 					now := time.Now().UTC()

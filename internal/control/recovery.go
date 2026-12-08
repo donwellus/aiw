@@ -32,12 +32,18 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 		if run.Status != "needs_input" || !pipeline.IsPreImplementationStage(run.Stage) || run.Worktree == "" {
 			continue
 		}
-		wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
+		wt := &worktree.Worktree{
+			Repo:       run.Repo,
+			Path:       run.Worktree,
+			Branch:     run.Branch,
+			BaseCommit: run.BaseCommit,
+			Remote:     worktree.NormalizeRemote(run.CodebaseRemote),
+		}
 		changed, err := wt.Changed(ctx)
 		if err != nil || changed {
 			continue
 		}
-		behind, target, err := wt.BaseBehind(ctx, "")
+		behind, target, err := wt.BaseBehind(ctx, run.BaseBranch)
 		if err != nil {
 			return enqueued, fmt.Errorf("verificando base da run %s: %w", run.ID, err)
 		}

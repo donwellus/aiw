@@ -20,7 +20,7 @@ func testConfig(t *testing.T) *config.Config {
 		Sources: map[string]config.SourceConfig{
 			"folder": {Driver: "folder", Path: "./tasks"},
 		},
-		Workspace: config.WorkspaceConfig{DefaultRepo: "."},
+		Codebase: config.CodebaseConfig{Path: "."},
 	}
 }
 
@@ -131,5 +131,58 @@ func TestAttachmentsRequireAuthorization(t *testing.T) {
 	}
 	if result.ExternalID == "" {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestNormalizeDraftUsesCodebasePath(t *testing.T) {
+	cfg := &config.Config{
+		Root:     "/root",
+		Codebase: config.CodebaseConfig{Path: "../codebase"},
+		Workspace: config.WorkspaceConfig{
+			DefaultRepo: "../legacy-default-repo",
+		},
+	}
+	sc := config.SourceConfig{Driver: "github", RepoPath: "../source-repo-path"}
+	draft := normalizeDraft(source.TaskDraft{Title: "x"}, sc, cfg)
+	if draft.Repo != "../codebase" {
+		t.Fatalf("Repo = %q, esperado codebase.path literal", draft.Repo)
+	}
+}
+
+func TestNormalizeDraftExplicitRepoWins(t *testing.T) {
+	cfg := &config.Config{
+		Root:     "/root",
+		Codebase: config.CodebaseConfig{Path: "../codebase"},
+	}
+	sc := config.SourceConfig{Driver: "github", RepoPath: "../source-repo-path"}
+	draft := normalizeDraft(source.TaskDraft{Title: "x", Repo: "explicit"}, sc, cfg)
+	if draft.Repo != "explicit" {
+		t.Fatalf("Repo = %q, esperado explicit", draft.Repo)
+	}
+}
+
+func TestPrepareMissingRepoWithoutCodebase(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Codebase.Path = ""
+	cfg.Workspace.DefaultRepo = "."
+	service := New(cfg)
+	ctx := context.Background()
+	draft := source.TaskDraft{
+		Title:       "Sem repo",
+		Description: "Contexto suficiente.",
+		Acceptance:  []string{"Funciona."},
+	}
+	preview, err := service.Prepare(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, field := range preview.Missing {
+		if field == "repo" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Missing = %v, esperado repo", preview.Missing)
 	}
 }

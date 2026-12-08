@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/install"
@@ -48,6 +49,18 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintf(out, "raiz:   %s\n", cfg.Root)
 			for _, warning := range cfg.Warnings {
 				warn("config: %s", warning)
+			}
+			if resolved, err := codebase.Resolve(cmd.Context(), cfg, nil, ""); err != nil {
+				fail("codebase: %v", err)
+			} else {
+				remoteLabel := resolved.Remote
+				if remoteLabel == "" {
+					remoteLabel = "none"
+				}
+				ok("codebase: path=%s remote=%s branch=%s provider=%s", resolved.Path, remoteLabel, resolved.Branch, resolved.Provider)
+				for _, warning := range resolved.Warnings {
+					warn("codebase: %s", warning)
+				}
 			}
 			fmt.Fprintln(out)
 

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -626,5 +627,36 @@ func TestCheckWaitingNetwork(t *testing.T) {
 	}
 	if outcome.Reason == "" {
 		t.Fatal("esperava motivo")
+	}
+}
+
+func TestCollectUsesCodebasePath(t *testing.T) {
+	run, _ := newTestRunner(t)
+	root := t.TempDir()
+	run.cfg.Root = root
+	run.cfg.Codebase.Path = "./codebase"
+	run.cfg.Workspace.RepoMap = map[string]string{"app": "./mapped"}
+	task := testTask("1")
+	task.RepoHint = "./hint"
+	task.Labels = []string{"repo:app"}
+	src := fakeDependencySource{tasks: []*source.Task{task}}
+
+	candidates, skips, err := run.Collect(context.Background(), src, source.Filter{}, "", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skips) != 0 || len(candidates) != 1 {
+		t.Fatalf("candidates=%+v skips=%+v", candidates, skips)
+	}
+	if want := filepath.Join(root, "codebase"); candidates[0].Repo != want {
+		t.Fatalf("Repo = %q, esperado %q", candidates[0].Repo, want)
+	}
+
+	candidates, _, err = run.Collect(context.Background(), src, source.Filter{}, "override", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "override"); candidates[0].Repo != want {
+		t.Fatalf("Repo com override = %q, esperado %q", candidates[0].Repo, want)
 	}
 }

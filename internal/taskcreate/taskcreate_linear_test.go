@@ -118,7 +118,7 @@ func linearTestConfig(t *testing.T, serverURL string) *config.Config {
 				Labels:    []string{"aiw"},
 			},
 		},
-		Workspace: config.WorkspaceConfig{DefaultRepo: "."},
+		Codebase: config.CodebaseConfig{Path: "."},
 	}
 }
 
@@ -242,7 +242,7 @@ func TestPrepareGitHubAllowsAuthorizedAttachment(t *testing.T) {
 		Sources: map[string]config.SourceConfig{
 			"github": {Driver: "github", Repo: "owner/repo", RepoPath: "."},
 		},
-		Workspace: config.WorkspaceConfig{DefaultRepo: "."},
+		Codebase: config.CodebaseConfig{Path: "."},
 	}
 	service := New(cfg)
 	image := filepath.Join(t.TempDir(), "wireframe.png")

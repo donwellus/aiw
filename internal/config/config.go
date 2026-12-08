@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
-
-	"github.com/donwellus/aiw/internal/source"
 )
 
 type Duration time.Duration
@@ -875,24 +873,18 @@ func (c *Config) ResolvePath(p string) string {
 	return filepath.Join(c.Root, p)
 }
 
-// PromptDirectory retorna o diretório absoluto <repo-de-atuação>/.aiw/prompts.
+// PromptDirectory retorna o diretório absoluto <codebase>/.aiw/prompts.
 //
-// Precedência: repoOverride explícito > repo_path da source ativa > Root. A
-// source ativa é sourceName quando não vazio, senão DefaultSource. Esta função
-// nunca retorna erro e não consulta RepoHint, labels repo: nem
-// workspace.default_repo.
-func (c *Config) PromptDirectory(sourceName, repoOverride string) string {
+// Precedência: repoOverride explícito > codebase.path > Root (fallback
+// apenas quando codebase.path está vazio em config montada à mão). Um root
+// tem um único codebase; a configuração de source não influencia prompts.
+// Esta função nunca retorna erro.
+func (c *Config) PromptDirectory(repoOverride string) string {
 	repo := ""
 	if strings.TrimSpace(repoOverride) != "" {
 		repo = c.ResolvePath(repoOverride)
-	} else {
-		name := sourceName
-		if strings.TrimSpace(name) == "" {
-			name = c.DefaultSource
-		}
-		if sc, ok := c.Sources[name]; ok && strings.TrimSpace(sc.RepoPath) != "" {
-			repo = c.ResolvePath(sc.RepoPath)
-		}
+	} else if strings.TrimSpace(c.Codebase.Path) != "" {
+		repo = c.ResolvePath(c.Codebase.Path)
 	}
 	if repo == "" {
 		repo = c.Root
@@ -1083,27 +1075,4 @@ func WriteDefault(root string, force bool) (string, error) {
 		return path, err
 	}
 	return path, nil
-}
-
-func (c *Config) ResolveRepo(task *source.Task, override string) string {
-	if override != "" {
-		return c.ResolvePath(override)
-	}
-	if task != nil && strings.TrimSpace(task.RepoHint) != "" {
-		return c.ResolvePath(task.RepoHint)
-	}
-	if task != nil {
-		for _, label := range task.Labels {
-			if strings.HasPrefix(strings.ToLower(label), "repo:") {
-				name := strings.TrimPrefix(label, "repo:")
-				if mapped, ok := c.Workspace.RepoMap[name]; ok {
-					return c.ResolvePath(mapped)
-				}
-			}
-		}
-	}
-	if c.Workspace.DefaultRepo != "" {
-		return c.ResolvePath(c.Workspace.DefaultRepo)
-	}
-	return ""
 }

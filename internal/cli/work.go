@@ -64,7 +64,7 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			set, err := loadPromptSet(cmd, cfg, sourceName, repoFlag)
+			set, err := loadPromptSet(cmd, cfg, repoFlag)
 			if err != nil {
 				return err
 			}

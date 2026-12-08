@@ -52,7 +52,7 @@ tasks:
 
 func TestLoadUsesMainRootFromAIWWorktree(t *testing.T) {
 	repo := newMainRepo(t, t.TempDir())
-	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-root")
+	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-root", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestLoadCanonicalizesSymlinkedRoot(t *testing.T) {
 		t.Fatalf("symlink não aponta para o repo real: %q", link)
 	}
 
-	wt, err := worktree.Create(context.Background(), link, filepath.Join(link, ".aiw"), "run-symlink")
+	wt, err := worktree.Create(context.Background(), link, filepath.Join(link, ".aiw"), "run-symlink", "")
 	if err != nil {
 		t.Fatal(err)
 	}

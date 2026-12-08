@@ -20,7 +20,7 @@ func TestSyncBaseIfNeededPostImplementation(t *testing.T) {
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-post-impl")
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-post-impl", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestDeliverSyncBasePushesAndNewCI(t *testing.T) {
 	ctx := context.Background()
 	setupBareRemote(t, repo)
 
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-deliver-base")
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-deliver-base", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,17 +99,20 @@ func TestDeliverSyncBasePushesAndNewCI(t *testing.T) {
 
 	cfg.Sources["github"] = config.SourceConfig{Driver: "github", Repo: "owner/repo", RepoPath: repo}
 	run := &RunState{
-		ID:         "run-deliver-base",
-		Task:       source.Task{ExternalID: "1", Title: "t"},
-		Source:     "github",
-		Repo:       repo,
-		Worktree:   wt.Path,
-		Branch:     wt.Branch,
-		BaseCommit: wt.BaseCommit,
-		Status:     "paused",
-		Stage:      "deliver",
-		PRURL:      "https://github.com/owner/repo/pull/1",
-		CIFix:      &CIFixState{},
+		ID:               "run-deliver-base",
+		Task:             source.Task{ExternalID: "1", Title: "t"},
+		Source:           "github",
+		Repo:             repo,
+		Worktree:         wt.Path,
+		Branch:           wt.Branch,
+		BaseCommit:       wt.BaseCommit,
+		BaseBranch:       "main",
+		CodebaseRemote:   "origin",
+		CodebaseProvider: "github",
+		Status:           "paused",
+		Stage:            "deliver",
+		PRURL:            "https://github.com/owner/repo/pull/1",
+		CIFix:            &CIFixState{},
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.RunsDir(), run.ID), 0o755); err != nil {
 		t.Fatal(err)
@@ -476,7 +479,7 @@ func TestResumePRMergedExternallySucceeds(t *testing.T) {
 
 	ctx := context.Background()
 	runID := "run-merged-external"
-	wt, err := worktree.Create(ctx, repo, p.Cfg.DataDir(), runID)
+	wt, err := worktree.Create(ctx, repo, p.Cfg.DataDir(), runID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

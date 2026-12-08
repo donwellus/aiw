@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/dependency"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
@@ -122,10 +123,10 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 	}
 
 	resolver := dependency.New(r.cfg, r.store, src)
+	repo := codebase.SelectPath(r.cfg, repoOverride)
 	candidates := make([]Candidate, 0, len(loaded))
 	for _, item := range loaded {
 		task := item.task
-		repo := r.cfg.ResolveRepo(task, repoOverride)
 		if repo == "" {
 			skips = append(skips, Outcome{
 				TaskID: task.ExternalID,

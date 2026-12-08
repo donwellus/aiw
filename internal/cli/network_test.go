@@ -131,19 +131,19 @@ func TestCollectNetworkWaitRespectsEnabled(t *testing.T) {
 	}
 }
 
-func TestBuildNetworkProbeUsesDefaultRepoForExec(t *testing.T) {
+func TestBuildNetworkProbeUsesCodebasePathForExec(t *testing.T) {
 	cfg := &config.Config{
 		Root:          t.TempDir(),
 		DefaultSource: "folder",
 		Sources:       map[string]config.SourceConfig{"folder": {Driver: "folder"}},
 		Defaults:      config.Defaults{Engine: "exec"},
 		Engines:       map[string]config.EngineConfig{"exec": {Driver: "exec"}},
-		Workspace:     config.WorkspaceConfig{DefaultRepo: "demo"},
+		Codebase:      config.CodebaseConfig{Path: "demo"},
 		Network:       config.NetworkConfig{Timeout: config.Duration(time.Second)},
 	}
 	probe := buildNetworkProbe(cfg, "folder", "")
 	if probe == nil {
-		t.Fatal("esperava probe derivado de workspace.default_repo para engine exec")
+		t.Fatal("esperava probe derivado de codebase.path para engine exec")
 	}
 	if got := buildNetworkProbe(cfg, "folder", t.TempDir()); got == nil {
 		t.Fatal("esperava probe com repo explícito")

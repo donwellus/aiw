@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/runner"
@@ -41,7 +42,7 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			set, err := loadPromptSet(cmd, cfg, sourceName, repoFlag)
+			set, err := loadPromptSet(cmd, cfg, repoFlag)
 			if err != nil {
 				return err
 			}
@@ -62,9 +63,9 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			repo := resolveRepo(cfg, task, repoFlag)
+			repo := codebase.SelectPath(cfg, repoFlag)
 			if repo == "" {
-				return errors.New("repositório não resolvido: use --repo, frontmatter repo:, label repo:<nome> ou workspace.default_repo")
+				return errors.New("repositório não resolvido: use --repo ou codebase.path no config")
 			}
 			store, err := state.Open(cfg.StateDir())
 			if err != nil {

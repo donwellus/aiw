@@ -226,7 +226,7 @@ func TestSyncBaseIfNeededMergesMain(t *testing.T) {
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-base-sync")
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-base-sync", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestSyncBaseConflictStopsForHuman(t *testing.T) {
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-base-conflict")
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), "run-base-conflict", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,12 +364,14 @@ func TestManualLocalDeliveryReviewAndMerge(t *testing.T) {
 func TestGitHubLocalDeliveryPushFailureIsNotDone(t *testing.T) {
 	root, cfg, _, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
+	addRejectingRemote(t, repo, "origin")
 	task.Source = "github"
 	ref := source.Ref{Source: "github", ID: task.ExternalID}
 	cfg.Sources["github"] = config.SourceConfig{Driver: "github", Repo: "owner/repo", RepoPath: repo}
 	cfg.DefaultSource = "github"
 	cfg.Delivery.Merge = "auto"
 	cfg.Delivery.PR = nil
+	cfg.Codebase.Remote = "origin"
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
 	res, err := p.Run(context.Background(), task, ref, repo, Options{})

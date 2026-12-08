@@ -21,6 +21,73 @@ type Worktree struct {
 	Path       string
 	Branch     string
 	BaseCommit string
+	Remote     string // nome efetivo; "" = local
+}
+
+// NormalizeRemote devolve "" para vazio/`none` (case-insensitive, com trim);
+// preserva o nome nos demais casos (nomes de remote são case-sensitive).
+func NormalizeRemote(remote string) string {
+	trimmed := strings.TrimSpace(remote)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return ""
+	}
+	return trimmed
+}
+
+// TopLevel resolve o top-level do repositório git que contém dir.
+func TopLevel(ctx context.Context, repo string) (string, error) {
+	out, err := git(ctx, repo, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	top := strings.TrimSpace(out)
+	if top == "" {
+		return "", fmt.Errorf("git rev-parse --show-toplevel vazio em %s", repo)
+	}
+	return top, nil
+}
+
+// RemoteURL lê a URL configurada do remote sem rede. `ok` indica a existência
+// da chave mesmo quando a URL está vazia. Remote vazio/`none` → ok=false.
+func RemoteURL(ctx context.Context, repo, remote string) (string, bool, error) {
+	remote = NormalizeRemote(remote)
+	if remote == "" {
+		return "", false, nil
+	}
+	out, err := git(ctx, repo, "config", "--get", "remote."+remote+".url")
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return strings.TrimSpace(out), true, nil
+}
+
+// RefExists informa se a ref existe localmente.
+func RefExists(ctx context.Context, repo, ref string) (bool, error) {
+	if strings.TrimSpace(ref) == "" {
+		return false, nil
+	}
+	_, err := git(ctx, repo, "show-ref", "--verify", "--quiet", ref)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+// ResolveCommit resolve ref para o SHA completo de um commit.
+func ResolveCommit(ctx context.Context, repo, ref string) (string, error) {
+	out, err := git(ctx, repo, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // CanonicalProjectRoot retorna a raiz física/canônica do repositório principal
@@ -58,15 +125,24 @@ func CanonicalProjectRoot(ctx context.Context, dir string) (string, error) {
 	return main, nil
 }
 
-func Create(ctx context.Context, repo, dataDir, runID string) (*Worktree, error) {
-	top, err := git(ctx, repo, "rev-parse", "--show-toplevel")
+func Create(ctx context.Context, repo, dataDir, runID, baseRef string) (*Worktree, error) {
+	repoTop, err := TopLevel(ctx, repo)
 	if err != nil {
 		return nil, fmt.Errorf("repositório %s não é um repo git válido: %w", repo, err)
 	}
-	repoTop := strings.TrimSpace(top)
-	base, err := git(ctx, repoTop, "rev-parse", "HEAD")
-	if err != nil {
-		return nil, fmt.Errorf("lendo HEAD de %s: %w", repoTop, err)
+	baseSHA := ""
+	if strings.TrimSpace(baseRef) != "" {
+		resolved, err := ResolveCommit(ctx, repoTop, strings.TrimSpace(baseRef))
+		if err != nil {
+			return nil, fmt.Errorf("base %q inválida para a worktree: %w", baseRef, err)
+		}
+		baseSHA = resolved
+	} else {
+		base, err := git(ctx, repoTop, "rev-parse", "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("lendo HEAD de %s: %w", repoTop, err)
+		}
+		baseSHA = strings.TrimSpace(base)
 	}
 	branch := "aiw/" + runID
 	path := filepath.Join(dataDir, "worktrees", runID)
@@ -82,7 +158,7 @@ func Create(ctx context.Context, repo, dataDir, runID string) (*Worktree, error)
 		unlock()
 		return nil, err
 	}
-	err = addWithRetry(ctx, repoTop, branch, path)
+	err = addWithRetry(ctx, repoTop, branch, path, baseSHA)
 	fsUnlock()
 	unlock()
 	if err != nil {
@@ -92,7 +168,7 @@ func Create(ctx context.Context, repo, dataDir, runID string) (*Worktree, error)
 		Repo:       repoTop,
 		Path:       path,
 		Branch:     branch,
-		BaseCommit: strings.TrimSpace(base),
+		BaseCommit: baseSHA,
 	}
 	if err := ensureExcluded(ctx, wt.Path, ".aiw-run/"); err != nil {
 		return nil, err
@@ -221,7 +297,12 @@ func dependencyPath(file string) bool {
 }
 
 func (w *Worktree) Push(ctx context.Context) error {
-	_, err := git(ctx, w.Path, "push", "-u", "origin", w.Branch)
+	remote := NormalizeRemote(w.Remote)
+	if remote == "" {
+		// compatibilidade legada: pipeline novo não chama push em codebase local
+		remote = "origin"
+	}
+	_, err := git(ctx, w.Path, "push", "-u", remote, w.Branch)
 	return err
 }
 
@@ -264,7 +345,7 @@ func (w *Worktree) BaseBehind(ctx context.Context, baseRef string) (bool, string
 
 func (w *Worktree) SyncBase(ctx context.Context, baseRef string) (BaseSyncResult, error) {
 	if strings.TrimSpace(baseRef) == "" {
-		baseRef = DefaultBranch(ctx, w.Repo)
+		baseRef = DefaultBranch(ctx, w.Repo, w.Remote)
 	}
 	result := BaseSyncResult{BaseRef: baseRef, OldBase: w.BaseCommit}
 	target, err := w.resolveBase(ctx, baseRef)
@@ -297,11 +378,13 @@ func (w *Worktree) SyncBase(ctx context.Context, baseRef string) (BaseSyncResult
 
 func (w *Worktree) resolveBase(ctx context.Context, baseRef string) (string, error) {
 	if strings.TrimSpace(baseRef) == "" {
-		baseRef = DefaultBranch(ctx, w.Repo)
+		baseRef = DefaultBranch(ctx, w.Repo, w.Remote)
 	}
-	if _, err := git(ctx, w.Path, "fetch", "origin", baseRef); err == nil {
-		if target, revErr := w.RevParse(ctx, "origin/"+baseRef); revErr == nil {
-			return target, nil
+	if remote := NormalizeRemote(w.Remote); remote != "" {
+		if _, err := git(ctx, w.Path, "fetch", remote, baseRef); err == nil {
+			if target, revErr := w.RevParse(ctx, remote+"/"+baseRef); revErr == nil {
+				return target, nil
+			}
 		}
 	}
 	target, err := w.RevParse(ctx, baseRef)
@@ -399,7 +482,12 @@ func (w *Worktree) AbortRebase(ctx context.Context) error {
 }
 
 func (w *Worktree) PushForceWithLease(ctx context.Context) error {
-	_, err := git(ctx, w.Path, "push", "--force-with-lease", "-u", "origin", w.Branch)
+	remote := NormalizeRemote(w.Remote)
+	if remote == "" {
+		// compatibilidade legada: pipeline novo não chama push em codebase local
+		remote = "origin"
+	}
+	_, err := git(ctx, w.Path, "push", "--force-with-lease", "-u", remote, w.Branch)
 	return err
 }
 
@@ -657,20 +745,28 @@ func Prune(ctx context.Context, repo string) error {
 	return err
 }
 
-func DefaultBranch(ctx context.Context, repo string) string {
-	out, err := git(ctx, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "--short")
-	if err == nil {
-		name := strings.TrimSpace(out)
-		return strings.TrimPrefix(name, "origin/")
+func DefaultBranch(ctx context.Context, repo, remote string) string {
+	remote = NormalizeRemote(remote)
+	if remote != "" {
+		out, err := git(ctx, repo, "symbolic-ref", "refs/remotes/"+remote+"/HEAD", "--short")
+		if err == nil {
+			name := strings.TrimSpace(out)
+			if name != "" {
+				return strings.TrimPrefix(name, remote+"/")
+			}
+		}
 	}
 	for _, candidate := range []string{"main", "master"} {
 		if _, err := git(ctx, repo, "rev-parse", "--verify", candidate); err == nil {
 			return candidate
 		}
 	}
-	out, err = git(ctx, repo, "rev-parse", "--abbrev-ref", "HEAD")
+	out, err := git(ctx, repo, "rev-parse", "--abbrev-ref", "HEAD")
 	if err == nil {
-		return strings.TrimSpace(out)
+		name := strings.TrimSpace(out)
+		if name != "" && name != "HEAD" {
+			return name
+		}
 	}
 	return "main"
 }
@@ -756,7 +852,7 @@ func lockRepo(repo string) func() {
 	return mutex.Unlock
 }
 
-func addWithRetry(ctx context.Context, repo, branch, path string) error {
+func addWithRetry(ctx context.Context, repo, branch, path, base string) error {
 	var lastErr error
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
@@ -767,7 +863,7 @@ func addWithRetry(ctx context.Context, repo, branch, path string) error {
 			case <-time.After(delay):
 			}
 		}
-		if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, "HEAD"); err != nil {
+		if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, base); err != nil {
 			lastErr = err
 			if _, statErr := os.Stat(path); statErr == nil {
 				_ = os.RemoveAll(path)

@@ -83,29 +83,36 @@ func newBranchSyncFixture(t *testing.T, prep func(repo string)) *branchSyncFixtu
 			ClaimTTL: config.Duration(time.Hour),
 		},
 		Workspace: config.WorkspaceConfig{},
-		Codebase:  config.CodebaseConfig{TestCommands: []string{"true"}},
+		Codebase: config.CodebaseConfig{
+			Path:         repo,
+			Remote:       "origin",
+			TestCommands: []string{"true"},
+		},
 		Sources: map[string]config.SourceConfig{
 			"folder": {Driver: "folder"},
 		},
 		Delivery: config.DeliveryConfig{ResolveConflicts: "auto"},
 	}
 	runID := "run-sync"
-	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), runID)
+	wt, err := worktree.Create(ctx, repo, cfg.DataDir(), runID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
 	run := &RunState{
-		ID:         runID,
-		Task:       source.Task{Source: "folder", ExternalID: "task-" + runID, Title: runID, ClaimKey: "folder:task-" + runID},
-		Source:     "folder",
-		Ref:        source.Ref{Source: "folder", ID: "task-" + runID},
-		Repo:       repo,
-		Worktree:   wt.Path,
-		Branch:     wt.Branch,
-		BaseCommit: wt.BaseCommit,
-		Status:     "paused",
-		Stage:      "deliver",
+		ID:               runID,
+		Task:             source.Task{Source: "folder", ExternalID: "task-" + runID, Title: runID, ClaimKey: "folder:task-" + runID},
+		Source:           "folder",
+		Ref:              source.Ref{Source: "folder", ID: "task-" + runID},
+		Repo:             repo,
+		Worktree:         wt.Path,
+		Branch:           wt.Branch,
+		BaseCommit:       wt.BaseCommit,
+		BaseBranch:       "main",
+		CodebaseRemote:   "origin",
+		CodebaseProvider: "github",
+		Status:           "paused",
+		Stage:            "deliver",
 		Delivery: &DeliveryState{
 			Provider: "github",
 			Kind:     "pull_request",

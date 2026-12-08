@@ -41,7 +41,7 @@ func TestBuildSpecRejectsAIWWorktree(t *testing.T) {
 	}
 	runGitTest(t, repo, "add", "-A")
 	runGitTest(t, repo, "commit", "-m", "initial")
-	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-daemon")
+	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-daemon", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -163,7 +163,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			printConfigWarnings(cmd, cfg)
-			set, err := loadPromptSet(cmd, cfg, sourceName, repoFlag)
+			set, err := loadPromptSet(cmd, cfg, repoFlag)
 			if err != nil {
 				return err
 			}

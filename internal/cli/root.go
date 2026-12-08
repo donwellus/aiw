@@ -234,10 +234,6 @@ func resolveTask(ctx context.Context, cfg *config.Config, sourceName, taskArg st
 	return nil, source.Ref{}, nil, fmt.Errorf("tarefa %q não encontrada na fonte %s", lookupID, src.Name())
 }
 
-func resolveRepo(cfg *config.Config, task *source.Task, repoFlag string) string {
-	return cfg.ResolveRepo(task, repoFlag)
-}
-
 func queueFileName(sourceName, id string) string {
 	replacer := strings.NewReplacer("/", "-", "\\", "-", " ", "-", ":", "-")
 	return replacer.Replace(sourceName) + "-" + replacer.Replace(id) + ".json"
@@ -262,8 +258,8 @@ func fileExists(path string) bool {
 // loadPromptSet carrega e valida o conjunto de prompts do repositório de
 // atuação, logando warnings de nomes desconhecidos. Em erro, nenhum trabalho
 // deve ser iniciado.
-func loadPromptSet(cmd *cobra.Command, cfg *config.Config, source, repo string) (*prompts.Set, error) {
-	set, warnings, err := prompts.Load(cfg.PromptDirectory(source, repo))
+func loadPromptSet(cmd *cobra.Command, cfg *config.Config, repo string) (*prompts.Set, error) {
+	set, warnings, err := prompts.Load(cfg.PromptDirectory(repo))
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
 	prompts.LogWarnings(logger, warnings)
 	return set, err

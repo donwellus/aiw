@@ -145,6 +145,9 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		if !committed {
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: corretor externo não alterou o worktree", ErrDeliveryPending)
 		}
+		if worktree.NormalizeRemote(wt.Remote) == "" {
+			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: codebase local sem remote; correção de review externo exige remote", ErrDeliveryPending)
+		}
 		if err := wt.Push(ctx); err != nil {
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}

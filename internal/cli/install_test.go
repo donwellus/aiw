@@ -208,7 +208,7 @@ func TestInstallRootFromOtherDirectory(t *testing.T) {
 
 func TestInstallRootInsideAIWWorktree(t *testing.T) {
 	repo := newMainRepo(t, t.TempDir())
-	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "install-root")
+	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "install-root", "")
 	if err != nil {
 		t.Fatal(err)
 	}

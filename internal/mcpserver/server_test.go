@@ -830,7 +830,7 @@ func TestPrepareAndCreateIssue(t *testing.T) {
 	cfg.Sources = map[string]config.SourceConfig{
 		"folder": {Driver: "folder", Path: "./tasks"},
 	}
-	cfg.Workspace.DefaultRepo = "."
+	cfg.Codebase.Path = "."
 	server.allowWrite = true
 
 	prepareArgs := map[string]any{
@@ -864,7 +864,7 @@ func TestCreateIssueRequiresIncompleteAcknowledgement(t *testing.T) {
 	cfg.Sources = map[string]config.SourceConfig{
 		"folder": {Driver: "folder", Path: "./tasks"},
 	}
-	cfg.Workspace.DefaultRepo = "."
+	cfg.Codebase.Path = "."
 	server.allowWrite = true
 
 	prepareArgs := map[string]any{

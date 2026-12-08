@@ -301,7 +301,7 @@ func BuildRestartPlan(cfg *config.Config, info control.DaemonInfo, overrides dae
 		OldArgs:    oldArgs,
 		NewArgs:    newArgs,
 		Workers:    resolved.Workers,
-		PromptsDir: cfg.PromptDirectory(resolved.Source, resolved.Repo),
+		PromptsDir: cfg.PromptDirectory(resolved.Repo),
 	}, nil
 }
 

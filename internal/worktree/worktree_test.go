@@ -67,7 +67,7 @@ func assertIdentity(t *testing.T, dir string) {
 func TestCanonicalProjectRootFromAIWWorktree(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
-	wt, err := Create(ctx, repo, filepath.Join(repo, ".aiw"), "run-root")
+	wt, err := Create(ctx, repo, filepath.Join(repo, ".aiw"), "run-root", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestCanonicalProjectRootFromSymlinkedRepo(t *testing.T) {
 		t.Fatalf("symlink não aponta para o repo real: %q", link)
 	}
 
-	wt, err := Create(ctx, link, filepath.Join(link, ".aiw"), "run-symlink")
+	wt, err := Create(ctx, link, filepath.Join(link, ".aiw"), "run-symlink", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestCreateDiffCommitRemove(t *testing.T) {
 	dataDir := t.TempDir()
 	ctx := context.Background()
 
-	wt, err := Create(ctx, repo, dataDir, "run-1")
+	wt, err := Create(ctx, repo, dataDir, "run-1", "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestCreateDiffCommitRemove(t *testing.T) {
 		t.Fatalf("commit incluiu .aiw-run: %q", files)
 	}
 
-	if got := DefaultBranch(ctx, repo); got != "main" {
+	if got := DefaultBranch(ctx, repo, ""); got != "main" {
 		t.Fatalf("DefaultBranch = %q", got)
 	}
 
@@ -206,7 +206,7 @@ func TestCreateConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
-			if _, err := Create(ctx, repo, dataDir, "concurrent-"+string(rune('a'+index))); err != nil {
+			if _, err := Create(ctx, repo, dataDir, "concurrent-"+string(rune('a'+index)), ""); err != nil {
 				atomic.AddInt32(&failures, 1)
 				t.Errorf("Create %d: %v", index, err)
 			}
@@ -228,7 +228,7 @@ func TestRemoveSafetyAndBranches(t *testing.T) {
 	repo := newRepo(t)
 	dataDir := t.TempDir()
 
-	dirty, err := Create(ctx, repo, dataDir, "run-dirty")
+	dirty, err := Create(ctx, repo, dataDir, "run-dirty", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestRemoveSafetyAndBranches(t *testing.T) {
 		t.Fatalf("remoção forçada: %v", err)
 	}
 
-	unmerged, err := Create(ctx, repo, dataDir, "run-unmerged")
+	unmerged, err := Create(ctx, repo, dataDir, "run-unmerged", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestRemoveSafetyAndBranches(t *testing.T) {
 		t.Fatalf("delete forçado: %v", err)
 	}
 
-	merged, err := Create(ctx, repo, dataDir, "run-merged")
+	merged, err := Create(ctx, repo, dataDir, "run-merged", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestRemoveSafetyAndBranches(t *testing.T) {
 func TestSyncBaseBringsMainIntoWorktree(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
-	wt, err := Create(ctx, repo, t.TempDir(), "run-sync")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-sync", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestSyncBaseBringsMainIntoWorktree(t *testing.T) {
 func TestSyncBaseReportsConflicts(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
-	wt, err := Create(ctx, repo, t.TempDir(), "run-sync-conflict")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-sync-conflict", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestMergeConflictResolveAndCommit(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
 	dataDir := t.TempDir()
-	wt, err := Create(ctx, repo, dataDir, "run-conflict")
+	wt, err := Create(ctx, repo, dataDir, "run-conflict", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestMergeConflictResolveAndCommit(t *testing.T) {
 func TestMergeCommitUsesConfiguredIdentity(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
-	wt, err := Create(ctx, repo, t.TempDir(), "run-merge")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-merge", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestCommitRejectsDependencySymlink(t *testing.T) {
 	repo := newRepo(t)
 	dataDir := t.TempDir()
 	ctx := context.Background()
-	wt, err := Create(ctx, repo, dataDir, "run-dep")
+	wt, err := Create(ctx, repo, dataDir, "run-dep", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +608,7 @@ func TestWorktreePushForceWithLeaseAndLogOneline(t *testing.T) {
 func TestCommitMergeIncludesNonConflictChanges(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
-	wt, err := Create(ctx, repo, t.TempDir(), "run-commit-merge")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-commit-merge", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestCommitMergeIncludesNonConflictChanges(t *testing.T) {
 func TestRequireCleanDetectsDirtyWorktree(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)
-	wt, err := Create(ctx, repo, t.TempDir(), "run-require-clean")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-require-clean", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,5 +706,315 @@ func TestRequireCleanDetectsDirtyWorktree(t *testing.T) {
 	err = wt.RequireClean(ctx)
 	if err == nil || !strings.Contains(err.Error(), "README.md") {
 		t.Fatalf("erro = %v, esperado conter README.md", err)
+	}
+}
+
+func newBareRemote(t *testing.T) string {
+	t.Helper()
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	runGit(t, t.TempDir(), "init", "--bare", remote)
+	return remote
+}
+
+func setRemoteHead(t *testing.T, repo, remote, branch string) {
+	t.Helper()
+	sha := strings.TrimSpace(runGit(t, repo, "rev-parse", branch))
+	runGit(t, repo, "update-ref", "refs/remotes/"+remote+"/"+branch, sha)
+	runGit(t, repo, "symbolic-ref", "refs/remotes/"+remote+"/HEAD", "refs/remotes/"+remote+"/"+branch)
+}
+
+func TestRemoteURLReadsConfig(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+
+	url, ok, err := RemoteURL(ctx, repo, "upstream")
+	if err != nil || !ok || url != remote {
+		t.Fatalf("RemoteURL = %q, %v, %v", url, ok, err)
+	}
+}
+
+func TestRemoteURLMissing(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	url, ok, err := RemoteURL(ctx, repo, "upstream")
+	if err != nil || ok || url != "" {
+		t.Fatalf("RemoteURL = %q, %v, %v", url, ok, err)
+	}
+}
+
+func TestRemoteURLNone(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	for _, name := range []string{"", "none", "None", " NONE "} {
+		url, ok, err := RemoteURL(ctx, repo, name)
+		if err != nil || ok || url != "" {
+			t.Fatalf("RemoteURL(%q) = %q, %v, %v", name, url, ok, err)
+		}
+	}
+}
+
+func TestDefaultBranchUpstream(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	runGit(t, repo, "checkout", "-b", "trunk")
+	setRemoteHead(t, repo, "upstream", "trunk")
+
+	if got := DefaultBranch(ctx, repo, "upstream"); got != "trunk" {
+		t.Fatalf("DefaultBranch = %q, esperado trunk", got)
+	}
+}
+
+func TestDefaultBranchEmptyRemoteIgnoresOrigin(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	runGit(t, repo, "checkout", "-b", "trunk")
+	setRemoteHead(t, repo, "origin", "trunk")
+	runGit(t, repo, "checkout", "main")
+
+	if got := DefaultBranch(ctx, repo, ""); got != "main" {
+		t.Fatalf("DefaultBranch = %q, esperado main", got)
+	}
+}
+
+func TestDefaultBranchNoneRemoteIgnoresOrigin(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	runGit(t, repo, "checkout", "-b", "trunk")
+	setRemoteHead(t, repo, "origin", "trunk")
+	runGit(t, repo, "checkout", "main")
+
+	for _, remote := range []string{"none", "None", " NONE "} {
+		if got := DefaultBranch(ctx, repo, remote); got != "main" {
+			t.Fatalf("DefaultBranch(%q) = %q, esperado main", remote, got)
+		}
+	}
+}
+
+func TestCreateUsesBase(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	runGit(t, repo, "checkout", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(repo, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "feature")
+	runGit(t, repo, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main")
+	mainSHA := strings.TrimSpace(runGit(t, repo, "rev-parse", "main"))
+	runGit(t, repo, "checkout", "feature")
+
+	wt, err := Create(ctx, repo, t.TempDir(), "run-base", "main")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if wt.BaseCommit != mainSHA {
+		t.Fatalf("BaseCommit = %q, esperado %q", wt.BaseCommit, mainSHA)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "base.txt")); err != nil {
+		t.Fatalf("worktree não partiu de main: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "feature.txt")); !os.IsNotExist(err) {
+		t.Fatalf("worktree não deveria conter feature.txt: %v", err)
+	}
+	if branch := strings.TrimSpace(runGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD")); branch != "feature" {
+		t.Fatalf("HEAD do repo principal = %q, esperado feature", branch)
+	}
+}
+
+func TestCreateInvalidBase(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	dataDir := t.TempDir()
+	if _, err := Create(ctx, repo, dataDir, "run-invalid-base", "does-not-exist"); err == nil {
+		t.Fatal("Create com base inválida deveria falhar")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "worktrees", "run-invalid-base")); !os.IsNotExist(err) {
+		t.Fatalf("worktree não deveria ser criada: %v", err)
+	}
+}
+
+func TestPushUsesRemote(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-push", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt.Remote = "upstream"
+	if err := wt.Push(ctx); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	head, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteSHA, err := RemoteBranchSHA(ctx, repo, "upstream", wt.Branch)
+	if err != nil || remoteSHA != head {
+		t.Fatalf("remote = %q, esperado %q (%v)", remoteSHA, head, err)
+	}
+}
+
+func TestPushForceWithLeaseUsesRemote(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+	wt, err := Create(ctx, repo, t.TempDir(), "run-push-lease", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt.Remote = "upstream"
+	if err := wt.Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "one.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wt.Path, "add", "-A")
+	runGit(t, wt.Path, "commit", "-m", "one")
+	first, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "one.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wt.Path, "add", "-A")
+	runGit(t, wt.Path, "commit", "--amend", "-m", "two")
+	second, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("amend não reescreveu o commit")
+	}
+	if err := wt.PushForceWithLease(ctx); err != nil {
+		t.Fatalf("PushForceWithLease: %v", err)
+	}
+	remoteSHA, err := RemoteBranchSHA(ctx, repo, "upstream", wt.Branch)
+	if err != nil || remoteSHA != second {
+		t.Fatalf("remote = %q, esperado %q (%v)", remoteSHA, second, err)
+	}
+}
+
+func TestPushBranchUpstream(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+	if err := PushBranch(ctx, repo, "upstream", "main"); err != nil {
+		t.Fatalf("PushBranch: %v", err)
+	}
+	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "main"))
+	remoteSHA, err := RemoteBranchSHA(ctx, repo, "upstream", "main")
+	if err != nil || remoteSHA != head {
+		t.Fatalf("remote = %q, esperado %q (%v)", remoteSHA, head, err)
+	}
+}
+
+func TestRemoteBranchSHAUpstream(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+	if _, err := RemoteBranchSHA(ctx, repo, "upstream", "main"); err != nil {
+		t.Fatalf("RemoteBranchSHA sem branch publicada: %v", err)
+	}
+	if err := PushBranch(ctx, repo, "upstream", "main"); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "main"))
+	got, err := RemoteBranchSHA(ctx, repo, "upstream", "main")
+	if err != nil || got != head {
+		t.Fatalf("RemoteBranchSHA = %q, esperado %q (%v)", got, head, err)
+	}
+}
+
+func TestRemoteHeadUpstream(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+	if err := PushBranch(ctx, repo, "upstream", "main"); err != nil {
+		t.Fatal(err)
+	}
+	wt := &Worktree{Repo: repo, Path: repo, Branch: "main", Remote: "upstream"}
+	head, err := wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := wt.RemoteHead(ctx, "upstream", "main")
+	if err != nil || got != head {
+		t.Fatalf("RemoteHead = %q, esperado %q (%v)", got, head, err)
+	}
+}
+
+func TestSyncBaseUpstream(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "upstream", remote)
+	runGit(t, repo, "push", "-u", "upstream", "main")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-sync-upstream", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt.Remote = "upstream"
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "main advance")
+	runGit(t, repo, "push", "upstream", "main")
+
+	result, err := wt.SyncBase(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Merged || result.NewBase == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "base.txt")); err != nil {
+		t.Fatalf("base do upstream não foi trazida: %v", err)
+	}
+}
+
+func TestSyncBaseEmptyRemoteDoesNotFetch(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	remote := newBareRemote(t)
+	runGit(t, repo, "remote", "add", "origin", remote)
+	runGit(t, repo, "push", "-u", "origin", "main")
+	wt, err := Create(ctx, repo, t.TempDir(), "run-sync-local", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "checkout", "-b", "advance")
+	if err := os.WriteFile(filepath.Join(repo, "advanced.txt"), []byte("advanced\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "advance")
+	runGit(t, repo, "push", "origin", "advance:main")
+	runGit(t, repo, "checkout", "main")
+
+	result, err := wt.SyncBase(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Merged {
+		t.Fatalf("sync local não deveria mergear: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "advanced.txt")); !os.IsNotExist(err) {
+		t.Fatalf("sync local não deveria buscar do origin: %v", err)
 	}
 }

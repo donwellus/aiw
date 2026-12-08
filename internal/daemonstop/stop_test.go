@@ -225,7 +225,7 @@ func TestStopRejectsAIWWorktree(t *testing.T) {
 	}
 	runGit(t, repo, "add", "-A")
 	runGit(t, repo, "commit", "-m", "initial")
-	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-stop")
+	wt, err := worktree.Create(context.Background(), repo, filepath.Join(repo, ".aiw"), "run-stop", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ type runOptions struct {
 func addRun(t *testing.T, cfg *config.Config, store *state.Store, id, taskID, status string, opts runOptions) *pipeline.RunState {
 	t.Helper()
 	ctx := context.Background()
-	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), id)
+	wt, err := worktree.Create(ctx, cfg.Root, cfg.DataDir(), id, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,5 +329,61 @@ func TestSupersededAcrossFolderAliases(t *testing.T) {
 	}
 	if result.Actions[0].WorktreeAction != "remove" {
 		t.Fatalf("estado antigo do alias não deveria bloquear: %+v", result.Actions[0])
+	}
+}
+
+func TestCleanUsesBaseBranch(t *testing.T) {
+	cfg, store := newCleanProject(t)
+	ctx := context.Background()
+	runGit(t, cfg.Root, "branch", "release")
+	run := addRun(t, cfg, store, "run-release", "task-release", "succeeded", runOptions{commit: true})
+	runGit(t, cfg.Root, "checkout", "release")
+	runGit(t, cfg.Root, "merge", "--no-ff", run.Branch, "-m", "merge task-release")
+
+	run.BaseBranch = "release"
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Run(ctx, cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary.BranchesDeleted != 1 {
+		t.Fatalf("branch merged em release deveria ser apagada: %+v", result.Summary)
+	}
+	if ok, err := worktree.BranchExists(ctx, cfg.Root, run.Branch); err != nil || ok {
+		t.Fatalf("branch ainda existe: %v %v", ok, err)
+	}
+}
+
+func TestCleanRemoteDefaultBranch(t *testing.T) {
+	cfg, store := newCleanProject(t)
+	ctx := context.Background()
+	runGit(t, cfg.Root, "branch", "release")
+	run := addRun(t, cfg, store, "run-remote", "task-remote", "succeeded", runOptions{commit: true})
+	runGit(t, cfg.Root, "checkout", "release")
+	runGit(t, cfg.Root, "merge", "--no-ff", run.Branch, "-m", "merge task-remote")
+	releaseSHA := strings.TrimSpace(runGit(t, cfg.Root, "rev-parse", "release"))
+
+	remote := filepath.Join(t.TempDir(), "upstream.git")
+	runGit(t, cfg.Root, "init", "--bare", remote)
+	runGit(t, cfg.Root, "remote", "add", "upstream", remote)
+	runGit(t, cfg.Root, "update-ref", "refs/remotes/upstream/release", releaseSHA)
+	runGit(t, cfg.Root, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/release")
+
+	run.CodebaseRemote = "upstream"
+	run.CodebaseProvider = "github"
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Run(ctx, cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary.BranchesDeleted != 1 {
+		t.Fatalf("default do remote upstream (release) deveria apagar a branch: %+v", result.Summary)
+	}
+	if ok, err := worktree.BranchExists(ctx, cfg.Root, run.Branch); err != nil || ok {
+		t.Fatalf("branch ainda existe: %v %v", ok, err)
 	}
 }

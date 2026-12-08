@@ -182,6 +182,9 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		if !committed {
 			return false, p.pauseCIFix(run, checkLabel, "agente não produziu alteração para commit", logText)
 		}
+		if worktree.NormalizeRemote(wt.Remote) == "" {
+			return false, p.pauseCIFix(run, checkLabel, "codebase local sem remote; correção de CI exige remote", logText)
+		}
 		if err := wt.Push(ctx); err != nil {
 			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI falhou: "+err.Error(), logText)
 		}
