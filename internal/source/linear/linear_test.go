@@ -94,6 +94,10 @@ type linearServer struct {
 	labelCreateID    string
 	issueCreateFails bool
 	createdIssue     linearIssueNode
+
+	issueNodes            []linearIssueNode
+	issuesByID            map[string]linearIssueNode
+	requireAssigneeFilter bool
 }
 
 func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -106,15 +110,48 @@ func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
 	labelCreateID := s.labelCreateID
 	issueCreateFails := s.issueCreateFails
 	createdIssue := s.createdIssue
+	var issueNodes []linearIssueNode
+	if s.issueNodes != nil {
+		issueNodes = append([]linearIssueNode{}, s.issueNodes...)
+	}
+	var issuesByID map[string]linearIssueNode
+	if s.issuesByID != nil {
+		issuesByID = make(map[string]linearIssueNode, len(s.issuesByID))
+		for id, node := range s.issuesByID {
+			issuesByID[id] = node
+		}
+	}
+	requireAssigneeFilter := s.requireAssigneeFilter
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case strings.Contains(request.Query, "query Issues"):
+		if issueNodes != nil {
+			if requireAssigneeFilter && !hasAssigneeFilter(request.Variables) {
+				issueNodes = nil
+			}
+			nodes := make([]any, 0, len(issueNodes))
+			for _, node := range issueNodes {
+				nodes = append(nodes, node.wire())
+			}
+			writeGraphQL(w, map[string]any{"issues": map[string]any{"nodes": nodes}})
+			return
+		}
 		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[
 			{"id":"uuid-1","identifier":"ENG-1","title":"Primeira","description":"Descrição\n- [ ] critério A\n- [x] critério B","url":"https://linear.app/eng/issue/ENG-1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Todo"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":{"name":"ana"},"comments":{"nodes":[{"body":"comentário","createdAt":"2026-01-03T00:00:00Z","user":{"name":"bia"}}]}},
 			{"id":"uuid-2","identifier":"ENG-2","title":"Concluída","description":"x","url":"https://linear.app/eng/issue/ENG-2","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Done"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":null,"comments":{"nodes":[]}}
 		]}}}`))
 	case strings.Contains(request.Query, "query Issue("):
+		if issuesByID != nil {
+			id, _ := request.Variables["id"].(string)
+			node, ok := issuesByID[id]
+			if !ok {
+				_, _ = w.Write([]byte(`{"data":{"issue":null}}`))
+				return
+			}
+			writeGraphQL(w, map[string]any{"issue": node.wire()})
+			return
+		}
 		_, _ = w.Write([]byte(`{"data":{"issue":{"id":"uuid-1","identifier":"ENG-1","title":"Primeira","description":"Descrição\n- [ ] critério A\n- [x] critério B","url":"https://linear.app/eng/issue/ENG-1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","state":{"name":"Todo"},"labels":{"nodes":[{"name":"aiw"}]},"assignee":{"name":"ana"},"comments":{"nodes":[{"body":"comentário","createdAt":"2026-01-03T00:00:00Z","user":{"name":"bia"}}]}}}}`))
 	case strings.Contains(request.Query, "query IssueByNumber"):
 		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[]}}}`))
@@ -188,6 +225,14 @@ func (s *linearServer) lastRequest(substr string) (gqlRequest, bool) {
 		}
 	}
 	return gqlRequest{}, false
+}
+
+func hasAssigneeFilter(variables map[string]any) bool {
+	filter, ok := variables["filter"].(map[string]any)
+	if !ok {
+		return false
+	}
+	return filter["assignee"] != nil
 }
 
 func (s *linearServer) issueInput(t *testing.T) map[string]any {
@@ -316,5 +361,288 @@ func TestWriteBack(t *testing.T) {
 	}
 	if comments != 3 {
 		t.Fatalf("comentários = %d, esperado 3", comments)
+	}
+}
+
+func issueFilterFrom(t *testing.T, request gqlRequest) map[string]any {
+	t.Helper()
+	raw, ok := request.Variables["filter"]
+	if !ok {
+		t.Fatalf("requisição sem variables.filter: %+v", request.Variables)
+	}
+	filter, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("variables.filter em formato inesperado: %T", raw)
+	}
+	return filter
+}
+
+func filterValue(t *testing.T, filter map[string]any, keys ...string) any {
+	t.Helper()
+	var current any = filter
+	for _, key := range keys {
+		node, ok := current.(map[string]any)
+		if !ok {
+			t.Fatalf("caminho %v: %q não é objeto (%T)", keys, key, current)
+		}
+		value, ok := node[key]
+		if !ok {
+			t.Fatalf("caminho %v: chave %q ausente", keys, key)
+		}
+		current = value
+	}
+	return current
+}
+
+func assertFilterKeysAbsent(t *testing.T, filter map[string]any, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, ok := filter[key]; ok {
+			t.Fatalf("filter não deveria conter %q: %+v", key, filter)
+		}
+	}
+}
+
+func TestListAssigneeFilter(t *testing.T) {
+	const email = "ana@example.com"
+	const userID = "7b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e"
+
+	tests := []struct {
+		name      string
+		assignee  string
+		wantIsMe  bool
+		wantEmail string
+		wantID    string
+	}{
+		{name: "me", assignee: "me", wantIsMe: true},
+		{name: "me com caixa e espaços", assignee: " ME ", wantIsMe: true},
+		{name: "Me", assignee: "Me", wantIsMe: true},
+		{name: "e-mail", assignee: email, wantEmail: email},
+		{name: "ID", assignee: userID, wantID: userID},
+		{name: "ausente", assignee: ""},
+		{name: "em branco", assignee: "   "},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			collector := &linearServer{}
+			server := httptest.NewServer(http.HandlerFunc(collector.handler))
+			defer server.Close()
+			driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+				sc.Assignee = test.assignee
+			})
+
+			refs, err := driver.List(context.Background(), source.Filter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(refs) != 1 || refs[0].ID != "ENG-1" || refs[0].ProviderID != "uuid-1" {
+				t.Fatalf("refs inesperados: %+v", refs)
+			}
+			request, ok := collector.lastRequest("query Issues")
+			if !ok {
+				t.Fatal("nenhuma query Issues registrada")
+			}
+			filter := issueFilterFrom(t, request)
+			if got := filterValue(t, filter, "team", "key", "eq"); got != "ENG" {
+				t.Fatalf("team.key.eq = %v", got)
+			}
+			assignee, ok := filter["assignee"].(map[string]any)
+			switch {
+			case test.wantIsMe:
+				if !ok {
+					t.Fatalf("filter.assignee ausente: %+v", filter)
+				}
+				if got := filterValue(t, assignee, "isMe", "eq"); got != true {
+					t.Fatalf("assignee.isMe.eq = %v", got)
+				}
+				assertFilterKeysAbsent(t, assignee, "email", "id")
+			case test.wantEmail != "":
+				if !ok {
+					t.Fatalf("filter.assignee ausente: %+v", filter)
+				}
+				if got := filterValue(t, assignee, "email", "eq"); got != test.wantEmail {
+					t.Fatalf("assignee.email.eq = %v", got)
+				}
+				assertFilterKeysAbsent(t, assignee, "isMe", "id")
+				if strings.Contains(request.Query, test.wantEmail) {
+					t.Fatalf("e-mail interpolado na query: %s", request.Query)
+				}
+			case test.wantID != "":
+				if !ok {
+					t.Fatalf("filter.assignee ausente: %+v", filter)
+				}
+				if got := filterValue(t, assignee, "id", "eq"); got != test.wantID {
+					t.Fatalf("assignee.id.eq = %v", got)
+				}
+				assertFilterKeysAbsent(t, assignee, "isMe", "email")
+				if strings.Contains(request.Query, test.wantID) {
+					t.Fatalf("ID interpolado na query: %s", request.Query)
+				}
+			default:
+				if ok {
+					t.Fatalf("filter.assignee deveria estar ausente: %+v", assignee)
+				}
+			}
+			if got := collector.count("viewer"); got != 0 {
+				t.Fatalf("List não deveria consultar viewer, encontrou %d", got)
+			}
+		})
+	}
+}
+
+func TestListAssigneeFilterCombinesWithTeamAndProject(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Project = "App"
+		sc.Assignee = "me"
+	})
+
+	if _, err := driver.List(context.Background(), source.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	request, ok := collector.lastRequest("query Issues")
+	if !ok {
+		t.Fatal("nenhuma query Issues registrada")
+	}
+	filter := issueFilterFrom(t, request)
+	if got := filterValue(t, filter, "team", "key", "eq"); got != "ENG" {
+		t.Fatalf("team.key.eq = %v", got)
+	}
+	if got := filterValue(t, filter, "project", "name", "eq"); got != "App" {
+		t.Fatalf("project.name.eq = %v", got)
+	}
+	if got := filterValue(t, filter, "assignee", "isMe", "eq"); got != true {
+		t.Fatalf("assignee.isMe.eq = %v", got)
+	}
+	if len(filter) != 3 {
+		t.Fatalf("filter = %+v, esperado team/project/assignee", filter)
+	}
+}
+
+func TestListAssigneeFilterIndependentOfLimit(t *testing.T) {
+	collector := &linearServer{
+		requireAssigneeFilter: true,
+		issueNodes: []linearIssueNode{{
+			ID:         "uuid-1",
+			Identifier: "ENG-1",
+			Title:      "Primeira",
+			State:      linearNamed{Name: "Todo"},
+			Labels:     []linearNamed{{Name: "aiw"}},
+			Assignee:   &linearNamed{Name: "ana"},
+		}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+
+	// sc.Limit é o config.SourceConfig.Limit, não source.Filter.Limit.
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Limit = 1
+		sc.Assignee = "me"
+	})
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "ENG-1" {
+		t.Fatalf("refs inesperados: %+v", refs)
+	}
+
+	withoutFilter := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Limit = 1
+		sc.Assignee = ""
+	})
+	refs, err = withoutFilter.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("sem filtro no servidor, refs deveriam ser vazias: %+v", refs)
+	}
+
+	issuesRequests := make([]gqlRequest, 0, 2)
+	for _, request := range collector.snapshot() {
+		if strings.Contains(request.Query, "query Issues") {
+			issuesRequests = append(issuesRequests, request)
+		}
+	}
+	if len(issuesRequests) != 2 {
+		t.Fatalf("queries Issues = %d, esperado 2", len(issuesRequests))
+	}
+	if got := issuesRequests[0].Variables["first"]; got != float64(1) {
+		t.Fatalf("variables.first = %v, esperado 1", got)
+	}
+	if !hasAssigneeFilter(issuesRequests[0].Variables) {
+		t.Fatalf("primeira query deveria ter filtro de assignee: %+v", issuesRequests[0].Variables)
+	}
+	if hasAssigneeFilter(issuesRequests[1].Variables) {
+		t.Fatalf("segunda query não deveria ter filtro de assignee: %+v", issuesRequests[1].Variables)
+	}
+}
+
+func TestListAssigneeFilterIsServerSide(t *testing.T) {
+	collector := &linearServer{
+		issueNodes: []linearIssueNode{{
+			ID:         "uuid-1",
+			Identifier: "ENG-1",
+			Title:      "Primeira",
+			State:      linearNamed{Name: "Todo"},
+			Labels:     []linearNamed{{Name: "aiw"}},
+			Assignee:   &linearNamed{Name: "Ana"},
+		}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Assignee = "outra@example.com"
+	})
+
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "ENG-1" {
+		t.Fatalf("assignee não deveria ser comparado no cliente: %+v", refs)
+	}
+}
+
+func TestFetchIgnoresAssigneeFilter(t *testing.T) {
+	collector := &linearServer{
+		issuesByID: map[string]linearIssueNode{
+			"uuid-2": {
+				ID:         "uuid-2",
+				Identifier: "ENG-2",
+				Title:      "Concluída",
+				State:      linearNamed{Name: "Done"},
+				Assignee:   &linearNamed{Name: "bia"},
+			},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Assignee = "me"
+	})
+
+	task, err := driver.Fetch(context.Background(), source.Ref{Source: "linear", ID: "ENG-2", ProviderID: "uuid-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.ExternalID != "ENG-2" || task.Assignee != "bia" {
+		t.Fatalf("task inesperada: %+v", task)
+	}
+	request, ok := collector.lastRequest("query Issue(")
+	if !ok {
+		t.Fatal("nenhuma query Issue( registrada")
+	}
+	if len(request.Variables) != 1 {
+		t.Fatalf("variables = %+v, esperado apenas id", request.Variables)
+	}
+	if got := request.Variables["id"]; got != "uuid-2" {
+		t.Fatalf("variables.id = %v", got)
+	}
+	if strings.Contains(request.Query, "filter") || strings.Contains(request.Query, "IssueFilter") {
+		t.Fatalf("Fetch não deveria enviar filtro: %s", request.Query)
 	}
 }
