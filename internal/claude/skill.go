@@ -7,7 +7,7 @@ import (
 
 // CoordinatorVersion é a versão do coordinator distribuído como skill do Claude
 // Code. Não reutiliza a versão do coordinator do OpenCode.
-const CoordinatorVersion = "4"
+const CoordinatorVersion = "5"
 
 //go:embed templates/skills/aiw-coordinator/SKILL.md
 var skillTemplate string

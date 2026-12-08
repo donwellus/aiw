@@ -120,7 +120,10 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   exato. Nunca escolha uma source manualmente.
 - `mcp__aiw__create_issue` cria na source ativa do daemon (ou
   `default_source` se o daemon estiver parado); não use edit/shell para isso.
-  Para alterar dependências depois, use `mcp__aiw__set_dependencies`.
+  Para alterar dependências depois, use `mcp__aiw__set_dependencies`. Com source
+  Linear, `depends_on` vira relação nativa `blocks` (visível como “Blocked by”),
+  inclusive no `create_issue`; só relações `blocks` são gerenciadas e
+  `related`/`duplicate`/`similar` não são tocadas.
 - O handoff de Plan/Build chega como `investigation.md`, `issue-draft.json` e
   `evidence/`. Estruture o draft e execute `mcp__aiw__prepare_issue` (preview)
   antes de `mcp__aiw__create_issue`, com anexos via `attachments` após
@@ -162,7 +165,9 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `mcp__aiw__cancel`; feche a issue com `mcp__aiw__close_issue` e
   `cancel_run=true` (se `closed=false`, não diga que fechou); crie as fatias com
   `mcp__aiw__prepare_issue` → confirmação → `mcp__aiw__create_issue`; ajuste
-  `depends_on` com `mcp__aiw__set_dependencies`; atualize os dependentes;
+  `depends_on` com `mcp__aiw__set_dependencies` (no Linear vira relação nativa
+  `blocks`/“Blocked by” e fases sequenciais funcionam sem hold); atualize os
+  dependentes;
   preserve blockers/decisões nos corpos; garanta que a issue substituída não
   seja coletável (close efetivo ou `mcp__aiw__hold` como fallback).
 - Exemplo: #77 escalou no gate `spec` e foi dividida em #81, #82 (depende de
@@ -184,6 +189,12 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   bloqueada até a dependência concluir. `mcp__aiw__hold`/`mcp__aiw__unhold`
   ficam para pausa manual. Dependências são resolvidas na mesma source; não
   invente referências cross-source.
+- Com source Linear, `depends_on` é relação nativa `blocks` (“Blocked by”), tanto
+  em `create_issue` quanto em `set_dependencies`. Só relações `blocks` são
+  gerenciadas; `related`, `duplicate` e `similar` não são tocadas. Relações
+  `blocks` criadas manualmente no Linear viram `depends_on` e a dependência é
+  satisfeita por `tasks.done_state` ou estado com `type: completed`; `canceled`
+  **não** libera a task.
 
 ## Merge
 
