@@ -34,7 +34,10 @@ Negativas e riscos:
 
 - Depende de API key e permissões de escrita.
 - Nome de estados precisa existir no time; falha explícita se não existir.
-- Lista limitada a `limit` (default 100); paginação completa fica para depois.
+- Listagem paginada por cursor (`pageInfo`), com filtro no servidor por
+  time/projeto/assignee/estado/labels e ordem estável por `updatedAt`.
+- O `limit` efetivo (default 100, teto 250) conta issues elegíveis, não nodes
+  brutos da página.
 - Labels no write-back não são alteradas (estado/comentário são a fonte).
 
 ## Alternativas

@@ -23,6 +23,8 @@ var checklistPattern = regexp.MustCompile(`(?m)^\s*[-*]\s+\[[ xX]\]\s+(.+)$`)
 
 const issueFields = `id identifier title description url createdAt updatedAt state { name } labels { nodes { name } } assignee { name } comments { nodes { body createdAt user { name } } }`
 
+const defaultIssuePageSize = 100
+
 const createdIssueFields = `id identifier title description url createdAt updatedAt state { name } labels { nodes { name } } assignee { name }`
 
 const teamCreateMetaQuery = `query TeamCreateMeta($team: String!) {
@@ -62,6 +64,7 @@ type Driver struct {
 	endpoint string
 	apiKey   string
 	http     *http.Client
+	pageSize int
 
 	mu       sync.Mutex
 	stateIDs map[string]string
@@ -168,6 +171,7 @@ func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
 		endpoint: endpoint,
 		apiKey:   apiKey,
 		http:     &http.Client{Timeout: 30 * time.Second},
+		pageSize: defaultIssuePageSize,
 		stateIDs: map[string]string{},
 		labelIDs: map[string]string{},
 	}, nil
@@ -206,7 +210,7 @@ func (d *Driver) CreateTask(ctx context.Context, draft source.TaskDraft) (*sourc
 	if err != nil {
 		return nil, err
 	}
-	requested := normalizeLabelNames(draft.Labels)
+	requested := normalizeNames(draft.Labels)
 	labelIDs, err := d.resolveLabelIDs(ctx, meta, requested)
 	if err != nil {
 		return nil, err
@@ -472,20 +476,20 @@ func canonicalMemberName(member memberNode) string {
 	return strings.TrimSpace(member.Email)
 }
 
-func normalizeLabelNames(labels []string) []string {
-	seen := make(map[string]bool, len(labels))
-	result := make([]string, 0, len(labels))
-	for _, label := range labels {
-		name := strings.TrimSpace(label)
-		if name == "" {
+func normalizeNames(names []string) []string {
+	seen := make(map[string]bool, len(names))
+	result := make([]string, 0, len(names))
+	for _, name := range names {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
 			continue
 		}
-		key := strings.ToLower(name)
+		key := strings.ToLower(trimmed)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		result = append(result, name)
+		result = append(result, trimmed)
 	}
 	return result
 }
@@ -557,7 +561,7 @@ func assigneeGraphQLFilter(value string) map[string]any {
 	}
 }
 
-func (d *Driver) graphqlIssueFilter() map[string]any {
+func (d *Driver) graphqlIssueFilter(f source.Filter) map[string]any {
 	gqlFilter := map[string]any{
 		"team": map[string]any{
 			"key": map[string]any{"eq": d.team},
@@ -571,7 +575,54 @@ func (d *Driver) graphqlIssueFilter() map[string]any {
 	if assignee := assigneeGraphQLFilter(d.assignee); assignee != nil {
 		gqlFilter["assignee"] = assignee
 	}
+
+	if states := normalizeNames(d.cfg.States); len(states) > 0 {
+		conditions := make([]any, 0, len(states))
+		for _, state := range states {
+			conditions = append(conditions, map[string]any{
+				"name": map[string]any{"eqIgnoreCase": state},
+			})
+		}
+		gqlFilter["state"] = map[string]any{"or": conditions}
+	}
+
+	and := make([]any, 0, len(f.Labels)+len(f.ExcludeLabels)+1)
+	if state := strings.TrimSpace(f.State); state != "" {
+		and = append(and, map[string]any{
+			"state": map[string]any{
+				"name": map[string]any{"eqIgnoreCase": state},
+			},
+		})
+	}
+	for _, label := range normalizeNames(f.Labels) {
+		and = append(and, map[string]any{
+			"labels": map[string]any{
+				"some": map[string]any{
+					"name": map[string]any{"eqIgnoreCase": label},
+				},
+			},
+		})
+	}
+	for _, label := range normalizeNames(f.ExcludeLabels) {
+		and = append(and, map[string]any{
+			"labels": map[string]any{
+				"every": map[string]any{
+					"name": map[string]any{"neqIgnoreCase": label},
+				},
+			},
+		})
+	}
+	if len(and) > 0 {
+		gqlFilter["and"] = and
+	}
 	return gqlFilter
+}
+
+func (d *Driver) issuePageSize() int {
+	if d.pageSize <= 0 {
+		return defaultIssuePageSize
+	}
+	return d.pageSize
 }
 
 func (d *Driver) List(ctx context.Context, filter source.Filter) ([]source.Ref, error) {
@@ -593,35 +644,69 @@ func (d *Driver) List(ctx context.Context, filter source.Filter) ([]source.Ref, 
 		}
 	}
 
-	query := fmt.Sprintf(`query Issues($first: Int!, $filter: IssueFilter!) { issues(first: $first, filter: $filter) { nodes { %s } } }`, issueFields)
-	variables := map[string]any{
-		"first":  limit,
-		"filter": d.graphqlIssueFilter(),
-	}
-	var data struct {
-		Issues struct {
-			Nodes []issue `json:"nodes"`
-		} `json:"issues"`
-	}
-	if err := d.graphql(ctx, query, variables, &data); err != nil {
-		return nil, err
-	}
-	refs := make([]source.Ref, 0, len(data.Issues.Nodes))
-	for _, item := range data.Issues.Nodes {
-		task := d.taskFromIssue(item, d.name)
-		if !source.MatchFilter(task, filter) {
-			continue
+	query := fmt.Sprintf(`query Issues($first: Int!, $after: String, $filter: IssueFilter!) { issues(first: $first, after: $after, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { %s } } }`, issueFields)
+	gqlFilter := d.graphqlIssueFilter(filter)
+	pageSize := d.issuePageSize()
+
+	refs := make([]source.Ref, 0, limit)
+	seenCursors := map[string]bool{}
+	after := ""
+
+	for len(refs) < limit {
+		first := pageSize
+		if remaining := limit - len(refs); remaining < first {
+			first = remaining
 		}
-		if len(d.cfg.States) > 0 && !matchesState(task.Status, d.cfg.States) {
-			continue
+		variables := map[string]any{
+			"first":  first,
+			"filter": gqlFilter,
 		}
-		refs = append(refs, source.Ref{
-			Source:     d.name,
-			ID:         item.Identifier,
-			ProviderID: item.ID,
-			URL:        item.URL,
-			UpdatedAt:  item.UpdatedAt,
-		})
+		if after != "" {
+			variables["after"] = after
+		}
+
+		var data struct {
+			Issues struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []issue `json:"nodes"`
+			} `json:"issues"`
+		}
+		if err := d.graphql(ctx, query, variables, &data); err != nil {
+			return nil, err
+		}
+
+		for _, item := range data.Issues.Nodes {
+			if len(refs) >= limit {
+				break
+			}
+			task := d.taskFromIssue(item, d.name)
+			if !source.MatchFilter(task, filter) {
+				continue
+			}
+			if len(d.cfg.States) > 0 && !matchesState(task.Status, d.cfg.States) {
+				continue
+			}
+			refs = append(refs, source.Ref{
+				Source:     d.name,
+				ID:         item.Identifier,
+				ProviderID: item.ID,
+				URL:        item.URL,
+				UpdatedAt:  item.UpdatedAt,
+			})
+		}
+
+		if len(refs) >= limit || !data.Issues.PageInfo.HasNextPage {
+			break
+		}
+		next := strings.TrimSpace(data.Issues.PageInfo.EndCursor)
+		if next == "" || next == after || seenCursors[next] {
+			break
+		}
+		seenCursors[next] = true
+		after = next
 	}
 	return refs, nil
 }
