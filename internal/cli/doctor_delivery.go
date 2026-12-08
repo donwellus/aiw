@@ -214,6 +214,15 @@ func rulesetRequiredReviews(detail rulesetDetail) bool {
 	return false
 }
 
+// deliveryPollSummary descreve a passagem periódica de delivery configurada.
+func deliveryPollSummary(cfg *config.Config) string {
+	poll := cfg.Delivery.PollIntervalValue()
+	if poll <= 0 {
+		return "delivery.poll_interval: 0 (desligado)"
+	}
+	return fmt.Sprintf("delivery.poll_interval: %s", poll)
+}
+
 // githubSlugFromRemote extrai owner/repo de URLs HTTPS, SSH e scp-like do
 // GitHub.
 func githubSlugFromRemote(raw string) (string, bool) {

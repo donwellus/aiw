@@ -217,3 +217,26 @@ func TestDoctorFolderKeepsSourceLine(t *testing.T) {
 		t.Fatalf("folder não deveria imprimir mapeamento de estados:\n%s", out)
 	}
 }
+
+func TestDoctorDeliveryPollInterval(t *testing.T) {
+	root := writeCLIConfig(t, doctorCodebaseConfig)
+	initGitRepo(t, root)
+	out, err := executeRoot(t, "--root", root, "doctor")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "delivery.poll_interval: 5m0s") {
+		t.Fatalf("doctor sem delivery.poll_interval default:\n%s", out)
+	}
+
+	disabled := strings.Replace(doctorCodebaseConfig, "delivery:\n  mode: local\n", "delivery:\n  mode: local\n  poll_interval: 0\n", 1)
+	root = writeCLIConfig(t, disabled)
+	initGitRepo(t, root)
+	out, err = executeRoot(t, "--root", root, "doctor")
+	if err != nil {
+		t.Fatalf("doctor desligado: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "delivery.poll_interval: 0 (desligado)") {
+		t.Fatalf("doctor sem linha de poll desligado:\n%s", out)
+	}
+}

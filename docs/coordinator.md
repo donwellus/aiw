@@ -587,10 +587,15 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   entrega. `delivery.pr` é legado de config e não controla runs existentes.
   `push_failed` mantém a task fora de done e pode ser tentado novamente.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
-  fica `auto_merge_enabled`, `PRMerged=false` e a task só vai para done quando o
-  host mergear e `resume`/`aiw_merge` reconciliar `delivery.Status=merged`.
+  fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
+  cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
+  auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
+  são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
+  responder busy e o coordinator deve aguardar a operação atual.
   `aiw_merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
   claro e nunca chama `gh pr merge`.
+- `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
+  passagem; `aiw:hold` e `PAUSE` da run impedem a passagem periódica.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos

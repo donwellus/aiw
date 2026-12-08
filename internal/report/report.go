@@ -77,6 +77,9 @@ type Task struct {
 	PRURL          string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
 	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
 	Error          string                         `json:"error,omitempty" yaml:"error,omitempty"`
+	// DeliveryNextPollAt é o hint de quando o daemon pretende executar a
+	// próxima passagem periódica de delivery (delivery.merge: delegated).
+	DeliveryNextPollAt time.Time `json:"delivery_next_poll_at,omitempty" yaml:"delivery_next_poll_at,omitempty"`
 }
 
 type Claim struct {
@@ -336,6 +339,7 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.Stage = run.Stage
 	if run.Delivery != nil {
 		row.Delivery = run.Delivery.Status
+		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}
 	row.BaseSync = run.BaseSync
 	row.Network = run.Network

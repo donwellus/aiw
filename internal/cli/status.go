@@ -51,6 +51,9 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 			if run.PRURL != "" {
 				fmt.Fprintf(out, "PR:       %s\n", run.PRURL)
 			}
+			if run.Delivery != nil && !run.Delivery.NextPollAt.IsZero() {
+				fmt.Fprintf(out, "próxima passagem: %s\n", run.Delivery.NextPollAt.UTC().Format(time.RFC3339))
+			}
 			if run.Error != "" {
 				fmt.Fprintf(out, "erro:     %s\n", run.Error)
 			}

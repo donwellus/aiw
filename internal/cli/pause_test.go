@@ -138,3 +138,38 @@ func TestUnpauseNaoExisteMais(t *testing.T) {
 		t.Fatal(".aiw/PAUSE não deveria ser criado")
 	}
 }
+
+func TestPauseRunPausedGravaMarker(t *testing.T) {
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, ".aiw", "runs", "run-paused")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "run.json"), []byte(`{"id":"run-paused","status":"paused"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := executeRoot(t, "--root", tmp, "pause", "run-paused")
+	if err != nil {
+		t.Fatalf("pause run-paused: %v\n%s", err, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(runDir, "PAUSE")); statErr != nil {
+		t.Fatalf("PAUSE deveria existir em run já pausada: %v", statErr)
+	}
+	if !strings.Contains(out, "bloqueada até aiw resume") {
+		t.Fatalf("saída sem bloqueio do poll: %s", out)
+	}
+	if strings.Contains(out, "SIGINT") {
+		t.Fatalf("run paused não deveria sugerir SIGINT: %s", out)
+	}
+
+	out, err = executeRoot(t, "--root", tmp, "pause", "run-paused")
+	if err != nil {
+		t.Fatalf("segunda pausa: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "run já está pausada") || !strings.Contains(out, "bloqueada até aiw resume") {
+		t.Fatalf("saída idempotente inesperada: %s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(runDir, "PAUSE")); statErr != nil {
+		t.Fatalf("PAUSE deveria permanecer: %v", statErr)
+	}
+}

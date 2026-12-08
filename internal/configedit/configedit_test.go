@@ -873,3 +873,39 @@ func TestPreviewRejectsInvalidTasksStateType(t *testing.T) {
 		t.Fatalf("erro = %v", err)
 	}
 }
+
+func TestConfigPreviewDeliveryPollInterval(t *testing.T) {
+	cfg := newTestConfig(t, "delivery:\n  mode: local\n")
+	store := newTestStore(t, cfg)
+	preview, err := BuildPreview(cfg, store, Patch{Set: map[string]any{"delivery.poll_interval": "5m"}})
+	if err != nil {
+		t.Fatalf("BuildPreview: %v", err)
+	}
+	if !strings.Contains(preview.Diff, "poll_interval") {
+		t.Fatalf("diff sem poll_interval:\n%s", preview.Diff)
+	}
+	// Sem daemon ativo, restart_required é false por definição.
+	if preview.RestartRequired {
+		t.Fatalf("restart_required sem daemon = %v", preview.RestartRequired)
+	}
+	if _, err := Apply(cfg, store, ApplyOptions{
+		PreviewID: preview.PreviewID,
+		Confirm:   true,
+		Reason:    "teste poll interval",
+		Origin:    OriginCLI,
+	}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reloaded, err := config.Load(cfg.Root, "")
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if got := reloaded.Delivery.PollIntervalValue(); got != 5*time.Minute {
+		t.Fatalf("poll_interval após apply = %s", got)
+	}
+
+	invalid := newTestConfig(t, "delivery:\n  mode: local\n")
+	if _, err := BuildPreview(invalid, nil, Patch{Set: map[string]any{"delivery.poll_interval": "-1s"}}); err == nil || !strings.Contains(err.Error(), "delivery.poll_interval") {
+		t.Fatalf("negativo deveria falhar com delivery.poll_interval: %v", err)
+	}
+}

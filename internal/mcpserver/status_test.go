@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"testing"
+	"time"
 
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
@@ -98,4 +99,48 @@ func TestStatusActiveFailedDisappearsAfterTerminal(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStatusDeliveryNextPollAt(t *testing.T) {
+	server, cfg, store := newTestServer(t)
+	next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
+	run := &pipeline.RunState{
+		ID:           "run-poll",
+		Task:         source.Task{Source: "folder", ExternalID: "task-poll", Title: "Poll"},
+		Source:       "folder",
+		Status:       "paused",
+		Stage:        "deliver",
+		DeliveryMode: pipeline.DeliveryModePR,
+		PRURL:        "https://github.com/owner/repo/pull/1",
+		Delivery:     &pipeline.DeliveryState{Status: pipeline.DeliveryStatusPRReview, NextPollAt: next},
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-poll", Status: "paused", RunID: run.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	status := callToolResponse(t, server, "status", "{}")
+	item := activeTaskByID(t, status, "task-poll")
+	if item == nil {
+		t.Fatalf("task-poll ausente de status.active: %+v", status["active"])
+	}
+	if got, _ := item["delivery_next_poll_at"].(string); got != "2026-12-08T16:30:00Z" {
+		t.Fatalf("status delivery_next_poll_at = %q", got)
+	}
+
+	situation := callToolResponse(t, server, "situation", "{}")
+	paused := situation["paused"].([]any)
+	for _, raw := range paused {
+		entry := raw.(map[string]any)
+		if entry["id"] != "task-poll" {
+			continue
+		}
+		if got, _ := entry["delivery_next_poll_at"].(string); got != "2026-12-08T16:30:00Z" {
+			t.Fatalf("situation delivery_next_poll_at = %q", got)
+		}
+		return
+	}
+	t.Fatalf("task-poll ausente de situation.paused: %+v", paused)
 }

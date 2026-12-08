@@ -110,7 +110,7 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 	if strings.Contains(rendered, "{{") {
 		t.Fatal("placeholder não renderizado")
 	}
-	if !strings.Contains(rendered, "<!-- aiw-coordinator: v3 -->") {
+	if !strings.Contains(rendered, "<!-- aiw-coordinator: v4 -->") {
 		t.Fatal("marcador v3 ausente")
 	}
 

@@ -66,8 +66,16 @@ func Pause(cfg *config.Config, runID, reason string) (PauseResult, error) {
 	case "needs_input":
 		return result, fmt.Errorf("run %s aguarda input; pausa não se aplica", run.ID)
 	case "paused":
-		result.AlreadyActive = true
-		result.Message = "run já está pausada"
+		marker := filepath.Join(cfg.RunsDir(), run.ID, pipeline.PauseMarker)
+		if _, statErr := os.Stat(marker); statErr == nil {
+			result.AlreadyActive = true
+			result.Message = "run já está pausada; a passagem periódica de delivery fica bloqueada até aiw resume"
+			return result, nil
+		}
+		if err := writeMarker(marker); err != nil {
+			return result, err
+		}
+		result.Message = "pausa registrada; a passagem periódica de delivery fica bloqueada até aiw resume"
 		return result, nil
 	}
 	marker := filepath.Join(cfg.RunsDir(), run.ID, pipeline.PauseMarker)
@@ -335,9 +343,13 @@ func Answer(ctx context.Context, cfg *config.Config, runID, text string) (Answer
 		result.Warning = appendWarning(result.Warning, "fila de rerun indisponível: "+err.Error())
 		return result, nil
 	}
-	operation, err := ops.Enqueue(ActionRerun, run.ID, map[string]any{"answer": true})
+	operation, ok, err := ops.EnqueueIfIdle(ActionRerun, run.ID, map[string]any{"answer": true}, nil)
 	if err != nil {
 		result.Warning = appendWarning(result.Warning, "rerun não enfileirado: "+err.Error())
+		return result, nil
+	}
+	if !ok {
+		result.Warning = appendWarning(result.Warning, "busy: já existe operação ativa para a run "+run.ID)
 		return result, nil
 	}
 	result.OperationID = operation.ID
