@@ -179,7 +179,22 @@ func New(name, root string, cfg config.SourceConfig) (*Driver, error) {
 
 func (d *Driver) Name() string { return d.name }
 
+// StateMapping devolve o mapeamento efetivo configurado para a fonte. Os
+// defaults de New já foram aplicados ao cfg guardado no driver.
+func (d *Driver) StateMapping() source.StateMapping {
+	return source.StateMapping{
+		Running:  strings.TrimSpace(d.cfg.RunningState),
+		Done:     strings.TrimSpace(d.cfg.DoneState),
+		Failed:   strings.TrimSpace(d.cfg.FailedState),
+		Pending:  strings.TrimSpace(d.cfg.PendingState),
+		Canceled: strings.TrimSpace(d.cfg.CanceledState),
+	}
+}
+
 var _ source.TaskCreator = (*Driver)(nil)
+var _ source.CanceledWriter = (*Driver)(nil)
+var _ source.IssueCloser = (*Driver)(nil)
+var _ source.StateMapper = (*Driver)(nil)
 
 func (d *Driver) Caps() source.Caps {
 	return source.Caps{Comments: true, Pagination: true, WriteBack: true, Create: true}
@@ -861,8 +876,10 @@ func (d *Driver) MarkFailed(ctx context.Context, ref source.Ref, runErr error) e
 	if !d.cfg.WriteBackEnabled() {
 		return nil
 	}
-	if err := d.updateState(ctx, ref, d.cfg.FailedState); err != nil {
-		return err
+	if !isNoneState(d.cfg.FailedState) {
+		if err := d.updateState(ctx, ref, d.cfg.FailedState); err != nil {
+			return err
+		}
 	}
 	if d.cfg.CommentEnabled() {
 		message := "erro desconhecido"
@@ -879,6 +896,41 @@ func (d *Driver) MarkPending(ctx context.Context, ref source.Ref) error {
 		return nil
 	}
 	return d.updateState(ctx, ref, d.cfg.PendingState)
+}
+
+// MarkCanceled move a issue para canceled_state. Sem o campo configurado,
+// mantém o comportamento legado de devolver a tarefa a pending_state.
+func (d *Driver) MarkCanceled(ctx context.Context, ref source.Ref) error {
+	if !d.cfg.WriteBackEnabled() {
+		return nil
+	}
+	state := strings.TrimSpace(d.cfg.CanceledState)
+	if state == "" {
+		return d.MarkPending(ctx, ref)
+	}
+	if err := d.updateState(ctx, ref, state); err != nil {
+		return err
+	}
+	if d.cfg.CommentEnabled() {
+		return d.Comment(ctx, ref, "aiw: run cancelada.")
+	}
+	return nil
+}
+
+// CloseIssue implementa source.IssueCloser: exige canceled_state, move a issue
+// e comenta o motivo independentemente de comment.
+func (d *Driver) CloseIssue(ctx context.Context, ref source.Ref, reason string) error {
+	if !d.cfg.WriteBackEnabled() {
+		return errors.New("write-back desabilitado na fonte linear")
+	}
+	state := strings.TrimSpace(d.cfg.CanceledState)
+	if state == "" {
+		return errors.New("fonte linear sem canceled_state para fechar issue; configure tasks.canceled_state")
+	}
+	if err := d.updateState(ctx, ref, state); err != nil {
+		return err
+	}
+	return d.Comment(ctx, ref, "aiw: issue fechada: "+strings.TrimSpace(reason))
 }
 
 func (d *Driver) Release(ctx context.Context, ref source.Ref) error {
@@ -1039,4 +1091,10 @@ func truncate(value string, max int) string {
 		return value
 	}
 	return value[:max] + "...(truncado)"
+}
+
+// isNoneState reconhece o sentinela "none" (case-insensitive) usado apenas em
+// failed_state para desligar a transição de estado.
+func isNoneState(value string) bool {
+	return strings.EqualFold(strings.TrimSpace(value), "none")
 }

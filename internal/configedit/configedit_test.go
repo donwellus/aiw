@@ -26,6 +26,18 @@ sources:
 default_source: folder
 `
 
+const tasksConfig = `engines:
+  fake:
+    driver: fake
+  claude:
+    driver: claude
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  path: ./tasks
+`
+
 func writeConfigContent(t *testing.T, root, content string) *config.Config {
 	t.Helper()
 	path := filepath.Join(root, ".aiw", "config.yaml")
@@ -797,6 +809,7 @@ func TestAllowlistRejectsNewConfigFields(t *testing.T) {
 	paths := []string{
 		"tasks.driver",
 		"tasks.path",
+		"tasks.states",
 		"codebase.path",
 		"codebase.test_commands",
 		"delivery.mode",
@@ -808,5 +821,55 @@ func TestAllowlistRejectsNewConfigFields(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "fora da allowlist") {
 			t.Fatalf("%s: erro = %v", path, err)
 		}
+	}
+}
+
+func TestPreviewAndApplyTasksStateFields(t *testing.T) {
+	cfg := writeConfigContent(t, t.TempDir(), tasksConfig)
+	store := newTestStore(t, cfg)
+	patch := Patch{Set: map[string]any{
+		"tasks.running_state":  "Doing",
+		"tasks.done_state":     "Shipped",
+		"tasks.failed_state":   "none",
+		"tasks.pending_state":  "Backlog",
+		"tasks.canceled_state": "Canceled",
+	}}
+	preview, err := BuildPreview(cfg, store, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"running_state", "done_state", "failed_state", "pending_state", "canceled_state"} {
+		if !strings.Contains(preview.Diff, field) {
+			t.Fatalf("diff sem %q:\n%s", field, preview.Diff)
+		}
+	}
+	result, err := Apply(cfg, store, ApplyOptions{PreviewID: preview.PreviewID, Confirm: true, Reason: "estados linear", Origin: OriginCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RestartRequired {
+		t.Fatalf("sem daemon ativo, restart_required deveria ser false: %+v", result)
+	}
+	loaded, err := config.Load(cfg.Root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(label string, sc config.SourceConfig) {
+		t.Helper()
+		if sc.RunningState != "Doing" || sc.DoneState != "Shipped" || sc.FailedState != "none" || sc.PendingState != "Backlog" || sc.CanceledState != "Canceled" {
+			t.Fatalf("%s = %+v", label, sc)
+		}
+	}
+	if loaded.Tasks == nil {
+		t.Fatal("tasks ausente após apply")
+	}
+	check("tasks", *loaded.Tasks)
+	check("source", loaded.Sources[loaded.DefaultSource])
+}
+
+func TestPreviewRejectsInvalidTasksStateType(t *testing.T) {
+	cfg := writeConfigContent(t, t.TempDir(), tasksConfig)
+	if _, err := BuildPreview(cfg, nil, Patch{Set: map[string]any{"tasks.canceled_state": 123}}); err == nil || !strings.Contains(err.Error(), "esperado texto") {
+		t.Fatalf("erro = %v", err)
 	}
 }

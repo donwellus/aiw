@@ -348,7 +348,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   Linear) falham já no preview com “não suporta anexos”.
 - `aiw_close_issue` fecha a issue/tarefa com motivo. Se houver run ativa, exige
   `cancel_run=true`, cancela primeiro e só fecha quando o cancelamento estiver
-  confirmado; `closed=false` significa que ainda há cancelamento pendente.
+  confirmado; `closed=false` significa que ainda há cancelamento pendente. Com
+  Linear, o fechamento exige `tasks.canceled_state` (move a issue e comenta o
+  motivo).
 - `aiw_approve_issue` exige `confirm=true`, adiciona o label de aprovação
   (`aiw:approved` por default) e os labels base na fonte ativa. É idempotente e
   libera uma issue `manual` no próximo ciclo; uma política `deny` continua
@@ -844,13 +846,14 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   em execução ainda usa o hash antigo.
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
   `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
-  `cleanup.enabled/on_success/interval/keep_branches/force`,
+  `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` e
-  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`, `tasks.*`,
-  `codebase.*`, `delivery.mode`, `intake.*`, `default_source`,
-  `defaults.engine`, `workspace.default_repo/max_test_concurrency/repo_map` e
-  segredos são rejeitados. `tasks.*`, `codebase.*` e `delivery.mode` ainda
-  **não** são editáveis pelo `configedit`; estender a allowlist é follow-up.
+  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`,
+  `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
+  `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
+  `workspace.default_repo/max_test_concurrency/repo_map` e segredos são
+  rejeitados. `codebase.*` e `delivery.mode` ainda **não** são editáveis pelo
+  `configedit`; estender a allowlist é follow-up.
 - No MCP, use `aiw_config_get`, `aiw_config_preview` e `aiw_config_apply`.
   Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
 
@@ -959,8 +962,9 @@ tasks:
   states: [Todo, "In Progress"]
   running_state: In Progress
   done_state: Done
-  failed_state: Todo
+  failed_state: none      # opcional: preserva o estado atual na falha
   pending_state: Todo
+  canceled_state: Canceled # obrigatório para close_issue no Linear
   comment: true
   # api_key_env: LINEAR_API_KEY
 ```
@@ -975,9 +979,17 @@ aiw daemon --source linear --interval 60s
 
 - GraphQL API (`api.linear.app/graphql`), lendo título, descrição, labels, assignee, estado e comentários.
 - Checklists `- [ ]` viram critérios de aceite.
-- Write-back move o estado para `running_state`/`done_state`/`failed_state` e comenta run/branch/PR/custo; `needs_input`/cancelado vão para `pending_state`.
+- Write-back move o estado para `running_state`/`done_state`/`failed_state` e comenta run/branch/PR/custo. `failed_state: none` significa **não mover a issue na falha** — apenas comentar o erro (com `comment: true`). `needs_input` continua indo para `pending_state`.
+- `canceled_state` separa cancelamento de `needs_input`: run cancelada vai para esse estado e comenta `aiw: run cancelada.` (com `comment: true`). Sem `canceled_state`, o cancelamento continua caindo em `pending_state`, sem comentário novo.
+- `aiw_close_issue` usa `canceled_state`, move a issue e comenta o motivo (`aiw: issue fechada: <motivo>`) mesmo com `comment: false`. Sem `canceled_state`, a tool falha com erro claro pedindo `tasks.canceled_state` e não faz transição parcial.
+- `aiw doctor` mostra o mapeamento efetivo após validar a fonte, sem chamadas extras:
+  `ok   fonte linear (linear) estados: running=In Progress done=Done failed=none pending=Todo canceled=Canceled`.
+  Valor vazio ou `none` é exibido como `none` (cancelamento sem `canceled_state` aparece como `canceled=none`).
+- O mapeamento também pode ser ajustado pelo coordinator via
+  `config_preview` → confirmação humana → `config_apply` → `daemon_restart`.
 - `aiw doctor` valida a API key, o viewer e o time.
 - O time é obrigatório; `states` filtra o que entra na fila; `repo_path` mapeia para o checkout local.
+- **Alerta de recoleta**: `Runner.Check` não ignora registros `failed`/`canceled`. Se o estado resultante de `failed_state`, `pending_state` ou `canceled_state` também estiver listado em `states`, a issue pode ser recolhida no ciclo seguinte. Mantenha os estados de saída fora de `states`; com `failed_state: none`, o estado atual da issue precisa estar fora de `states` para não haver recoleta.
 - `assignee` (opcional) filtra a coleta **no servidor**, antes da página de
   `limit`. Aceita `me` (dono da API key), e-mail ou ID de usuário do Linear;
   nomes/display names **não** são aceitos nesse campo. Vale para

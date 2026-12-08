@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,5 +135,85 @@ func TestDoctorCodebaseFailsNonGit(t *testing.T) {
 	}
 	if !strings.Contains(out, "fail codebase:") {
 		t.Fatalf("doctor não imprimiu fail codebase:\n%s", out)
+	}
+}
+
+func linearDoctorConfig(endpoint, states string) string {
+	return `engines:
+  fake: {driver: fake}
+  claude: {driver: fake}
+  opencode: {driver: fake}
+defaults:
+  engine: fake
+telemetry:
+  provider: noop
+tasks:
+  driver: linear
+  team: ENG
+  endpoint: ` + endpoint + `
+  api_key_env: LINEAR_TEST_KEY
+` + states + `codebase:
+  path: .
+delivery:
+  mode: local
+`
+}
+
+func TestDoctorLinearStateMapping(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"user-1","name":"Tester"},"teams":{"nodes":[{"id":"team-1","key":"ENG"}]}}}`))
+	}))
+	defer server.Close()
+	t.Setenv("LINEAR_TEST_KEY", "test-key")
+
+	t.Run("defaults", func(t *testing.T) {
+		root := writeCLIConfig(t, linearDoctorConfig(server.URL, ""))
+		initGitRepo(t, root)
+		out, err := executeRoot(t, "--root", root, "doctor")
+		if err != nil {
+			t.Fatalf("doctor: %v\n%s", err, out)
+		}
+		want := "ok   fonte linear (linear) estados: running=In Progress done=Done failed=Todo pending=Todo canceled=none"
+		if !strings.Contains(out, want) {
+			t.Fatalf("doctor sem mapeamento %q:\n%s", want, out)
+		}
+	})
+
+	t.Run("custom", func(t *testing.T) {
+		states := `  running_state: Doing
+  done_state: Shipped
+  failed_state: none
+  pending_state: Backlog
+  canceled_state: Canceled
+`
+		root := writeCLIConfig(t, linearDoctorConfig(server.URL, states))
+		initGitRepo(t, root)
+		out, err := executeRoot(t, "--root", root, "doctor")
+		if err != nil {
+			t.Fatalf("doctor: %v\n%s", err, out)
+		}
+		want := "ok   fonte linear (linear) estados: running=Doing done=Shipped failed=none pending=Backlog canceled=Canceled"
+		if !strings.Contains(out, want) {
+			t.Fatalf("doctor sem mapeamento custom %q:\n%s", want, out)
+		}
+	})
+}
+
+func TestDoctorFolderKeepsSourceLine(t *testing.T) {
+	root := writeCLIConfig(t, doctorCodebaseConfig)
+	initGitRepo(t, root)
+	if err := os.MkdirAll(filepath.Join(root, "tasks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := executeRoot(t, "--root", root, "doctor")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ok   fonte folder (") {
+		t.Fatalf("linha da fonte folder ausente:\n%s", out)
+	}
+	if strings.Contains(out, "estados:") {
+		t.Fatalf("folder não deveria imprimir mapeamento de estados:\n%s", out)
 	}
 }

@@ -111,7 +111,7 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		t.Fatal("placeholder não renderizado")
 	}
 	if !strings.Contains(rendered, "<!-- aiw-coordinator: v3 -->") {
-		t.Fatal("marcador v2 ausente")
+		t.Fatal("marcador v3 ausente")
 	}
 
 	for _, required := range []string{
@@ -164,6 +164,9 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		"#82",
 		"#83",
 		"cancel_run=true",
+		"canceled_state",
+		"failed_state: none",
+		"tasks.canceled_state",
 		"warnings",
 		"config_warnings",
 		"chave desconhecida",

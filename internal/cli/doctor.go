@@ -169,6 +169,9 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 						fail("fonte %s: %v", name, err)
 					} else {
 						ok("fonte %s (%s)", name, sc.Driver)
+						if mapper, isMapper := opened.(source.StateMapper); isMapper {
+							ok("fonte %s (%s) estados: %s", name, sc.Driver, stateMappingSummary(mapper.StateMapping()))
+						}
 					}
 					continue
 				}
@@ -241,4 +244,24 @@ func coordinatorWarning(status install.Status) string {
 	default:
 		return ""
 	}
+}
+
+// stateMappingSummary formata o mapeamento efetivo de estados para o doctor.
+// Valor vazio ou "none" é exibido como "none".
+func stateMappingSummary(mapping source.StateMapping) string {
+	label := func(value string) string {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" || strings.EqualFold(trimmed, "none") {
+			return "none"
+		}
+		return trimmed
+	}
+	return fmt.Sprintf(
+		"running=%s done=%s failed=%s pending=%s canceled=%s",
+		label(mapping.Running),
+		label(mapping.Done),
+		label(mapping.Failed),
+		label(mapping.Pending),
+		label(mapping.Canceled),
+	)
 }

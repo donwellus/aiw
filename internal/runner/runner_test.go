@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -647,5 +648,107 @@ func TestCollectUsesCodebasePath(t *testing.T) {
 	}
 	if want := filepath.Join(root, "override"); candidates[0].Repo != want {
 		t.Fatalf("Repo com override = %q, esperado %q", candidates[0].Repo, want)
+	}
+}
+
+type writebackSource struct {
+	canceled  int
+	pending   int
+	failed    int
+	failedErr error
+}
+
+func (f *writebackSource) Name() string      { return "fake" }
+func (f *writebackSource) Caps() source.Caps { return source.Caps{} }
+func (f *writebackSource) List(context.Context, source.Filter) ([]source.Ref, error) {
+	return nil, nil
+}
+func (f *writebackSource) Fetch(context.Context, source.Ref) (*source.Task, error) {
+	return nil, nil
+}
+func (f *writebackSource) MarkRunning(context.Context, source.Ref, string) error { return nil }
+func (f *writebackSource) MarkDone(context.Context, source.Ref, source.RunResult) error {
+	return nil
+}
+func (f *writebackSource) MarkFailed(_ context.Context, _ source.Ref, runErr error) error {
+	f.failed++
+	f.failedErr = runErr
+	return nil
+}
+func (f *writebackSource) MarkPending(context.Context, source.Ref) error {
+	f.pending++
+	return nil
+}
+func (f *writebackSource) MarkCanceled(context.Context, source.Ref) error {
+	f.canceled++
+	return nil
+}
+
+type pendingOnlySource struct {
+	pending int
+}
+
+func (f *pendingOnlySource) Name() string      { return "fake" }
+func (f *pendingOnlySource) Caps() source.Caps { return source.Caps{} }
+func (f *pendingOnlySource) List(context.Context, source.Filter) ([]source.Ref, error) {
+	return nil, nil
+}
+func (f *pendingOnlySource) Fetch(context.Context, source.Ref) (*source.Task, error) {
+	return nil, nil
+}
+func (f *pendingOnlySource) MarkPending(context.Context, source.Ref) error {
+	f.pending++
+	return nil
+}
+
+func newWriteBackRunner(t *testing.T) *Runner {
+	t.Helper()
+	cfg := &config.Config{Root: t.TempDir()}
+	return New(cfg, nil, pipeline.New(cfg))
+}
+
+func TestApplyWriteBackCanceledUsesCanceledWriter(t *testing.T) {
+	run := newWriteBackRunner(t)
+	src := &writebackSource{}
+	run.applyWriteBack(context.Background(), src, source.Ref{ID: "1"}, "1", "canceled", false, nil)
+	if src.canceled != 1 || src.pending != 0 {
+		t.Fatalf("canceled=%d pending=%d", src.canceled, src.pending)
+	}
+}
+
+func TestApplyWriteBackNeedsInputUsesPending(t *testing.T) {
+	run := newWriteBackRunner(t)
+	src := &writebackSource{}
+	run.applyWriteBack(context.Background(), src, source.Ref{ID: "1"}, "1", "needs_input", false, nil)
+	if src.pending != 1 || src.canceled != 0 {
+		t.Fatalf("canceled=%d pending=%d", src.canceled, src.pending)
+	}
+}
+
+func TestApplyWriteBackCanceledFallsBackToPending(t *testing.T) {
+	run := newWriteBackRunner(t)
+	src := &pendingOnlySource{}
+	run.applyWriteBack(context.Background(), src, source.Ref{ID: "1"}, "1", "canceled", false, nil)
+	if src.pending != 1 {
+		t.Fatalf("pending=%d", src.pending)
+	}
+}
+
+func TestApplyWriteBackFailedSkipsWhenResultExists(t *testing.T) {
+	run := newWriteBackRunner(t)
+	src := &writebackSource{}
+	run.applyWriteBack(context.Background(), src, source.Ref{ID: "1"}, "1", "failed", true, context.DeadlineExceeded)
+	if src.failed != 0 {
+		t.Fatalf("failed=%d, esperado 0", src.failed)
+	}
+}
+
+func TestApplyWriteBackFailedMarksSource(t *testing.T) {
+	run := newWriteBackRunner(t)
+	src := &writebackSource{}
+	wantErr := context.DeadlineExceeded
+	run.applyWriteBack(context.Background(), src, source.Ref{ID: "1"}, "1", "failed", false, wantErr)
+	if src.failed != 1 || !errors.Is(src.failedErr, wantErr) {
+		t.Fatalf("failed=%d err=%v", src.failed, src.failedErr)
 	}
 }

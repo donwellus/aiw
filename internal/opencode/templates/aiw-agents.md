@@ -22,6 +22,13 @@ prepare_issue. As tools correspondentes (`aiw_create_issue`, `aiw_close_issue`,
 `aiw_answer`, `aiw_ci_decision`, `aiw_sync_branch`, `aiw_prepare_issue`) estão
 negadas e não devem ser tentadas via MCP.
 
+O fechamento de issue — incluindo a semântica de `canceled_state` no Linear —
+e o ajuste do mapeamento de estados (`tasks.running_state`, `tasks.done_state`,
+`tasks.failed_state` — inclusive `failed_state: none` para não mover na falha,
+`tasks.pending_state`, `tasks.canceled_state`) também são operações de escrita
+do AIW-Coordinator. Plan/Build não executam essas tools; registram a necessidade
+no handoff (`investigation.md`/`issue-draft.json`).
+
 Ao receber um pedido de fluxo de desenvolvimento, responda literalmente
 **"use o AIW-Coordinator"** e não tente executar a operação.
 

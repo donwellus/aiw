@@ -128,6 +128,50 @@ func (r *Runner) Check(task *source.Task, force bool) (Outcome, bool) {
 	return out, false
 }
 
+// applyWriteBack aplica o write-back de saída à fonte. `canceled` prefere
+// CanceledWriter; `needs_input` continua usando pending_state.
+func (r *Runner) applyWriteBack(
+	ctx context.Context,
+	src source.Source,
+	ref source.Ref,
+	taskID string,
+	status string,
+	hasResult bool,
+	runErr error,
+) {
+	if src == nil {
+		return
+	}
+	switch status {
+	case "needs_input":
+		if pending, ok := src.(source.PendingWriter); ok {
+			if err := pending.MarkPending(ctx, ref); err != nil {
+				r.pipe.Log.Warn("falha ao devolver tarefa ao inbox", "task", taskID, "error", err)
+			}
+		}
+	case "canceled":
+		if canceled, ok := src.(source.CanceledWriter); ok {
+			if err := canceled.MarkCanceled(ctx, ref); err != nil {
+				r.pipe.Log.Warn("falha ao mover tarefa para cancelada", "task", taskID, "error", err)
+			}
+			return
+		}
+		if pending, ok := src.(source.PendingWriter); ok {
+			if err := pending.MarkPending(ctx, ref); err != nil {
+				r.pipe.Log.Warn("falha ao devolver tarefa ao inbox", "task", taskID, "error", err)
+			}
+		}
+	case "failed":
+		if !hasResult {
+			if writer, ok := src.(source.StatusWriter); ok {
+				if err := writer.MarkFailed(ctx, ref, runErr); err != nil {
+					r.pipe.Log.Warn("falha ao mover tarefa para failed", "task", taskID, "error", err)
+				}
+			}
+		}
+	}
+}
+
 func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 	if r.execute != nil {
 		return r.execute(ctx, req)
@@ -301,22 +345,7 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 	}
 
 	if src != nil {
-		switch out.Status {
-		case "needs_input", "canceled":
-			if pending, ok := src.(source.PendingWriter); ok {
-				if err := pending.MarkPending(ctx, req.Ref); err != nil {
-					r.pipe.Log.Warn("falha ao devolver tarefa ao inbox", "task", req.Task.ExternalID, "error", err)
-				}
-			}
-		case "failed":
-			if result == nil {
-				if writer, ok := src.(source.StatusWriter); ok {
-					if err := writer.MarkFailed(ctx, req.Ref, runErr); err != nil {
-						r.pipe.Log.Warn("falha ao mover tarefa para failed", "task", req.Task.ExternalID, "error", err)
-					}
-				}
-			}
-		}
+		r.applyWriteBack(ctx, src, req.Ref, req.Task.ExternalID, out.Status, result != nil, runErr)
 	}
 	return out
 }
@@ -479,22 +508,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		r.pipe.Log.Warn("falha ao salvar estado da tarefa", "task", run.Task.ExternalID, "error", err)
 	}
 	if src != nil {
-		switch out.Status {
-		case "needs_input", "canceled":
-			if pending, ok := src.(source.PendingWriter); ok {
-				if err := pending.MarkPending(ctx, run.Ref); err != nil {
-					r.pipe.Log.Warn("falha ao devolver tarefa ao inbox", "task", run.Task.ExternalID, "error", err)
-				}
-			}
-		case "failed":
-			if result == nil {
-				if writer, ok := src.(source.StatusWriter); ok {
-					if err := writer.MarkFailed(ctx, run.Ref, runErr); err != nil {
-						r.pipe.Log.Warn("falha ao mover tarefa para failed", "task", run.Task.ExternalID, "error", err)
-					}
-				}
-			}
-		}
+		r.applyWriteBack(ctx, src, run.Ref, run.Task.ExternalID, out.Status, result != nil, runErr)
 	}
 	return out, runErr
 }

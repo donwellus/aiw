@@ -153,6 +153,47 @@ default_source: folder
 	}
 }
 
+func TestConfigPreviewAndApplyTasksStates(t *testing.T) {
+	content := `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  path: ./tasks
+`
+	server, cfg := newConfigTestServer(t, true, content)
+	previewResp := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"config_preview","arguments":{"set":{"tasks.canceled_state":"Canceled","tasks.failed_state":"none"}}}}`+"\n")
+	if previewResp[0].Error != nil {
+		t.Fatalf("preview erro: %+v", previewResp[0].Error)
+	}
+	var previewResult struct {
+		StructuredContent struct {
+			PreviewID string `json:"preview_id"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(previewResp[0].Result, &previewResult); err != nil {
+		t.Fatal(err)
+	}
+	previewID := previewResult.StructuredContent.PreviewID
+	if !strings.HasPrefix(previewID, "cp-") {
+		t.Fatalf("preview_id = %q (%s)", previewID, previewResp[0].Result)
+	}
+	applyArgs, _ := json.Marshal(map[string]any{"preview_id": previewID, "confirm": true, "reason": "coordinator"})
+	applyResp := serve(t, server, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"config_apply","arguments":`+string(applyArgs)+`}}`+"\n")
+	if applyResp[0].Error != nil {
+		t.Fatalf("apply erro: %+v", applyResp[0].Error)
+	}
+	loaded, err := config.Load(cfg.Root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Tasks == nil || loaded.Tasks.CanceledState != "Canceled" || loaded.Tasks.FailedState != "none" {
+		t.Fatalf("tasks = %+v", loaded.Tasks)
+	}
+}
+
 func TestConfigGetIncludesWarnings(t *testing.T) {
 	content := `engines:
   fake:

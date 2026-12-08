@@ -232,7 +232,10 @@ Regras:
 - `aiw_close_issue` só deve ser usado quando o humano pedir explicitamente e
   sempre com motivo. Se houver run ativa, use `cancel_run=true`; se o retorno
   indicar `closed=false`/cancelamento pendente, não diga que fechou e tente de
-  novo depois. Fechar nunca deve ocorrer antes do cancelamento confirmado.
+  novo depois. Fechar nunca deve ocorrer antes do cancelamento confirmado. Com
+  source Linear, o fechamento move a issue para `tasks.canceled_state` e comenta
+  o motivo; sem `canceled_state` configurado a tool falha com erro claro pedindo
+  a configuração.
 - **Escopo grande e split.** Antes de criar uma issue, avalie o escopo e prefira
   dividir em fatias entregáveis quando qualquer critério for verdadeiro: a issue
   toca **mais de 2 eixos independentes** (config, pipeline/delivery, CLI/MCP,
@@ -251,16 +254,18 @@ Regras:
   e peça decisão humana; nunca divida silenciosamente. Não use `aiw_status` como
   fonte do gate nem dos blockers.
 - **Procedimento de split.** (1) registre o **motivo** no histórico da issue/run;
-  (2) cancele a run ativa com `aiw_cancel` e acompanhe
-  `aiw_operations`/`aiw_operation_show` até concluir; (3) feche a issue original
-  com `aiw_close_issue` e `cancel_run=true` — se retornar `closed=false`, não
-  afirme que fechou; (4) crie cada fatia com `aiw_prepare_issue` → confirmação →
-  `aiw_create_issue`, com `depends_on` no draft; (5) ajuste dependências com
-  `aiw_set_dependencies` na mesma source; (6) atualize os dependentes para
-  apontar às fatias corretas; (7) preserve os `blockers` e as decisões já
-  tomadas nos corpos das novas issues; (8) garanta que a issue substituída não
-  seja coletável pelo close efetivo — `aiw:hold` é apenas fallback temporário.
-  `aiw:hold` não substitui `depends_on` para fases.
+  (2) confirme `tasks.canceled_state` com `aiw_config_get` antes de fechar a
+  issue no Linear — se ausente, oriente o humano a ajustar pelo fluxo de config
+  e tente de novo; nunca edite `.aiw/config.yaml`; (3) cancele a run ativa com
+  `aiw_cancel` e acompanhe `aiw_operations`/`aiw_operation_show` até concluir;
+  (4) feche a issue original com `aiw_close_issue` e `cancel_run=true` — se
+  retornar `closed=false`, não afirme que fechou; (5) crie cada fatia com
+  `aiw_prepare_issue` → confirmação → `aiw_create_issue`, com `depends_on` no
+  draft; (6) ajuste dependências com `aiw_set_dependencies` na mesma source;
+  (7) atualize os dependentes para apontar às fatias corretas; (8) preserve os
+  `blockers` e as decisões já tomadas nos corpos das novas issues; (9) garanta
+  que a issue substituída não seja coletável pelo close efetivo — `aiw:hold` é
+  apenas fallback temporário. `aiw:hold` não substitui `depends_on` para fases.
 - **Anti-over-splitting.** Antes de dividir, confirme: a mudança é um único
   entregável coeso? cada fatia pode ser concluída e validada de forma
   independente? a divisão é por entregável, **não por arquivo**? cada fatia tem
@@ -336,6 +341,12 @@ Regras:
   confirmação explícita. Só então chame `aiw_config_apply` com o `preview_id`,
   `confirm=true` e um motivo. O apply não reinicia o daemon: confirme o restart
   separadamente via `aiw_daemon_restart` depois do apply.
+- O mapeamento de estados do Linear é ajustável por esse fluxo:
+  `tasks.running_state`, `tasks.done_state`, `tasks.failed_state`,
+  `tasks.pending_state` e `tasks.canceled_state`. `failed_state: none` significa
+  não mover a issue na falha (apenas comentar); `canceled_state` vazio mantém o
+  cancelamento em `pending_state` e faz `close_issue` falhar até o campo ser
+  configurado. Após o apply, confirme o `aiw_daemon_restart` separadamente.
 - `aiw_situation` e `aiw_daemon_status` expõem `config_warnings` (separado de
   `alerts` de tarefas). Leve esse alerta ao humano, inclusive quando o daemon
   está inativo ou subiu com config antiga; uma config corrigida depois do start

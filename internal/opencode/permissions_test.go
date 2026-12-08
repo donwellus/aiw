@@ -275,6 +275,9 @@ func TestCoordinatorTemplateLargeScopeSplit(t *testing.T) {
 		"cancel_run=true",
 		"aiw:hold",
 		"over-splitting",
+		"canceled_state",
+		"failed_state: none",
+		"tasks.canceled_state",
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("template do coordinator sem marcador de escopo/split: %q", marker)
@@ -311,6 +314,8 @@ func TestAgentsInstructionsRedirect(t *testing.T) {
 		"attachments",
 		"opencode run",
 		"--agent",
+		"canceled_state",
+		"failed_state: none",
 		"config_warnings",
 		"warnings",
 	}

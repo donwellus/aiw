@@ -141,7 +141,7 @@ func TestInstallCreatesFilesAndResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(skill), "<!-- aiw-coordinator: v3 -->") {
-		t.Fatal("marcador v2 ausente")
+		t.Fatal("marcador v3 ausente")
 	}
 	if !strings.Contains(string(skill), "name: aiw-coordinator") {
 		t.Fatal("frontmatter da skill ausente")

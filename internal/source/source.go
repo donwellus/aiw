@@ -358,6 +358,28 @@ type PendingWriter interface {
 	MarkPending(ctx context.Context, ref Ref) error
 }
 
+// CanceledWriter é capacidade opcional; fontes que distinguem cancelamento
+// de needs_input podem devolver a tarefa a um estado próprio.
+type CanceledWriter interface {
+	MarkCanceled(ctx context.Context, ref Ref) error
+}
+
+// StateMapping descreve o mapeamento efetivo de estados operacionais de uma
+// fonte que escreve status.
+type StateMapping struct {
+	Running  string
+	Done     string
+	Failed   string
+	Pending  string
+	Canceled string
+}
+
+// StateMapper é capacidade opcional das fontes: expõe o mapeamento efetivo
+// (já com defaults aplicados) sem chamadas de rede.
+type StateMapper interface {
+	StateMapping() StateMapping
+}
+
 type Releaser interface {
 	Release(ctx context.Context, ref Ref) error
 }

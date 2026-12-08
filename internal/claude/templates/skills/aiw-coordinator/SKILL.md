@@ -132,7 +132,9 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   explicitamente e sempre com motivo. Se houver run ativa, use
   `cancel_run=true`; se o retorno indicar `closed=false`/cancelamento pendente,
   não diga que fechou e tente de novo depois. Fechar nunca deve ocorrer antes
-  do cancelamento confirmado.
+  do cancelamento confirmado. Com source Linear, o fechamento move a issue para
+  `tasks.canceled_state` e comenta o motivo; sem `canceled_state` configurado a
+  tool falha com erro claro pedindo a configuração.
 - `mcp__aiw__approve_issue` também exige confirmação humana explícita.
 
 ## Escopo grande e split
@@ -153,7 +155,10 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   eixo** e concretos → refine normal (`mcp__aiw__refine_preview` → confirmação
   → `mcp__aiw__refine`). Em dúvida ou blockers vagos, mostre a análise e peça
   decisão humana; nunca divida silenciosamente.
-- Procedimento de split: registre o **motivo** no histórico; cancele a run com
+- Procedimento de split: registre o **motivo** no histórico; confirme
+  `tasks.canceled_state` com `mcp__aiw__config_get` antes de fechar a issue no
+  Linear (se ausente, oriente o humano a ajustar pelo fluxo de config abaixo e
+  tente de novo; nunca edite `.aiw/config.yaml`); cancele a run com
   `mcp__aiw__cancel`; feche a issue com `mcp__aiw__close_issue` e
   `cancel_run=true` (se `closed=false`, não diga que fechou); crie as fatias com
   `mcp__aiw__prepare_issue` → confirmação → `mcp__aiw__create_issue`; ajuste
@@ -216,6 +221,13 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   (separado de `alerts` de tarefas). Leve esse alerta ao humano, inclusive
   quando o daemon está inativo ou subiu com config antiga; uma config corrigida
   depois do start ainda pode exibir o aviso persistido.
+- O mapeamento de estados do Linear é ajustável por esse fluxo:
+  `tasks.running_state`, `tasks.done_state`, `tasks.failed_state`,
+  `tasks.pending_state` e `tasks.canceled_state`. `failed_state: none`
+  significa não mover a issue na falha (apenas comentar);
+  `canceled_state` vazio mantém o cancelamento em `pending_state` e faz
+  `close_issue` falhar até o campo ser configurado. Após o apply, confirme o
+  `daemon_restart` separadamente.
 - Nunca edite `.aiw/config.yaml` diretamente, nunca use shell/edit para alterar
   config e nunca altere segredos, MCPs ou telemetria.
 - `mcp__aiw__sync_branch` exige confirmação humana explícita.
