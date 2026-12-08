@@ -361,16 +361,16 @@ func TestManualLocalDeliveryReviewAndMerge(t *testing.T) {
 	}
 }
 
-func TestGitHubLocalDeliveryPushFailureIsNotDone(t *testing.T) {
+func TestLocalPushFailureKeepsTaskPending(t *testing.T) {
 	root, cfg, _, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
-	addRejectingRemote(t, repo, "origin")
+	addGitHubRejectingRemote(t, repo, "origin")
 	task.Source = "github"
 	ref := source.Ref{Source: "github", ID: task.ExternalID}
 	cfg.Sources["github"] = config.SourceConfig{Driver: "github", Repo: "owner/repo", RepoPath: repo}
 	cfg.DefaultSource = "github"
+	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "auto"
-	cfg.Delivery.PR = nil
 	cfg.Codebase.Remote = "origin"
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
@@ -378,25 +378,41 @@ func TestGitHubLocalDeliveryPushFailureIsNotDone(t *testing.T) {
 	if !errors.Is(err, ErrDeliveryPending) || res == nil || res.Status != "paused" {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
+	for _, want := range []string{"push de main", `remote "origin"`, "task não foi concluída"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("erro %q não contém %q", err, want)
+		}
+	}
 	run, err := LoadRun(cfg, res.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if run.DeliveryMode != DeliveryModeLocal {
+		t.Fatalf("DeliveryMode = %q", run.DeliveryMode)
+	}
 	if run.Delivery == nil || run.Delivery.Status != "push_failed" {
 		t.Fatalf("delivery = %+v", run.Delivery)
 	}
+	if run.Delivery.Provider != "github" {
+		t.Fatalf("Delivery.Provider = %q", run.Delivery.Provider)
+	}
 	if _, err := os.Stat(filepath.Join(root, "tasks", "done", "001.md")); !os.IsNotExist(err) {
 		t.Fatalf("task não deveria ir para done sem push: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tasks", "001.md")); err != nil {
+		t.Fatalf("task deveria continuar no inbox: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "AIW_FAKE_CHANGE.md")); err != nil {
 		t.Fatalf("main local deveria permanecer avançada: %v", err)
 	}
 }
 
-func TestPRConfigIsIgnoredForFolder(t *testing.T) {
+func TestLegacyPRPointerDoesNotForcePRWithAutoMode(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	enabled := true
 	cfg.Delivery.PR = &enabled
+	cfg.Delivery.Mode = DeliveryModeAuto
+	cfg.Delivery.Merge = "auto"
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
 	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{})
@@ -407,11 +423,17 @@ func TestPRConfigIsIgnoredForFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if run.DeliveryMode != DeliveryModeLocal {
+		t.Fatalf("DeliveryMode = %q", run.DeliveryMode)
+	}
 	if run.CreatePR || run.PRURL != "" {
-		t.Fatalf("folder não deveria criar PR: create_pr=%v pr=%q", run.CreatePR, run.PRURL)
+		t.Fatalf("ponteiro legado não deveria criar PR: create_pr=%v pr=%q", run.CreatePR, run.PRURL)
 	}
 	if run.Delivery == nil || run.Delivery.Status != "merged" {
 		t.Fatalf("delivery = %+v", run.Delivery)
+	}
+	if run.Delivery.Kind != "local" {
+		t.Fatalf("Delivery.Kind = %q", run.Delivery.Kind)
 	}
 }
 

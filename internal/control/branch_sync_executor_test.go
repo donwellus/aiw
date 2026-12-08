@@ -61,7 +61,7 @@ func newSyncBranchExecutor(t *testing.T) (*Executor, *config.Config, *OperationS
 	if err != nil {
 		t.Fatal(err)
 	}
-	executor := NewExecutor(cfg, store, ops, runner.New(cfg, store, pipeline.New(cfg)), slog.New(slog.NewTextHandler(io.Discard, nil)), telemetry.NewRecorder(), false)
+	executor := NewExecutor(cfg, store, ops, runner.New(cfg, store, pipeline.New(cfg)), slog.New(slog.NewTextHandler(io.Discard, nil)), telemetry.NewRecorder())
 	return executor, cfg, ops, store
 }
 
