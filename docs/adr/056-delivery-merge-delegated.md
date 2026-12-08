@@ -124,3 +124,50 @@ reviews. Qualquer erro de `gh`/API vira `warn`, nunca `fail`; `local|none` e
   best-effort e a próxima passagem reavalia/reabilita. O estado pode ser
   reabilitado se o host cancelar/consumir o auto-merge.
 - `aiw doctor` alerta, mas não configura `Allow auto-merge` nem rulesets.
+
+## Atualização #102 — review externo no host do codebase
+
+### Contexto
+
+O review externo (`external_review: consume|require`) era obtido pela interface
+`source.PullRequestReviewer` da **source da tarefa**, mas apenas o driver GitHub
+de source a implementava. Com source Linear, Jira, Trello ou folder, toda
+passagem caía em `ErrDeliveryPending`, então a run nunca avançava; em
+`delivery.merge: delegated`, a run ficava parada em `pr_review` mesmo com o PR
+aberto em um codebase GitHub. O doctor também não mostrava de onde vinha o
+reviewer nem validava as permissões do `gh`.
+
+### Decisão
+
+1. A leitura e a resposta de review passam a pertencer ao **host do codebase**
+   GitHub (`internal/host/github`), com a mesma query GraphQL, mutation de
+   thread, filtros, marcador e IDs de antes. O driver `internal/source/github`
+   apenas delega, sem duplicar a implementação.
+2. O pipeline resolve o reviewer por `run.CodebaseProvider`, nunca por
+   `p.Sources.Open(run.Source)`. O slug `owner/repo` vem de `run.PRURL` e, como
+   fallback, do remote do codebase.
+3. `delivery.external_review: consume|require` exige provider GitHub. A regra é
+   centralizada em `codebase.ValidateExternalReviewMode`, com o erro tipado
+   `codebase.ExternalReviewError`, aplicada em `codebase.Resolve` e no backfill
+   `ensureCodebaseState` de `Run`/`Resume`/`MergePR`/`MergeRun`. Erros genéricos
+   de codebase continuam best-effort; o erro de provider incompatível **não** é
+   rebaixado a warning e **não** é embrulhado em `ErrDeliveryPending`.
+4. O `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e
+   `mode=<modo>` e valida, best-effort, `gh`/autenticação/permissões de leitura
+   de reviews e escrita em threads. Falhas de `gh`/API são warnings (exit 0),
+   alinhadas à decisão 8; a única falha nova é o provider incompatível, que já
+   sai de `codebase.Resolve` como `fail codebase:`.
+
+### Consequências
+
+- `consume|require` passa a funcionar com qualquer source desde que o codebase
+  seja GitHub; trocar a source da tarefa para GitHub deixa de ser uma forma de
+  habilitar review externo.
+- Codebase `local`/`unsupported` com `consume|require` falha cedo e claramente,
+  inclusive em `delivery.mode: local|none`, como configuração enganosa.
+- A interface `source.PullRequestReviewer` e os tipos de PR foram preservados;
+  o driver GitHub de source continua compatível e coberto pelo teste de
+  regressão.
+- O schema do `run.json`, o enum de `external_review`, o gate
+  `reviewDecision: APPROVED`, a semântica de auto-merge e o limite de rodadas
+  não mudaram.

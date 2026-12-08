@@ -324,6 +324,13 @@ Regras:
   o diff e só chame `aiw_merge` após confirmação humana. Em `delegated`,
   `auto_merge_enabled` NÃO é conclusão: a task só vai para done quando o host
   mergear e uma nova passagem/reconciliação confirmar `delivery.Status=merged`.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa. Funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, `consume|require` é erro de configuração (detectado em
+  `Run`/`Resume`/`MergePR` e no `aiw doctor`): configure `codebase.remote` de um
+  repositório GitHub ou use `external_review: ignore`. Nunca sugira trocar a
+  source da tarefa para GitHub como forma de habilitar review externo.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não
   mova para done e tente `aiw_merge` novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Use `aiw_merge` apenas após

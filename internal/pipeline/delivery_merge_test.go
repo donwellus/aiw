@@ -307,10 +307,6 @@ func (s *reviewTestSource) ReplyPullRequestFeedback(_ context.Context, _ source.
 }
 
 func TestDelegatedPRCreationReturnsPending(t *testing.T) {
-	reviewer := &reviewTestSource{review: source.PullRequestReview{
-		Decision: "CHANGES_REQUESTED",
-		Feedback: []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "ajuste"}},
-	}}
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -328,7 +324,9 @@ func TestDelegatedPRCreationReturnsPending(t *testing.T) {
 		return prStatus{}, errors.New("pipeline não deveria consultar CI na abertura")
 	}}
 	p.CheckProvider = stub
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return nil, errors.New("reviewer não deveria ser chamado na abertura do PR")
+	}
 
 	res, err := p.Run(context.Background(), task, ref, "", Options{AutoApprove: true, DisableWriteBack: true})
 	if !errors.Is(err, ErrDeliveryPending) || res == nil || res.Status != "paused" {
@@ -422,7 +420,9 @@ func TestDelegatedChangesRequestedProcessesFeedback(t *testing.T) {
 		Decision: "CHANGES_REQUESTED",
 		Feedback: []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "ajuste pequeno", Author: "reviewer"}},
 	}}
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
 	p.CheckProvider = stub
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "CHANGES_REQUESTED"}
 	err := p.MergePR(context.Background(), run.ID)
@@ -608,7 +608,9 @@ func TestDelegatedRequireExternalReviewApprovedArms(t *testing.T) {
 	cfg.Delivery.RequireCI = boolPtr(true)
 	cfg.Delivery.RequiredChecks = []string{"verify"}
 	reviewer := &reviewTestSource{review: source.PullRequestReview{Decision: "APPROVED"}}
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
 	stub.Status = prStatus{
 		State:          "OPEN",
 		Mergeable:      "MERGEABLE",
@@ -683,7 +685,9 @@ func TestDelegatedArmedButUnapprovedStaysReview(t *testing.T) {
 func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-open-non-resume")
 	cfg.Delivery.ExternalReview = "require"
-	p.Sources = netTestOpener{err: errors.New("reviewer não deveria ser aberto sem resume")}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return nil, errors.New("reviewer não deveria ser aberto sem resume")
+	}
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 
 	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, nil)
@@ -856,7 +860,9 @@ func TestManualResumeProcessesExternalFeedback(t *testing.T) {
 			{ID: "thread:91", Kind: "thread-comment", Body: "comentário na linha", Author: "reviewer"},
 		},
 	}}
-	p.Sources = netTestOpener{src: reviewer}
+	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
 	stub.Status.ReviewDecision = "CHANGES_REQUESTED"
 
 	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})

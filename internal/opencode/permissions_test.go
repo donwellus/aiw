@@ -225,8 +225,8 @@ func coordinatorPermissions(t *testing.T) []permissionRule {
 
 func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	content := string(coordinatorTemplate)
-	if !strings.Contains(content, "<!-- aiw-coordinator: v13 -->") {
-		t.Fatal("marcador v13 ausente")
+	if !strings.Contains(content, "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
+		t.Fatalf("marcador v%s ausente", CoordinatorVersion)
 	}
 	if CoordinatorVersion != "13" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)

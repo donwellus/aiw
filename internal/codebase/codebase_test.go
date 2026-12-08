@@ -2,6 +2,7 @@ package codebase
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -491,4 +492,114 @@ func hasWarning(warnings []string, fragment string) bool {
 		}
 	}
 	return false
+}
+
+func TestExternalReviewMode(t *testing.T) {
+	cases := map[string]string{
+		"":         "ignore",
+		"ignore":   "ignore",
+		"consume":  "consume",
+		" require": "require",
+		"REQUIRE":  "require",
+		"outro":    "ignore",
+	}
+	for value, want := range cases {
+		cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: value}}
+		if got := ExternalReviewMode(cfg); got != want {
+			t.Fatalf("ExternalReviewMode(%q) = %q, esperado %q", value, got, want)
+		}
+	}
+	if got := ExternalReviewMode(nil); got != "ignore" {
+		t.Fatalf("ExternalReviewMode(nil) = %q", got)
+	}
+}
+
+func TestValidateExternalReviewMode(t *testing.T) {
+	cases := []struct {
+		mode     string
+		provider string
+		wantErr  bool
+	}{
+		{mode: "ignore", provider: ProviderLocal},
+		{mode: "", provider: ProviderLocal},
+		{mode: "consume", provider: ProviderGitHub},
+		{mode: "require", provider: "GITHUB"},
+		{mode: "consume", provider: ProviderLocal, wantErr: true},
+		{mode: "require", provider: ProviderUnsupported, wantErr: true},
+		{mode: "consume", provider: "", wantErr: true},
+	}
+	for _, tc := range cases {
+		cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: tc.mode}}
+		err := ValidateExternalReviewMode(cfg, tc.provider)
+		if !tc.wantErr {
+			if err != nil {
+				t.Fatalf("%s/%q: erro inesperado: %v", tc.mode, tc.provider, err)
+			}
+			continue
+		}
+		var externalErr *ExternalReviewError
+		if !errors.As(err, &externalErr) {
+			t.Fatalf("%s/%q: err = %v (%T); esperado *ExternalReviewError", tc.mode, tc.provider, err, err)
+		}
+		for _, fragment := range []string{"delivery.external_review", externalErr.Mode, "provider=" + tc.provider, "codebase.remote", "external_review: ignore"} {
+			if fragment == "provider=" {
+				continue
+			}
+			if !strings.Contains(err.Error(), fragment) {
+				t.Fatalf("mensagem sem %q: %v", fragment, err)
+			}
+		}
+	}
+}
+
+func TestResolveExternalReviewRequiresGitHubProvider(t *testing.T) {
+	localRepo := newGitRepo(t)
+
+	unsupportedRepo := newGitRepo(t)
+	addGitRemote(t, unsupportedRepo, "origin", "https://gitlab.com/owner/repo.git")
+
+	githubRepo := newGitRepo(t)
+	addGitRemote(t, githubRepo, "origin", "https://github.com/owner/repo.git")
+
+	cases := []struct {
+		name     string
+		repo     string
+		remote   string
+		mode     string
+		wantErr  bool
+		provider string
+	}{
+		{name: "local consume", repo: localRepo, mode: "consume", wantErr: true, provider: ProviderLocal},
+		{name: "local require", repo: localRepo, mode: "require", wantErr: true, provider: ProviderLocal},
+		{name: "unsupported consume", repo: unsupportedRepo, remote: "origin", mode: "consume", wantErr: true, provider: ProviderUnsupported},
+		{name: "github consume", repo: githubRepo, remote: "origin", mode: "consume", provider: ProviderGitHub},
+		{name: "github require", repo: githubRepo, remote: "origin", mode: "require", provider: ProviderGitHub},
+		{name: "ignore local", repo: localRepo, mode: "ignore", provider: ProviderLocal},
+		{name: "empty local", repo: localRepo, mode: "", provider: ProviderLocal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t.TempDir(), tc.repo, tc.remote, "")
+			cfg.Delivery.ExternalReview = tc.mode
+			resolved, err := Resolve(context.Background(), cfg, nil, "")
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("Resolve: %v", err)
+				}
+				if resolved.Provider != tc.provider {
+					t.Fatalf("provider = %q, esperado %q", resolved.Provider, tc.provider)
+				}
+				return
+			}
+			var externalErr *ExternalReviewError
+			if !errors.As(err, &externalErr) {
+				t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+			}
+			for _, fragment := range []string{"delivery.external_review", strings.ToLower(tc.mode), tc.provider, "codebase.remote"} {
+				if !strings.Contains(err.Error(), fragment) {
+					t.Fatalf("mensagem sem %q: %v", fragment, err)
+				}
+			}
+		})
+	}
 }

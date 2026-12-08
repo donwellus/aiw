@@ -21,7 +21,9 @@ func (p *Pipeline) AdoptPR(ctx context.Context, runID, prURL string) (*RunState,
 		return nil, fmt.Errorf("run %s não tem branch", runID)
 	}
 	dir := p.runDir(run)
-	p.ensureCodebaseState(ctx, run, dir)
+	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
+		return nil, err
+	}
 	if remoteEfetivo(run) == "" || codebaseProvider(run) != codebase.ProviderGitHub {
 		resolved, resolveErr := codebase.Resolve(ctx, p.Cfg, &run.Task, run.Repo)
 		if resolveErr == nil && resolved.Remote != "" && resolved.Provider == codebase.ProviderGitHub {

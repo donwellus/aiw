@@ -194,6 +194,13 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   mova para done e tente o merge novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Para PR existente, informe `pr_url`
   ou adote antes com `aiw pr adopt`.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa. Funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, `consume|require` é erro de configuração (detectado no
+  `aiw run`/`resume`/`merge` e no `aiw doctor`): configure `codebase.remote` de
+  um repositório GitHub ou use `external_review: ignore`. Nunca sugira trocar a
+  source da tarefa para GitHub como forma de habilitar review externo.
 
 ## Reviewers do PR
 
