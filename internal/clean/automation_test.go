@@ -80,6 +80,60 @@ func TestRunCleansSquashMergedBranchWithoutForce(t *testing.T) {
 	}
 }
 
+func TestRunAutomationCleansTypedRunBranches(t *testing.T) {
+	for _, prefix := range []string{"fix", "hotfix"} {
+		t.Run(prefix, func(t *testing.T) {
+			cfg, store := newCleanProject(t)
+			ctx := context.Background()
+			runID := "run-auto-" + prefix
+			branch := prefix + "/" + runID
+			run := addRun(t, cfg, store, runID, "task-auto-"+prefix, "succeeded", runOptions{commit: true, branch: branch})
+			if run.Branch != branch {
+				t.Fatalf("branch criada = %q, esperado %q", run.Branch, branch)
+			}
+			squashMerge(t, cfg.Root, run.Branch, "squash "+prefix)
+			markDelivered(t, cfg, run, &pipeline.DeliveryState{Status: "merged"}, false)
+
+			result, err := Run(ctx, cfg, store, Options{OnlyRunID: run.ID, RequireMergedDelivery: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Summary.WorktreesRemoved != 1 || result.Summary.BranchesDeleted != 1 {
+				t.Fatalf("cleanup automático deveria remover branch tipada: %+v", result.Summary)
+			}
+			if ok, err := worktree.BranchExists(ctx, cfg.Root, branch); err != nil || ok {
+				t.Fatalf("branch tipada ainda existe: %v %v", ok, err)
+			}
+			if _, err := os.Stat(run.Worktree); !os.IsNotExist(err) {
+				t.Fatalf("worktree permaneceu: %v", err)
+			}
+		})
+	}
+
+	t.Run("branch divergente do run id", func(t *testing.T) {
+		cfg, store := newCleanProject(t)
+		ctx := context.Background()
+		run := addRun(t, cfg, store, "run-auto-foreign", "task-auto-foreign", "succeeded", runOptions{commit: true, branch: "aiw/outro-run"})
+		squashMerge(t, cfg.Root, run.Branch, "squash foreign")
+		markDelivered(t, cfg, run, &pipeline.DeliveryState{Status: "merged"}, false)
+
+		result, err := Run(ctx, cfg, store, Options{OnlyRunID: run.ID, RequireMergedDelivery: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Summary.WorktreesRemoved != 0 || result.Summary.BranchesDeleted != 0 {
+			t.Fatalf("branch divergente não pode ser removida: %+v", result.Summary)
+		}
+		action := findAction(t, result, run.ID)
+		if !strings.Contains(action.Reason, "branch fora do padrão de run do AIW") {
+			t.Fatalf("motivo inesperado: %+v", action)
+		}
+		if ok, err := worktree.BranchExists(ctx, cfg.Root, run.Branch); err != nil || !ok {
+			t.Fatalf("branch divergente deveria permanecer: %v %v", ok, err)
+		}
+	})
+}
+
 func TestRunAutomationRequiresMergedDelivery(t *testing.T) {
 	cases := []struct {
 		name     string

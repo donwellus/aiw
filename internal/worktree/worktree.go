@@ -126,9 +126,20 @@ func CanonicalProjectRoot(ctx context.Context, dir string) (string, error) {
 }
 
 func Create(ctx context.Context, repo, dataDir, runID, baseRef string) (*Worktree, error) {
+	return CreateWithBranch(ctx, repo, dataDir, runID, baseRef, "aiw/"+runID)
+}
+
+// CreateWithBranch cria a worktree <dataDir>/worktrees/<runID> na branch
+// informada. Diferente de Create, o nome da branch é explícito (por exemplo
+// fix/<run-id> quando delivery.branch_prefix é type).
+func CreateWithBranch(ctx context.Context, repo, dataDir, runID, baseRef, branch string) (*Worktree, error) {
 	repoTop, err := TopLevel(ctx, repo)
 	if err != nil {
 		return nil, fmt.Errorf("repositório %s não é um repo git válido: %w", repo, err)
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return nil, fmt.Errorf("branch da worktree vazia")
 	}
 	baseSHA := ""
 	if strings.TrimSpace(baseRef) != "" {
@@ -144,7 +155,6 @@ func Create(ctx context.Context, repo, dataDir, runID, baseRef string) (*Worktre
 		}
 		baseSHA = strings.TrimSpace(base)
 	}
-	branch := "aiw/" + runID
 	path := filepath.Join(dataDir, "worktrees", runID)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err

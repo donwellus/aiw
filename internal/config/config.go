@@ -130,6 +130,8 @@ type DeliveryConfig struct {
 	PR                *bool           `yaml:"pr"`
 	Merge             string          `yaml:"merge"`
 	Method            string          `yaml:"method"`
+	PRMeta            string          `yaml:"pr_meta"`       // fixed|agent
+	BranchPrefix      string          `yaml:"branch_prefix"` // aiw|type
 	RequireCI         *bool           `yaml:"require_ci"`
 	RequiredChecks    []string        `yaml:"required_checks"`
 	CITimeout         Duration        `yaml:"ci_timeout"`
@@ -281,6 +283,26 @@ func (d DeliveryConfig) PollIntervalValue() time.Duration {
 		return 5 * time.Minute
 	}
 	return d.PollInterval.Std()
+}
+
+// PRMetaValue normaliza delivery.pr_meta. Somente "agent" (case-insensitive,
+// com trim) habilita o metadado gerado pelo agente; qualquer outro valor cai no
+// default seguro "fixed".
+func (d DeliveryConfig) PRMetaValue() string {
+	if strings.EqualFold(strings.TrimSpace(d.PRMeta), "agent") {
+		return "agent"
+	}
+	return "fixed"
+}
+
+// BranchPrefixValue normaliza delivery.branch_prefix. Somente "type"
+// (case-insensitive, com trim) deriva o prefixo do tipo do título; qualquer
+// outro valor cai no default seguro "aiw".
+func (d DeliveryConfig) BranchPrefixValue() string {
+	if strings.EqualFold(strings.TrimSpace(d.BranchPrefix), "type") {
+		return "type"
+	}
+	return "aiw"
 }
 
 // ResumePolicyValue normaliza delivery.resume_policy. Valores desconhecidos
@@ -808,6 +830,14 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
 		c.Delivery.ResumePolicy = "refresh"
 	}
+	c.Delivery.PRMeta = strings.TrimSpace(c.Delivery.PRMeta)
+	if c.Delivery.PRMeta == "" {
+		c.Delivery.PRMeta = "fixed"
+	}
+	c.Delivery.BranchPrefix = strings.TrimSpace(c.Delivery.BranchPrefix)
+	if c.Delivery.BranchPrefix == "" {
+		c.Delivery.BranchPrefix = "aiw"
+	}
 	if c.Delivery.ReviewersCount == 0 {
 		c.Delivery.ReviewersCount = 2
 	}
@@ -925,6 +955,16 @@ func (c *Config) Validate() error {
 	case "off", "wait", "rerun", "refresh":
 	default:
 		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.PRMeta)) {
+	case "", "fixed", "agent":
+	default:
+		return fmt.Errorf("delivery.pr_meta inválido %q (use fixed ou agent)", c.Delivery.PRMeta)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.BranchPrefix)) {
+	case "", "aiw", "type":
+	default:
+		return fmt.Errorf("delivery.branch_prefix inválido %q (use aiw ou type)", c.Delivery.BranchPrefix)
 	}
 	if c.Delivery.PollInterval != nil && c.Delivery.PollInterval.Std() < 0 {
 		return fmt.Errorf("delivery.poll_interval não pode ser negativo")
@@ -1242,6 +1282,8 @@ delivery:
   mode: local
   merge: manual
   method: squash
+  pr_meta: fixed       # fixed|agent
+  branch_prefix: aiw   # aiw|type
   require_ci: true
   required_checks: []
 

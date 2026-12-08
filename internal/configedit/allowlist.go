@@ -15,6 +15,8 @@ var deliveryFields = map[string]fieldKind{
 	"pr":                  kindBool,
 	"merge":               kindString,
 	"method":              kindString,
+	"pr_meta":             kindString,
+	"branch_prefix":       kindString,
 	"require_ci":          kindBool,
 	"required_checks":     kindStringList,
 	"ci_timeout":          kindDuration,
