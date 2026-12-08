@@ -31,6 +31,7 @@ type Data struct {
 	PlanPath         string
 	PlanReviewPath   string
 	ImplementPath    string
+	PRJSONPath       string
 	ReviewPath       string
 	CorrectionPath   string
 	DiffPath         string

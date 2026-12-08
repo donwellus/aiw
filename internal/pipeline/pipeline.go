@@ -1262,13 +1262,17 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		span.End(nil, err)
 		return err
 	}
+	artifact := prJSONArtifact{}
+	if run.DeliveryMode == DeliveryModePR && strings.TrimSpace(run.PRURL) == "" {
+		artifact = p.resolvePRJSON(run)
+	}
 	changed, err := wt.Changed(ctx)
 	if err != nil {
 		span.End(nil, err)
 		return err
 	}
 	if changed {
-		committed, err := wt.Commit(ctx, fmt.Sprintf("aiw: %s (%s)", run.Task.Title, run.ID))
+		committed, err := wt.Commit(ctx, deliveryCommitSubject(run, artifact))
 		if err != nil {
 			span.End(nil, err)
 			return err
@@ -1302,7 +1306,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 
 	switch run.DeliveryMode {
 	case DeliveryModePR:
-		if err := p.deliverPR(ctx, run, trace, opts, budget, wt); err != nil {
+		if err := p.deliverPR(ctx, run, trace, opts, budget, wt, artifact); err != nil {
 			span.End(nil, err)
 			return err
 		}
@@ -1806,7 +1810,7 @@ func checkFailed(check prCheck) bool {
 	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
 }
 
-func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options) error {
+func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, artifact prJSONArtifact) error {
 	remote := remoteEfetivo(run)
 	if remote == "" {
 		return errors.New("criar PR exige codebase.remote configurado")
@@ -1816,7 +1820,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
 	}
 	base := baseBranch(ctx, run)
-	title := fmt.Sprintf("aiw: %s", run.Task.Title)
+	title := deliveryPRTitle(run, artifact)
 	body := p.prBody(run, p.readWork(run, "spec.md"))
 
 	create := p.createPRFn
@@ -1843,6 +1847,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	p.writeWork(run, "pr.md", run.PRURL+"\n")
 	p.mirror(run)
 	p.save(run, p.runDir(run))
+	p.applyPRLabels(ctx, run, wt.Path, artifact.Labels)
 	p.requestPRReviewers(ctx, run, wt)
 	if opts.OnDelivery != nil {
 		if err := opts.OnDelivery(run); err != nil {
@@ -2095,6 +2100,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		PlanPath:       p.workArtifact(run, "plan.md"),
 		PlanReviewPath: p.workArtifact(run, "plan-review.md"),
 		ImplementPath:  p.workArtifact(run, "implement.md"),
+		PRJSONPath:     p.workArtifact(run, "pr.json"),
 		ReviewPath:     p.workArtifact(run, "review.md"),
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
