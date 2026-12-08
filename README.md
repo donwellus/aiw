@@ -1059,7 +1059,9 @@ aiw daemon --source linear --interval 60s
 - O mapeamento também pode ser ajustado pelo coordinator via
   `config_preview` → confirmação humana → `config_apply` → `daemon_restart`.
 - `aiw doctor` valida a API key, o viewer e o time.
-- O time é obrigatório; `states` filtra o que entra na fila; `repo_path` mapeia para o checkout local.
+- O time é obrigatório; `states` filtra o que entra na fila e define o estado inicial da
+  criação (a issue criada por `create_issue` nasce no primeiro item); sem `states`, vale o
+  estado inicial do time; `repo_path` mapeia para o checkout local.
 - **Alerta de recoleta**: `Runner.Check` não ignora registros `failed`/`canceled`. Se o estado resultante de `failed_state`, `pending_state` ou `canceled_state` também estiver listado em `states`, a issue pode ser recolhida no ciclo seguinte. Mantenha os estados de saída fora de `states`; com `failed_state: none`, o estado atual da issue precisa estar fora de `states` para não haver recoleta.
 - `assignee` (opcional) filtra a coleta **no servidor**, antes da página de
   `limit`. Aceita `me` (dono da API key), e-mail ou ID de usuário do Linear;
@@ -1076,7 +1078,8 @@ aiw daemon --source linear --interval 60s
   resolvido pelo nome dentro do time (match exato e, só se não houver, fallback
   case-insensitive); labels são nomes (ausentes são criados no time via
   `issueLabelCreate`); `assignee` aceita e-mail (preferencial) ou nome e precisa
-  resolver para exatamente um membro.
+  resolver para exatamente um membro; `states` define o estado inicial da issue
+  criada (o primeiro item não vazio, na ordem do YAML).
 - Exemplo de draft criado pelo coordinator:
 
   ```json

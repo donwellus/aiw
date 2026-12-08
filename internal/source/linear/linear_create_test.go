@@ -149,7 +149,10 @@ func TestCreateTaskResolvesIDs(t *testing.T) {
 	if input["description"] != source.RenderTaskBody(draft) {
 		t.Fatalf("description = %v", input["description"])
 	}
-	assertInputKeys(t, input, "teamId", "title", "description", "projectId", "labelIds", "assigneeId")
+	if input["stateId"] != "state-todo" {
+		t.Fatalf("stateId = %v, esperado state-todo", input["stateId"])
+	}
+	assertInputKeys(t, input, "teamId", "title", "description", "projectId", "labelIds", "assigneeId", "stateId")
 }
 
 func TestCreateTaskProjectExactMatchPreferred(t *testing.T) {
@@ -179,7 +182,7 @@ func TestCreateTaskWithoutProjectAndAssignee(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := collector.issueInput(t)
-	assertInputKeys(t, input, "teamId", "title", "description")
+	assertInputKeys(t, input, "teamId", "title", "description", "stateId")
 	if got := collector.countLabelCreates(); got != 0 {
 		t.Fatalf("CreateIssueLabel = %d, esperado 0", got)
 	}
@@ -551,7 +554,7 @@ func TestCreateTaskIgnoresPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := collector.issueInput(t)
-	assertInputKeys(t, input, "teamId", "title", "description")
+	assertInputKeys(t, input, "teamId", "title", "description", "stateId")
 	if task.Priority != "" {
 		t.Fatalf("Priority = %q", task.Priority)
 	}
@@ -572,11 +575,168 @@ func TestCreateTaskCachesTeamMeta(t *testing.T) {
 	if got := collector.count("query TeamCreateMeta"); got != 1 {
 		t.Fatalf("TeamCreateMeta = %d, esperado 1", got)
 	}
+	if got := collector.count("query States"); got != 1 {
+		t.Fatalf("query States = %d, esperado 1 (cache do stateID)", got)
+	}
 	if got := collector.countLabelCreates(); got != 1 {
 		t.Fatalf("CreateIssueLabel = %d, esperado 1", got)
 	}
 	if got := collector.countIssueCreates(); got != 2 {
 		t.Fatalf("CreateIssue = %d, esperado 2", got)
+	}
+}
+
+func TestCreateTaskSendsFirstConfiguredState(t *testing.T) {
+	cases := []struct {
+		name        string
+		states      []string
+		wantStateID string
+	}{
+		{
+			name:        "primeiro estado",
+			states:      []string{"In Progress", "Todo"},
+			wantStateID: "state-progress",
+		},
+		{
+			name:        "normaliza espaços",
+			states:      []string{" In Progress ", "Todo"},
+			wantStateID: "state-progress",
+		},
+		{
+			name:        "só o primeiro é validado",
+			states:      []string{"In Progress", "Backlog"},
+			wantStateID: "state-progress",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			collector, server := newCreateServer(t, nil)
+			driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+				sc.States = tc.states
+			})
+			if _, err := driver.CreateTask(context.Background(), baseDraft()); err != nil {
+				t.Fatal(err)
+			}
+			input := collector.issueInput(t)
+			if input["stateId"] != tc.wantStateID {
+				t.Fatalf("stateId = %v, esperado %q", input["stateId"], tc.wantStateID)
+			}
+			if got := collector.count("query States"); got != 1 {
+				t.Fatalf("query States = %d, esperado 1", got)
+			}
+			if got := collector.countIssueCreates(); got != 1 {
+				t.Fatalf("CreateIssue = %d, esperado 1", got)
+			}
+			if got := collector.countLabelCreates(); got != 0 {
+				t.Fatalf("CreateIssueLabel = %d, esperado 0", got)
+			}
+		})
+	}
+}
+
+func TestCreateTaskWithoutStatesOmitsStateID(t *testing.T) {
+	cases := []struct {
+		name   string
+		states []string
+	}{
+		{name: "nil", states: nil},
+		{name: "slice vazio", states: []string{}},
+		{name: "só espaços", states: []string{"", "   "}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			collector, server := newCreateServer(t, nil)
+			driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+				sc.States = tc.states
+			})
+			if _, err := driver.CreateTask(context.Background(), baseDraft()); err != nil {
+				t.Fatal(err)
+			}
+			input := collector.issueInput(t)
+			if _, ok := input["stateId"]; ok {
+				t.Fatalf("input não deveria conter stateId: %+v", input)
+			}
+			assertInputKeys(t, input, "teamId", "title", "description")
+			if got := collector.count("query States"); got != 0 {
+				t.Fatalf("query States = %d, esperado 0", got)
+			}
+			if got := collector.countIssueCreates(); got != 1 {
+				t.Fatalf("CreateIssue = %d, esperado 1", got)
+			}
+			if got := collector.countLabelCreates(); got != 0 {
+				t.Fatalf("CreateIssueLabel = %d, esperado 0", got)
+			}
+		})
+	}
+}
+
+func TestCreateTaskUnknownConfiguredStateFailsBeforeLabels(t *testing.T) {
+	collector, server := newCreateServer(t, nil)
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.States = []string{"Backlog"}
+	})
+	draft := baseDraft()
+	draft.Labels = []string{"backend"}
+
+	task, err := driver.CreateTask(context.Background(), draft)
+	if err == nil {
+		t.Fatal("esperava erro")
+	}
+	if task != nil {
+		t.Fatalf("task deveria ser nil: %+v", task)
+	}
+	if !strings.Contains(err.Error(), `estado "Backlog" não encontrado no time ENG`) {
+		t.Fatalf("erro = %q", err.Error())
+	}
+	if got := collector.count("query States"); got != 1 {
+		t.Fatalf("query States = %d, esperado 1", got)
+	}
+	if got := collector.count("query TeamCreateMeta"); got != 1 {
+		t.Fatalf("TeamCreateMeta = %d, esperado 1", got)
+	}
+	if got := collector.countIssueCreates(); got != 0 {
+		t.Fatalf("CreateIssue = %d, esperado 0", got)
+	}
+	if got := collector.countLabelCreates(); got != 0 {
+		t.Fatalf("CreateIssueLabel = %d, esperado 0", got)
+	}
+}
+
+func TestCreateTaskStateIsCollectedByList(t *testing.T) {
+	collector, server := newCreateServer(t, func(s *linearServer) {
+		s.createdIssue.State = linearNamed{ID: "state-progress", Name: "In Progress"}
+		s.issueNodes = []linearIssueNode{{
+			ID:         "uuid-created",
+			Identifier: "ENG-123",
+			Title:      "Tarefa criada",
+			URL:        "https://linear.app/eng/issue/ENG-123",
+			UpdatedAt:  time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC),
+			State:      linearNamed{ID: "state-progress", Name: "In Progress"},
+			Labels:     []linearNamed{{ID: "label-aiw", Name: "aiw"}},
+		}}
+		s.applyIssueFilter = true
+	})
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.States = []string{"In Progress", "Todo"}
+	})
+
+	task, err := driver.CreateTask(context.Background(), baseDraft())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := collector.issueInput(t)["stateId"]; got != "state-progress" {
+		t.Fatalf("stateId = %v, esperado state-progress", got)
+	}
+	if task.Status != "In Progress" || task.ProviderMeta["state"] != "In Progress" {
+		t.Fatalf("Status/ProviderMeta[state] = %q/%q, esperado In Progress", task.Status, task.ProviderMeta["state"])
+	}
+
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "ENG-123" || refs[0].ProviderID != "uuid-created" {
+		t.Fatalf("refs inesperados: %+v", refs)
 	}
 }
 
