@@ -332,14 +332,20 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 }
 
 // deliverPR é o dispatch de entrega por modo para delivery.mode: pr.
-func (p *Pipeline) deliverPR(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, wt *worktree.Worktree) error {
+func (p *Pipeline) deliverPR(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, wt *worktree.Worktree, meta *prMetadata) error {
 	if p.deliveryMerged(run) {
 		_, err := p.recordPRMerged(run, prStatus{})
 		return err
 	}
-	prExisted := strings.TrimSpace(run.PRURL) != ""
+	prExisted := p.prExists(run)
+	if prExisted {
+		p.ensurePRURL(run)
+		if strings.TrimSpace(run.PRURL) == "" {
+			return errors.New("PR registrado sem URL; reconcilie/adote o PR")
+		}
+	}
 	if !prExisted {
-		if err := p.createPR(ctx, run, wt, opts); err != nil {
+		if err := p.createPR(ctx, run, wt, opts, meta); err != nil {
 			return err
 		}
 	}

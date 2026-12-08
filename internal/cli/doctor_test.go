@@ -138,6 +138,28 @@ func TestDoctorCodebaseFailsNonGit(t *testing.T) {
 	}
 }
 
+func TestDoctorPrintsDeliveryLine(t *testing.T) {
+	config := strings.Replace(doctorCodebaseConfig, "delivery:\n", "delivery:\n  pr_meta: agent\n  branch_prefix: type\n", 1)
+	if config == doctorCodebaseConfig {
+		config = doctorCodebaseConfig + "delivery:\n  pr_meta: agent\n  branch_prefix: type\n"
+	}
+	root := writeCLIConfig(t, config)
+	initGitRepo(t, root)
+	out, err := executeRoot(t, "--root", root, "doctor")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	fragment := "ok   delivery: mode="
+	if !strings.Contains(out, fragment) {
+		t.Fatalf("doctor sem linha delivery:\n%s", out)
+	}
+	for _, part := range []string{"pr_meta=agent", "branch_prefix=type"} {
+		if !strings.Contains(out, part) {
+			t.Fatalf("doctor sem %q:\n%s", part, out)
+		}
+	}
+}
+
 func linearDoctorConfig(endpoint, states string) string {
 	return `engines:
   fake: {driver: fake}

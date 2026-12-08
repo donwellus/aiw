@@ -895,6 +895,39 @@ func TestAdoptPRPersistsPRMode(t *testing.T) {
 	}
 }
 
+func TestAdoptPRTypedRunBranch(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	addGitHubRemoteMappedToBare(t, repo, "origin")
+	cfg.Codebase.Remote = "origin"
+	cfg.Delivery.Mode = DeliveryModeLocal
+	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-adopt-typed", DeliveryModeLocal)
+	runTestGit(t, wt.Path, "branch", "-m", "fix/"+run.ID)
+	run.Branch = "fix/" + run.ID
+	run.CodebaseProvider = "local"
+	run.CodebaseRemote = ""
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	installFakeGHStatus(t, run.Branch)
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+
+	adopted, err := p.AdoptPR(context.Background(), run.ID, "https://github.com/owner/repo/pull/6")
+	if err != nil {
+		t.Fatalf("AdoptPR com branch tipada: %v", err)
+	}
+	if adopted.Delivery == nil || adopted.Delivery.Branch != run.Branch {
+		t.Fatalf("delivery = %+v", adopted.Delivery)
+	}
+
+	installFakeGHStatus(t, "aiw/outra")
+	if _, err := p.AdoptPR(context.Background(), run.ID, "https://github.com/owner/repo/pull/7"); err == nil ||
+		!strings.Contains(err.Error(), "pertence à branch") {
+		t.Fatalf("head divergente deveria ser rejeitado, err = %v", err)
+	}
+}
+
 func TestLegacyDeliveryPRTrueCreatesPR(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")

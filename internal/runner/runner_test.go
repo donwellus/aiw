@@ -20,8 +20,18 @@ func newTestRunner(t *testing.T) (*Runner, *state.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Defaults: config.Defaults{ClaimTTL: config.Duration(time.Hour)}}
+	cfg := &config.Config{
+		Root:     t.TempDir(),
+		Defaults: config.Defaults{ClaimTTL: config.Duration(time.Hour)},
+	}
 	return New(cfg, store, nil), store
+}
+
+func saveTestRun(t *testing.T, r *Runner, run *pipeline.RunState) {
+	t.Helper()
+	if err := pipeline.SaveRun(r.cfg, run); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testTask(id string) *source.Task {
@@ -341,11 +351,41 @@ func TestCheckPROpen(t *testing.T) {
 	}
 }
 
+func TestMarkPROpenClearsRunIDForDivergentTask(t *testing.T) {
+	r, store := newTestRunner(t)
+	saveTestRun(t, r, &pipeline.RunState{
+		ID:     "run-20",
+		Source: "github",
+		Task:   source.Task{Source: "github", ExternalID: "2"},
+		Branch: "aiw/run-20",
+	})
+	task := testTask("1")
+	task.Source = "github"
+	task.ClaimKey = "github:1"
+	pr := source.PullRequest{ExternalID: "20", URL: "https://github.com/o/r/pull/20", Branch: "aiw/run-20", TaskID: "1"}
+	if err := r.markPROpen(task, pr); err != nil {
+		t.Fatal(err)
+	}
+	record, found := store.Get("github", "1")
+	if !found || record.Status != "pr_open" {
+		t.Fatalf("record = %+v found=%v", record, found)
+	}
+	if record.RunID != "" {
+		t.Fatalf("RunID = %q, esperado vazio para task divergente", record.RunID)
+	}
+}
+
 func TestCollectSkipsOpenPullRequest(t *testing.T) {
 	run, store := newTestRunner(t)
 	task := testTask("1")
 	task.Source = "github"
 	task.ClaimKey = "github:1"
+	saveTestRun(t, run, &pipeline.RunState{
+		ID:     "run-10",
+		Source: "github",
+		Task:   source.Task{Source: "github", ExternalID: "1"},
+		Branch: "aiw/run-10",
+	})
 	src := fakePRSource{
 		task: task,
 		prs:  []source.PullRequest{{ExternalID: "10", URL: "https://github.com/o/r/pull/10", Branch: "aiw/run-10", TaskID: "1"}},
@@ -361,6 +401,74 @@ func TestCollectSkipsOpenPullRequest(t *testing.T) {
 	if !found || record.Status != "pr_open" || record.RunID != "run-10" {
 		t.Fatalf("record = %+v found=%v", record, found)
 	}
+}
+
+func TestCollectAssociatesRunOnlyForPersistedBranch(t *testing.T) {
+	t.Run("branch humana sem run", func(t *testing.T) {
+		runner, store := newTestRunner(t)
+		task := testTask("1")
+		task.Source = "github"
+		task.ClaimKey = "github:1"
+		src := fakePRSource{
+			task: task,
+			prs:  []source.PullRequest{{ExternalID: "11", URL: "https://github.com/o/r/pull/11", Branch: "feature/foo", TaskID: "1"}},
+		}
+		if _, _, err := runner.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+			t.Fatal(err)
+		}
+		record, found := store.Get("github", "1")
+		if !found || record.Status != "pr_open" || record.RunID != "" {
+			t.Fatalf("record = %+v found=%v", record, found)
+		}
+	})
+
+	t.Run("run com branch divergente", func(t *testing.T) {
+		runner, store := newTestRunner(t)
+		task := testTask("2")
+		task.Source = "github"
+		task.ClaimKey = "github:2"
+		saveTestRun(t, runner, &pipeline.RunState{
+			ID:     "foo",
+			Source: "github",
+			Task:   source.Task{Source: "github", ExternalID: "2"},
+			Branch: "aiw/foo",
+		})
+		src := fakePRSource{
+			task: task,
+			prs:  []source.PullRequest{{ExternalID: "12", URL: "https://github.com/o/r/pull/12", Branch: "feature/foo", TaskID: "2"}},
+		}
+		if _, _, err := runner.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+			t.Fatal(err)
+		}
+		record, found := store.Get("github", "2")
+		if !found || record.RunID != "" {
+			t.Fatalf("record = %+v found=%v", record, found)
+		}
+	})
+
+	t.Run("branch tipada com run correspondente", func(t *testing.T) {
+		runner, store := newTestRunner(t)
+		task := testTask("3")
+		task.Source = "github"
+		task.ClaimKey = "github:3"
+		saveTestRun(t, runner, &pipeline.RunState{
+			ID:     "foo",
+			Source: "github",
+			Task:   source.Task{Source: "github", ExternalID: "3"},
+			Branch: "fix/foo",
+		})
+		src := fakePRSource{
+			task: task,
+			prs:  []source.PullRequest{{ExternalID: "13", URL: "https://github.com/o/r/pull/13", Branch: "fix/foo"}},
+		}
+		if _, _, err := runner.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+			t.Fatal(err)
+		}
+		record, found := store.Get("github", "3")
+		if !found || record.Status != "pr_open" || record.RunID != "foo" {
+			t.Fatalf("record = %+v found=%v", record, found)
+		}
+	})
 }
 
 type fakeDependencySource struct {

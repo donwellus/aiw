@@ -690,7 +690,7 @@ func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
 	}
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 
-	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, nil)
+	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, nil, nil)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliverPR = %v; esperado ErrDeliveryPending", err)
 	}

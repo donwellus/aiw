@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,9 +83,69 @@ RISK: LOW
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			return Result{}, err
 		}
+		if preexisting := os.Getenv("AIW_FAKE_PR_PREEXISTING"); preexisting != "" {
+			if err := writeFakePRArtifact(req.Workdir, preexisting); err != nil {
+				return Result{}, err
+			}
+		}
+		if os.Getenv("AIW_FAKE_PR_PREEXISTING_DIR") != "" {
+			prPath := filepath.Join(req.Workdir, ".aiw-run", "pr.md")
+			if err := os.MkdirAll(prPath, 0o755); err != nil {
+				return Result{}, err
+			}
+		}
 		return Result{Output: "implementação simulada criada em " + name + "\n"}, nil
 	case "review":
 		return Result{Output: "APROVADO\n\nRevisão simulada pelo engine fake.\n"}, nil
+	case "pr":
+		if os.Getenv("AIW_FAKE_PR_BLOCK_ARTIFACT_DIR") != "" {
+			runDir := filepath.Join(req.Workdir, ".aiw-run")
+			if err := os.RemoveAll(runDir); err != nil {
+				return Result{}, err
+			}
+			if err := os.WriteFile(runDir, []byte("bloqueado\n"), 0o644); err != nil {
+				return Result{}, err
+			}
+		}
+		if failure := os.Getenv("AIW_FAKE_PR_ERROR"); failure != "" {
+			// Emula engine que grava um artefato válido mas termina com erro:
+			// o pipeline deve ignorar/remover o arquivo e cair no fallback.
+			if raw, configured := os.LookupEnv("AIW_FAKE_PR_META"); configured && raw != "" &&
+				raw != "-" && raw != "empty" && !strings.HasPrefix(raw, "stdout:") {
+				if err := writeFakePRArtifact(req.Workdir, raw); err != nil {
+					return Result{}, err
+				}
+			}
+			switch failure {
+			case "canceled":
+				return Result{}, context.Canceled
+			case "deadline":
+				return Result{}, context.DeadlineExceeded
+			case "wrapped_canceled":
+				return Result{}, fmt.Errorf("engine falhou: %w", context.Canceled)
+			case "wrapped_deadline":
+				return Result{}, fmt.Errorf("engine falhou: %w", context.DeadlineExceeded)
+			default:
+				return Result{}, fmt.Errorf("falha simulada do engine pr: %s", failure)
+			}
+		}
+		raw, configured := os.LookupEnv("AIW_FAKE_PR_META")
+		if !configured {
+			raw = "title: feat(fake): metadado de PR\n\n## Resumo\n\nMetadado gerado pelo engine fake.\n"
+		}
+		if raw == "-" {
+			return Result{Output: "ok (fake)\n"}, nil
+		}
+		if raw == "empty" {
+			return Result{}, nil
+		}
+		if strings.HasPrefix(raw, "stdout:") {
+			return Result{Output: strings.TrimPrefix(raw, "stdout:")}, nil
+		}
+		if err := writeFakePRArtifact(req.Workdir, raw); err != nil {
+			return Result{}, err
+		}
+		return Result{Output: "metadado de PR criado\n"}, nil
 	case "external-review":
 		if strings.Contains(req.Prompt, "force-conflict") {
 			return Result{Output: "DECISION: CONFLICT\nREPLY: conflito de escopo\nDETAILS: o pedido muda a spec\n"}, nil
@@ -93,4 +154,12 @@ RISK: LOW
 	default:
 		return Result{Output: "ok (fake)\n"}, nil
 	}
+}
+
+func writeFakePRArtifact(workdir, raw string) error {
+	path := filepath.Join(workdir, ".aiw-run", "pr.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(raw), 0o644)
 }

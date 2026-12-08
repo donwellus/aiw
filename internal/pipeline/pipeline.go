@@ -92,6 +92,11 @@ type Pipeline struct {
 	createPRFn createPRFunc
 	// mergePRFn é uma seam de teste do gh pr merge; nil = exec.CommandContext.
 	mergePRFn mergeCommandFunc
+	// saveRunFn é uma seam de teste da persistência; nil = saveRun.
+	saveRunFn func(*RunState, string) error
+	// renameBranchFn é uma seam de teste do rename de branch; nil =
+	// (*worktree.Worktree).RenameBranch.
+	renameBranchFn func(context.Context, *worktree.Worktree, string) error
 	// reviewerFn é seam de teste do reviewer externo; nil = reviewer do host
 	// do codebase (GitHub).
 	reviewerFn func(*RunState) (source.PullRequestReviewer, error)
@@ -196,7 +201,8 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 		return nil, err
 	}
 
-	wt, err := worktree.Create(ctx, resolved.Path, p.Cfg.DataDir(), runID, resolved.BaseRef)
+	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, resolved.BaseRef,
+		worktree.BranchForRun(p.Cfg.Delivery.BranchPrefixValue(), runID, task.Title))
 	if err != nil {
 		run.Status = "failed"
 		run.Error = err.Error()
@@ -268,6 +274,10 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 	mode := p.deliveryModeOf(run)
 	if mode != DeliveryModePR {
 		return nil, fmt.Errorf("worktree %s ausente; delivery.mode %q não tem recuperação sem worktree", run.Worktree, mode)
+	}
+	p.ensurePRURL(run)
+	if p.prExists(run) && strings.TrimSpace(run.PRURL) == "" {
+		return nil, errors.New("PR registrado sem URL; reconcilie/adote o PR")
 	}
 	merged := run.PRMerged
 	state := ""
@@ -1267,18 +1277,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		span.End(nil, err)
 		return err
 	}
-	if changed {
-		committed, err := wt.Commit(ctx, fmt.Sprintf("aiw: %s (%s)", run.Task.Title, run.ID))
-		if err != nil {
-			span.End(nil, err)
-			return err
-		}
-		if !committed {
-			err := errors.New("commit não criado: nenhuma alteração")
-			span.End(nil, err)
-			return err
-		}
-	} else {
+	if !changed {
 		ahead, err := wt.CommitsAhead(ctx)
 		if err != nil {
 			span.End(nil, err)
@@ -1286,6 +1285,36 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		}
 		if ahead == 0 {
 			err := errors.New("nenhuma alteração detectada no worktree")
+			span.End(nil, err)
+			return err
+		}
+	}
+
+	meta, err := p.resolvePRMetadata(ctx, run, trace, budget)
+	if err != nil {
+		span.End(nil, err)
+		return err
+	}
+	if meta != nil && meta.Valid && p.Cfg.Delivery.BranchPrefixValue() == "type" {
+		desired := worktree.BranchForRun("type", run.ID, meta.Title)
+		if err := p.maybeRenameRunBranch(ctx, run, wt, desired); err != nil {
+			span.End(nil, err)
+			return err
+		}
+	}
+
+	if changed {
+		message := fmt.Sprintf("aiw: %s (%s)", run.Task.Title, run.ID)
+		if meta != nil && meta.Valid {
+			message = meta.Title
+		}
+		committed, err := wt.Commit(ctx, message)
+		if err != nil {
+			span.End(nil, err)
+			return err
+		}
+		if !committed {
+			err := errors.New("commit não criado: nenhuma alteração")
 			span.End(nil, err)
 			return err
 		}
@@ -1302,7 +1331,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 
 	switch run.DeliveryMode {
 	case DeliveryModePR:
-		if err := p.deliverPR(ctx, run, trace, opts, budget, wt); err != nil {
+		if err := p.deliverPR(ctx, run, trace, opts, budget, wt, meta); err != nil {
 			span.End(nil, err)
 			return err
 		}
@@ -1806,10 +1835,17 @@ func checkFailed(check prCheck) bool {
 	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
 }
 
-func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options) error {
+func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, meta *prMetadata) error {
 	remote := remoteEfetivo(run)
 	if remote == "" {
 		return errors.New("criar PR exige codebase.remote configurado")
+	}
+	if p.prExists(run) {
+		p.ensurePRURL(run)
+		if strings.TrimSpace(run.PRURL) == "" {
+			return errors.New("PR registrado sem URL; reconcilie/adote o PR")
+		}
+		return nil
 	}
 	wt.Remote = remote
 	if err := wt.Push(ctx); err != nil {
@@ -1818,6 +1854,10 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	base := baseBranch(ctx, run)
 	title := fmt.Sprintf("aiw: %s", run.Task.Title)
 	body := p.prBody(run, p.readWork(run, "spec.md"))
+	if meta != nil && meta.Valid {
+		title = meta.Title
+		body = meta.Body
+	}
 
 	create := p.createPRFn
 	if create == nil {
@@ -1840,7 +1880,9 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 		Branch:     run.Branch,
 		Status:     "open",
 	}
-	p.writeWork(run, "pr.md", run.PRURL+"\n")
+	if p.Cfg.Delivery.PRMetaValue() != "agent" {
+		p.writeWork(run, "pr.md", run.PRURL+"\n")
+	}
 	p.mirror(run)
 	p.save(run, p.runDir(run))
 	p.requestPRReviewers(ctx, run, wt)
@@ -2088,6 +2130,8 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		Repo:           run.Repo,
 		Worktree:       run.Worktree,
 		RunDir:         p.runDir(run),
+		RunID:          run.ID,
+		Branch:         run.Branch,
 		IntakePath:     p.workArtifact(run, "intake.md"),
 		QuestionsPath:  p.workArtifact(run, "questions.md"),
 		SpecPath:       p.workArtifact(run, "spec.md"),
@@ -2098,6 +2142,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		ReviewPath:     p.workArtifact(run, "review.md"),
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
+		PRPath:         p.workArtifact(run, "pr.md"),
 		TestCommands:   p.Cfg.TestCommands(),
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
