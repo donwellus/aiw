@@ -82,7 +82,6 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 					AutoApprove:      auto,
 					EngineOverride:   engineName,
 					BudgetUSD:        budget,
-					CreatePR:         cfg.Delivery.PREnabled(),
 					DisableWriteBack: noWriteBack,
 				},
 			})

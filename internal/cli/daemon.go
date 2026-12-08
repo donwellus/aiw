@@ -272,7 +272,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry, cfg.Delivery.PREnabled())
+			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry)
 			executor.SetCleanupHook(cleanupRT.HandleRunID)
 			execCtx, cancelExec := context.WithCancel(ctx)
 			var execWG sync.WaitGroup
@@ -498,7 +498,6 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 							AutoApprove:      auto,
 							EngineOverride:   engineName,
 							BudgetUSD:        budget,
-							CreatePR:         cfg.Delivery.PREnabled(),
 							DisableWriteBack: noWriteBack,
 							Drain:            drain.drain,
 							DrainFile:        true,

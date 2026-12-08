@@ -34,7 +34,7 @@ func newTestExecutor(t *testing.T) (*Executor, *config.Config, *OperationStore, 
 	}
 	recorder := telemetry.NewRecorder()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	executor := NewExecutor(cfg, store, ops, runner.New(cfg, store, pipeline.New(cfg)), logger, recorder, false)
+	executor := NewExecutor(cfg, store, ops, runner.New(cfg, store, pipeline.New(cfg)), logger, recorder)
 	return executor, cfg, ops, recorder
 }
 
@@ -46,7 +46,7 @@ func newConcurrencyExecutor(t *testing.T, controlWorkers int) (*Executor, *Opera
 	if err != nil {
 		t.Fatal(err)
 	}
-	executor := NewExecutor(cfg, nil, ops, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, false)
+	executor := NewExecutor(cfg, nil, ops, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	executor.poll = 5 * time.Millisecond
 	executor.cancelPoll = 5 * time.Millisecond
 	return executor, ops

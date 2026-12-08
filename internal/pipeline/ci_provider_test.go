@@ -45,13 +45,17 @@ func newResumePipeline(t *testing.T, root string, provider CIProvider) *Pipeline
 
 func newResumeRun(root, worktree string) *RunState {
 	return &RunState{
-		ID:         "run-resume",
-		Repo:       root,
-		Worktree:   worktree,
-		Branch:     "aiw/run-resume",
-		BaseCommit: "base-sha",
-		PRURL:      "https://github.com/o/r/pull/1",
-		CIFix:      &CIFixState{},
+		ID:               "run-resume",
+		Repo:             root,
+		Worktree:         worktree,
+		Branch:           "aiw/run-resume",
+		BaseCommit:       "base-sha",
+		BaseBranch:       "main",
+		CodebaseRemote:   "origin",
+		CodebaseProvider: "github",
+		DeliveryMode:     DeliveryModePR,
+		PRURL:            "https://github.com/o/r/pull/1",
+		CIFix:            &CIFixState{},
 	}
 }
 

@@ -497,18 +497,22 @@ func TestResumePRMergedExternallySucceeds(t *testing.T) {
 	}
 
 	run := &RunState{
-		ID:         runID,
-		Task:       source.Task{ExternalID: "1", Title: "t"},
-		Source:     "github",
-		Ref:        source.Ref{Source: "github", ID: "1"},
-		Repo:       repo,
-		Worktree:   wt.Path,
-		Branch:     wt.Branch,
-		BaseCommit: wt.BaseCommit,
-		Status:     "paused",
-		Stage:      "deliver",
-		PRURL:      "https://github.com/owner/repo/pull/1",
-		CIFix:      &CIFixState{},
+		ID:               runID,
+		Task:             source.Task{ExternalID: "1", Title: "t"},
+		Source:           "github",
+		Ref:              source.Ref{Source: "github", ID: "1"},
+		Repo:             repo,
+		Worktree:         wt.Path,
+		Branch:           wt.Branch,
+		BaseCommit:       wt.BaseCommit,
+		BaseBranch:       "main",
+		CodebaseRemote:   "origin",
+		CodebaseProvider: "github",
+		DeliveryMode:     DeliveryModePR,
+		Status:           "paused",
+		Stage:            "deliver",
+		PRURL:            "https://github.com/owner/repo/pull/1",
+		CIFix:            &CIFixState{},
 	}
 	for _, name := range stageOrder {
 		status := "done"

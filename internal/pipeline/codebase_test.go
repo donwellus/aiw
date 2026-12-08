@@ -37,6 +37,41 @@ func addRejectingRemote(t *testing.T, repo, name string) string {
 	return remote
 }
 
+// addGitHubRemoteMappedToBare cria um bare local e faz o remote GitHub
+// apontar para ele via url.<bare>.insteadOf: o push e o ls-remote nunca tocam a
+// rede e codebase.Resolve continua detectando provider github pela URL.
+func addGitHubRemoteMappedToBare(t *testing.T, repo, name string) string {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), name+".git")
+	runTestGit(t, repo, "init", "--bare", bare)
+	githubURL := "https://github.com/owner/repo.git"
+	runTestGit(t, repo, "config", "url."+bare+".insteadOf", githubURL)
+	runTestGit(t, repo, "remote", "add", name, githubURL)
+	runTestGit(t, repo, "push", "-u", name, "main")
+	runTestGit(t, repo, "fetch", name)
+	runTestGit(t, repo, "remote", "set-head", name, "main")
+	return bare
+}
+
+// addGitHubRejectingRemote monta o mesmo mapeamento GitHub->bare, publica a
+// main inicial e então instala um pre-receive que rejeita pushes.
+func addGitHubRejectingRemote(t *testing.T, repo, name string) string {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), name+".git")
+	runTestGit(t, repo, "init", "--bare", bare)
+	githubURL := "https://github.com/owner/repo.git"
+	runTestGit(t, repo, "config", "url."+bare+".insteadOf", githubURL)
+	runTestGit(t, repo, "remote", "add", name, githubURL)
+	runTestGit(t, repo, "push", "-u", name, "main")
+	hook := filepath.Join(bare, "hooks", "pre-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "fetch", name)
+	runTestGit(t, repo, "remote", "set-head", name, "main")
+	return bare
+}
+
 func codebaseWarningsEvents(t *testing.T, cfg *config.Config, runID string) []map[string]any {
 	t.Helper()
 	var warnings []map[string]any
@@ -294,9 +329,10 @@ func TestResumeBackfillsCodebaseState(t *testing.T) {
 	}
 }
 
-func TestLocalDeliveryWithoutRemote(t *testing.T) {
+func TestLocalModeWithoutRemote(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
+	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "auto"
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
@@ -311,6 +347,15 @@ func TestLocalDeliveryWithoutRemote(t *testing.T) {
 	run, err := LoadRun(cfg, res.RunID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if run.DeliveryMode != DeliveryModeLocal {
+		t.Fatalf("DeliveryMode = %q", run.DeliveryMode)
+	}
+	if run.CreatePR {
+		t.Fatal("modo local não deveria espelhar CreatePR")
+	}
+	if run.PRURL != "" {
+		t.Fatalf("modo local criou PR %q", run.PRURL)
 	}
 	if run.Delivery == nil || run.Delivery.Status != "merged" {
 		t.Fatalf("delivery = %+v", run.Delivery)
@@ -332,11 +377,12 @@ func TestLocalDeliveryWithoutRemote(t *testing.T) {
 	}
 }
 
-func TestLocalDeliveryUpstreamPushesMain(t *testing.T) {
+func TestLocalModeWithNonGitHubRemotePushes(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")
 	cfg.Codebase.Remote = "upstream"
+	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "auto"
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
@@ -349,8 +395,23 @@ func TestLocalDeliveryUpstreamPushesMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if run.DeliveryMode != DeliveryModeLocal {
+		t.Fatalf("DeliveryMode = %q", run.DeliveryMode)
+	}
 	if run.CodebaseRemote != "upstream" {
 		t.Fatalf("CodebaseRemote = %q", run.CodebaseRemote)
+	}
+	if run.CodebaseProvider != "unsupported" {
+		t.Fatalf("CodebaseProvider = %q", run.CodebaseProvider)
+	}
+	if len(run.CodebaseWarnings) == 0 || !strings.Contains(strings.Join(run.CodebaseWarnings, "\n"), "não suportado") {
+		t.Fatalf("CodebaseWarnings = %v", run.CodebaseWarnings)
+	}
+	if run.Delivery == nil || run.Delivery.Status != "merged" {
+		t.Fatalf("delivery = %+v", run.Delivery)
+	}
+	if run.Delivery.Provider != "unsupported" {
+		t.Fatalf("Delivery.Provider = %q", run.Delivery.Provider)
 	}
 	localHead := strings.TrimSpace(runTestGit(t, repo, "rev-parse", "main"))
 	remoteSHA, err := worktreeRemoteSHA(t, repo, "upstream", "main")
@@ -371,11 +432,12 @@ func TestLocalDeliveryUpstreamPushesMain(t *testing.T) {
 	}
 }
 
-func TestLocalDeliveryPushFailure(t *testing.T) {
+func TestLocalPushFailureNonGitHubRemoteKeepsTaskPending(t *testing.T) {
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addRejectingRemote(t, repo, "upstream")
 	cfg.Codebase.Remote = "upstream"
+	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "auto"
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
@@ -384,6 +446,14 @@ func TestLocalDeliveryPushFailure(t *testing.T) {
 	if !errors.Is(err, ErrDeliveryPending) || res == nil {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
+	if res.Status != "paused" {
+		t.Fatalf("status = %q", res.Status)
+	}
+	for _, want := range []string{"push de main", `remote "upstream"`, "task não foi concluída"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("erro %q não contém %q", err, want)
+		}
+	}
 	run, err := LoadRun(cfg, res.RunID)
 	if err != nil {
 		t.Fatal(err)
@@ -391,8 +461,14 @@ func TestLocalDeliveryPushFailure(t *testing.T) {
 	if run.Delivery == nil || run.Delivery.Status != "push_failed" {
 		t.Fatalf("delivery = %+v", run.Delivery)
 	}
+	if run.Delivery.Provider != "unsupported" {
+		t.Fatalf("Delivery.Provider = %q", run.Delivery.Provider)
+	}
 	if _, err := os.Stat(filepath.Join(root, "tasks", "done", "001.md")); !os.IsNotExist(err) {
 		t.Fatalf("task não deveria ir para done sem push: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tasks", "001.md")); err != nil {
+		t.Fatalf("task deveria continuar no inbox: %v", err)
 	}
 }
 

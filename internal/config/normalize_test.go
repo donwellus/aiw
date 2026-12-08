@@ -530,7 +530,7 @@ delivery:
 	if conflict.Delivery.PR == nil || !*conflict.Delivery.PR {
 		t.Fatal("delivery.pr não deveria ser apagado")
 	}
-	if !hasWarning(conflict, `delivery.mode "local" conflita com delivery.pr; modo explícito vence (gate atual inalterado)`) {
+	if !hasWarning(conflict, `delivery.mode "local" conflita com delivery.pr; modo explícito vence`) {
 		t.Fatalf("warnings = %v", conflict.Warnings)
 	}
 }

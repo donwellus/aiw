@@ -136,6 +136,7 @@ type RunState struct {
 	CodebaseRemote   string               `json:"codebase_remote,omitempty"`
 	CodebaseProvider string               `json:"codebase_provider,omitempty"`
 	CodebaseWarnings []string             `json:"codebase_warnings,omitempty"`
+	DeliveryMode     string               `json:"delivery_mode,omitempty"`
 	Status           string               `json:"status"`
 	Stage            string               `json:"stage"`
 	EngineOverride   string               `json:"engine_override,omitempty"`
