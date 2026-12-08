@@ -603,7 +603,7 @@ func TestDeliverPRExistingKeepsHostMetadata(t *testing.T) {
 	p.Telemetry = telemetry.NewRecorder()
 	seam := installPRSeam(p, "https://github.com/owner/repo/pull/999")
 	meta := &prMetadata{Title: "hotfix: título novo", Body: "Corpo novo.\n", Valid: true}
-	err = p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, meta)
+	err = p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, meta, prJSONArtifact{})
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliverPR = %v, esperado ErrDeliveryPending", err)
 	}

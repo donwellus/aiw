@@ -486,6 +486,11 @@ implement → test → review
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
 - Falha ao pedir review nunca bloqueia a entrega: fica como aviso no log e evento `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`; o PR permanece aberto e a run segue o fluxo normal. No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa correspondência exata de diretório dos arquivos alterados, conta cada revisor uma vez por PR, exclui autor/bots (`is_bot` ou sufixo `[bot]`) e desempata por login ascendente.
 - `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou `auto count=N exemplos=...`; seleção inconclusiva (sem `gh`, remote não GitHub, erro de consulta) vira aviso, nunca falha.
+- A implementação pode gravar `.aiw-run/pr.json` (JSON puro, não commitado; `.aiw-run/` é excluído do git) com `{"title": "...", "labels": ["label-existente"]}`. No modo `pr` e na criação de um PR novo, um artefato válido faz o assunto do commit e o título do PR serem exatamente `title` — sem o prefixo `aiw:` e sem `(<run-id>)` — e os labels serem aplicados com `gh pr edit --add-label` (um flag por label). É opt-in e vale só para PR novo; `local`, `none` e PR existente/adotado/retomado mantêm o formato atual e não releem o arquivo. Com `delivery.pr_meta: agent` e `.aiw-run/pr.md` válido, o título/corpo do `pr.md` têm precedência; o `pr.json` complementa com labels e serve de título de fallback quando o `pr.md` não é usado.
+- Limites do artefato: `title` de uma linha com até 256 runas; até 50 labels únicos de até 100 runas cada (deduplicados sem diferenciar maiúsculas). `labels` ausente, `null` ou `[]` é lista vazia e não chama `gh`.
+- Artefato ausente, vazio, JSON inválido ou título/labels inválidos cai no formato atual (`aiw: <título>` no PR e `aiw: <título> (<run-id>)` no commit), sem aplicar labels, e registra `delivery.pr_json_fallback` com `path` e `reason` (`missing`, `read_error`, `empty_file`, `invalid_json`, `title_invalid`, `labels_invalid`, podendo incluir `detail`).
+- Falha ao aplicar labels nunca bloqueia a entrega: fica como aviso no log e evento `delivery.pr_labels_failed` com `pr_url`, `labels` e `error`; o AIW não cria labels ausentes nem valida a lista contra o GitHub.
+- O artefato deve ser gravado durante a implementação, antes do primeiro `deliver`; se surgir depois do commit, o assunto do commit não é reescrito, mas uma criação de PR posterior ainda pode usar o título. Prompts customizados de `implement` precisam incluir a instrução para gerar o arquivo.
 
 Limitações desta versão:
 
@@ -705,7 +710,9 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 
 - `delivery.pr_meta: fixed` (default) mantém o comportamento histórico: commit
   `aiw: <título> (<run-id>)`, título `aiw: <título>` e corpo gerado pelo AIW.
-  `fixed` continua gravando a URL do PR em `.aiw-run/pr.md`.
+  `fixed` continua gravando a URL do PR em `.aiw-run/pr.md`. Um
+  `.aiw-run/pr.json` válido ainda pode fornecer título e labels (ver entrega
+  abaixo); `pr_meta: agent` com `pr.md` válido tem precedência sobre esse título.
 - `delivery.pr_meta: agent` (somente com `delivery.mode: pr`) roda o prompt `pr`
   dentro do estágio `deliver`, depois do diff e antes do commit. O agente lê
   `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md`, procura o template de PR do

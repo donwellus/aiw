@@ -1272,6 +1272,10 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		span.End(nil, err)
 		return err
 	}
+	artifact := prJSONArtifact{}
+	if p.deliveryModeOf(run) == DeliveryModePR && !p.prExists(run) {
+		artifact = p.resolvePRJSON(run)
+	}
 	changed, err := wt.Changed(ctx)
 	if err != nil {
 		span.End(nil, err)
@@ -1304,7 +1308,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	}
 
 	if changed {
-		message := fmt.Sprintf("aiw: %s (%s)", run.Task.Title, run.ID)
+		message := deliveryCommitSubject(run, artifact)
 		if meta != nil && meta.Valid {
 			message = meta.Title
 		}
@@ -1331,7 +1335,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 
 	switch run.DeliveryMode {
 	case DeliveryModePR:
-		if err := p.deliverPR(ctx, run, trace, opts, budget, wt, meta); err != nil {
+		if err := p.deliverPR(ctx, run, trace, opts, budget, wt, meta, artifact); err != nil {
 			span.End(nil, err)
 			return err
 		}
@@ -1835,7 +1839,10 @@ func checkFailed(check prCheck) bool {
 	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
 }
 
-func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, meta *prMetadata) error {
+// createPR cria o PR novo. meta (delivery.pr_meta) tem precedência sobre
+// título/corpo; artifact (.aiw-run/pr.json) fornece o título de fallback e os
+// labels aplicados após a criação.
+func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, meta *prMetadata, artifact prJSONArtifact) error {
 	remote := remoteEfetivo(run)
 	if remote == "" {
 		return errors.New("criar PR exige codebase.remote configurado")
@@ -1852,7 +1859,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
 	}
 	base := baseBranch(ctx, run)
-	title := fmt.Sprintf("aiw: %s", run.Task.Title)
+	title := deliveryPRTitle(run, artifact)
 	body := p.prBody(run, p.readWork(run, "spec.md"))
 	if meta != nil && meta.Valid {
 		title = meta.Title
@@ -1885,6 +1892,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	}
 	p.mirror(run)
 	p.save(run, p.runDir(run))
+	p.applyPRLabels(ctx, run, wt.Path, artifact.Labels)
 	p.requestPRReviewers(ctx, run, wt)
 	if opts.OnDelivery != nil {
 		if err := opts.OnDelivery(run); err != nil {
@@ -2139,6 +2147,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		PlanPath:       p.workArtifact(run, "plan.md"),
 		PlanReviewPath: p.workArtifact(run, "plan-review.md"),
 		ImplementPath:  p.workArtifact(run, "implement.md"),
+		PRJSONPath:     p.workArtifact(run, "pr.json"),
 		ReviewPath:     p.workArtifact(run, "review.md"),
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
