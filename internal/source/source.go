@@ -321,6 +321,7 @@ type PullRequestFeedback struct {
 	ThreadID  string    `json:"thread_id,omitempty"`
 	Kind      string    `json:"kind"`
 	Author    string    `json:"author,omitempty"`
+	IsBot     bool      `json:"is_bot,omitempty"`
 	Body      string    `json:"body"`
 	Path      string    `json:"path,omitempty"`
 	Line      int       `json:"line,omitempty"`

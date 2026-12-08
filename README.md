@@ -463,6 +463,9 @@ implement → test → review
   - `consume`/`require` exige codebase GitHub, independentemente da source da tarefa; codebase `local`/`unsupported` é erro de configuração.
 - O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana.
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. Respostas do aiw levam um marcador oculto e não são reinjetadas.
+- Itens sem thread da mesma rodada são citados em **um único** comentário de topo (ID e, quando disponíveis, autor/URL e resposta específica); itens em thread recebem a resposta na própria thread.
+- `ITEM_REPLY: <id> | <texto>` é opcional e repetível no arquivo do corretor; sem ele, o `REPLY` global é o fallback. A `DECISION` continua única e governa testes/commit/push.
+- Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado como processado. `delivery.external_review_bots` lista os logins completos (trim, case-insensitive) de bots de review cujo feedback continua válido; `dependabot` não libera `dependabot[bot]`. Lista vazia ignora todo feedback de bot, então bots legítimos precisam ser listados.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
 - Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL) e marca o feedback como processado.
 - No resume/MergePR, o CI é classificado por freshness (`fresh`, `in_progress`, `stale`, `transient`, `real_failure`) usando o SHA efetivamente testado por check e a base da branch. `delivery.resume_policy` (`off`, `wait`, `rerun`, `refresh`; default `refresh`) decide a ação: `rerun` reexecuta falhas transitórias e `refresh` empurra a branch ou usa `gh pr update-branch`; ambos no máximo uma vez por SHA. `real_failure` nunca dispara refresh/rerun. A entrega inicial ignora a matriz.
@@ -774,6 +777,7 @@ delivery:
   merge_concurrency: 1
   external_review: ignore      # ignore | consume | require (grupo)
   external_reply: auto_unless_conflict
+  external_review_bots: []     # logins de bots de review aceitos; [] ignora todo bot
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
@@ -861,8 +865,8 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
   em execução ainda usa o hash antigo.
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
-  incluindo `delivery.reviewers` (escalar `auto` ou lista de logins) e
-  `delivery.reviewers_count`,
+  incluindo `delivery.reviewers` (escalar `auto` ou lista de logins),
+  `delivery.reviewers_count` e `delivery.external_review_bots` (lista de logins),
   `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` e

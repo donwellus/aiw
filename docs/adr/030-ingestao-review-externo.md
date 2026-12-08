@@ -57,3 +57,47 @@ Negativas e riscos:
 - Não há resolução automática de threads; o revisor precisa resolver/aprovar.
 - `require` depende de um revisor humano real; não funciona sem equipe.
 - Feedback externo muito amplo pode consumir `max_fix_rounds`; depois pausa.
+
+## Atualização #114 — agregação de respostas e filtro de bots
+
+### Contexto
+
+O corretor externo tinha uma única `REPLY`, publicada para cada item pendente.
+Itens sem `ThreadID` caíam em `gh pr comment`, então uma rodada com N itens fora
+de thread gerava N comentários de topo idênticos. A leitura do host também não
+distinguia autores bot: avisos automáticos (por exemplo, "automatic reviews
+paused") eram tratados como feedback acionável e recebiam resposta.
+
+### Decisão
+
+1. `source.PullRequestFeedback` ganha `IsBot` (`is_bot` no JSON). O host GitHub
+   preenche a flag com `author.__typename == "Bot"` ou login terminado em
+   `[bot]` (case-insensitive), mas continua devolvendo o feedback; a política de
+   ignorar fica no pipeline, que conhece a allowlist.
+2. `delivery.external_review_bots` é uma lista de logins completos de bots de
+   review aceitos, normalizada com `NormalizeReviewersList` (trim, case-
+   insensitive, sem times). O default vazio ignora todo feedback de bot.
+3. `pendingExternalFeedback` descarta bot fora da allowlist em todos os `Kind` e
+   `State`; o item não entra no prompt, não recebe resposta e não é gravado em
+   `run.external_review.processed`.
+4. O contrato do corretor ganha `ITEM_REPLY: <id> | <texto>` opcional e
+   repetível. A `REPLY` global continua sendo o fallback e a `DECISION` continua
+   única, governando testes/commit/push/conflito.
+5. Itens com thread recebem a resposta na própria thread, com `ITEM_REPLY` do
+   item quando houver. Todos os itens sem thread são citados em **uma única**
+   chamada de resposta de topo por rodada, via item sintético
+   `external-review:aggregate` sem `ThreadID`; a interface
+   `source.PullRequestReviewer` não muda.
+
+### Consequências
+
+- Menos ruído: uma rodada gera no máximo um comentário de topo, mesmo com vários
+  itens sem thread.
+- Bots de review legítimos precisam ser listados pelo login completo exibido
+  pelo host; `dependabot` não libera `dependabot[bot]`.
+- `reviewDecision`, aprovação, auto-merge, branch protection e resolução de
+  threads não mudam: um review de bot com `CHANGES_REQUESTED` pode continuar
+  influenciando o host, mas não é tratado nem respondido.
+- Comentários duplicados já publicados por versões anteriores não são apagados
+  ou editados, e IDs de bots já gravados em `Processed` não são migrados nem
+  reprocessados.

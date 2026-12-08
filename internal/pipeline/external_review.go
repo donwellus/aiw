@@ -21,10 +21,15 @@ type externalReviewOutcome struct {
 }
 
 type externalVerdict struct {
-	Decision string
-	Reply    string
-	Details  string
+	Decision    string
+	Reply       string
+	ItemReplies map[string]string
+	Details     string
 }
+
+// externalAggregateFeedbackID identifica o item sintético usado para publicar
+// um único comentário de topo por rodada. Ele nunca é gravado em Processed.
+const externalAggregateFeedbackID = "external-review:aggregate"
 
 func (p *Pipeline) externalReviewMode() string {
 	return codebase.ExternalReviewMode(p.Cfg)
@@ -73,14 +78,40 @@ func (p *Pipeline) pendingExternalFeedback(run *RunState, feedback []source.Pull
 	for _, id := range state.Processed {
 		processed[id] = true
 	}
+	allowlist := externalBotAllowlist(p.Cfg.Delivery.ExternalReviewBots)
 	pending := make([]source.PullRequestFeedback, 0, len(feedback))
 	for _, item := range feedback {
 		if processed[item.ID] || strings.TrimSpace(item.Body) == "" {
 			continue
 		}
+		if externalFeedbackIsBot(item) && !allowlist[strings.ToLower(strings.TrimSpace(item.Author))] {
+			continue
+		}
 		pending = append(pending, item)
 	}
 	return pending
+}
+
+// externalBotAllowlist normaliza logins de bots de review liberados. A
+// comparação é pelo login completo e case-insensitive: `dependabot` não libera
+// `dependabot[bot]`.
+func externalBotAllowlist(logins []string) map[string]bool {
+	allowlist := make(map[string]bool, len(logins))
+	for _, login := range logins {
+		if key := strings.ToLower(strings.TrimSpace(login)); key != "" {
+			allowlist[key] = true
+		}
+	}
+	return allowlist
+}
+
+func externalFeedbackIsBot(item source.PullRequestFeedback) bool {
+	return item.IsBot || externalBotLogin(item.Author)
+}
+
+func externalBotLogin(login string) bool {
+	login = strings.ToLower(strings.TrimSpace(login))
+	return strings.HasSuffix(login, "[bot]")
 }
 
 func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, budget float64) (externalReviewOutcome, error) {
@@ -163,14 +194,14 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		if err := wt.Push(ctx); err != nil {
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}
-		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, false)
+		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemReplies, false)
 		p.markExternalProcessed(run, pending)
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.fixed", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
 		return externalReviewOutcome{Handled: true, Fixed: true}, nil
 	case "NO_ACTION":
-		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, false)
+		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemReplies, false)
 		p.markExternalProcessed(run, pending)
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.no_action", map[string]any{"round": round, "feedback": len(pending)})
@@ -188,19 +219,72 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	}
 }
 
-func (p *Pipeline) replyExternalReview(ctx context.Context, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, reply string, conflict bool) {
+func (p *Pipeline) replyExternalReview(ctx context.Context, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, reply string, itemReplies map[string]string, conflict bool) {
 	if !p.externalReplyAllowed(conflict) {
 		return
 	}
-	reply = strings.TrimSpace(reply)
-	if reply == "" {
-		reply = "aiw: feedback verificado; nenhuma promessa de merge é feita por este comentário."
+	globalReply := strings.TrimSpace(reply)
+	if globalReply == "" {
+		globalReply = "aiw: feedback verificado; nenhuma promessa de merge é feita por este comentário."
 	}
+	threadItems := make([]source.PullRequestFeedback, 0, len(feedback))
+	threadlessItems := make([]source.PullRequestFeedback, 0, len(feedback))
 	for _, item := range feedback {
-		if err := reviewer.ReplyPullRequestFeedback(ctx, pr, item, reply); err != nil {
+		if strings.TrimSpace(item.ThreadID) != "" {
+			threadItems = append(threadItems, item)
+			continue
+		}
+		threadlessItems = append(threadlessItems, item)
+	}
+	for _, item := range threadItems {
+		body := externalItemReply(itemReplies, item.ID)
+		if body == "" {
+			body = globalReply
+		}
+		if err := reviewer.ReplyPullRequestFeedback(ctx, pr, item, body); err != nil {
 			p.Log.Warn("falha ao responder review externo", "feedback", item.ID, "error", err)
 		}
 	}
+	if len(threadlessItems) == 0 {
+		return
+	}
+	aggregate := source.PullRequestFeedback{
+		ID:   externalAggregateFeedbackID,
+		Kind: "comment",
+	}
+	if err := reviewer.ReplyPullRequestFeedback(ctx, pr, aggregate, externalAggregateReply(globalReply, threadlessItems, itemReplies)); err != nil {
+		p.Log.Warn("falha ao responder review externo", "feedback", externalAggregateFeedbackID, "error", err)
+	}
+}
+
+func externalItemReply(itemReplies map[string]string, id string) string {
+	if len(itemReplies) == 0 || id == "" {
+		return ""
+	}
+	return strings.TrimSpace(itemReplies[id])
+}
+
+// externalAggregateReply monta o único comentário de topo da rodada para os
+// itens sem thread, citando IDs, autor/URL e a resposta específica do item
+// quando o corretor a forneceu.
+func externalAggregateReply(reply string, items []source.PullRequestFeedback, itemReplies map[string]string) string {
+	var builder strings.Builder
+	builder.WriteString(strings.TrimSpace(reply))
+	builder.WriteString("\n\nItens de feedback sem thread nesta rodada:")
+	for _, item := range items {
+		builder.WriteString("\n- ")
+		builder.WriteString(item.ID)
+		if author := strings.TrimSpace(item.Author); author != "" {
+			fmt.Fprintf(&builder, " (%s)", author)
+		}
+		if url := strings.TrimSpace(item.URL); url != "" {
+			builder.WriteString(" " + url)
+		}
+		if itemReply := externalItemReply(itemReplies, item.ID); itemReply != "" {
+			builder.WriteString(" — " + itemReply)
+		}
+	}
+	return builder.String()
 }
 
 func (p *Pipeline) externalReplyAllowed(conflict bool) bool {
@@ -254,7 +338,10 @@ func externalFeedbackText(feedback []source.PullRequestFeedback) string {
 }
 
 func parseExternalVerdict(text string) externalVerdict {
-	verdict := externalVerdict{Decision: "NEEDS_CLARIFICATION"}
+	verdict := externalVerdict{
+		Decision:    "NEEDS_CLARIFICATION",
+		ItemReplies: map[string]string{},
+	}
 	lines := strings.Split(text, "\n")
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -262,6 +349,15 @@ func parseExternalVerdict(text string) externalVerdict {
 		switch {
 		case strings.HasPrefix(upper, "DECISION:"):
 			verdict.Decision = normalizeExternalDecision(strings.TrimSpace(line[len("DECISION:"):]))
+		case strings.HasPrefix(upper, "ITEM_REPLY:"):
+			payload := strings.TrimSpace(line[len("ITEM_REPLY:"):])
+			id, itemReply, ok := strings.Cut(payload, "|")
+			id = strings.TrimSpace(id)
+			itemReply = strings.TrimSpace(itemReply)
+			if !ok || id == "" || itemReply == "" {
+				continue
+			}
+			verdict.ItemReplies[id] = itemReply
 		case strings.HasPrefix(upper, "REPLY:"):
 			verdict.Reply = strings.TrimSpace(line[len("REPLY:"):])
 		}

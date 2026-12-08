@@ -292,8 +292,9 @@ aiw_daemon_restart {confirm: true}
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
 - Allowlist: `delivery.*` operacional (exceto `delivery.mode`), incluindo
-  `delivery.reviewers` (escalar `auto` ou lista de logins) e
-  `delivery.reviewers_count`,
+  `delivery.reviewers` (escalar `auto` ou lista de logins),
+  `delivery.reviewers_count` e `delivery.external_review_bots` (lista de logins
+  de bots de review),
   `defaults.workers/budget_usd/timeout/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
@@ -620,6 +621,15 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   review externo. Com codebase GitHub, `aiw doctor` mostra
   `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa sobre `gh`
   ausente/desautenticado/sem permissão.
+- Uma rodada de review externo responde cada item em thread na própria thread e
+  agrupa os itens sem thread em **um único** comentário de topo, citando os IDs.
+  O corretor pode responder por item com `ITEM_REPLY: <id> | <texto>`; o `REPLY`
+  global é o fallback e a `DECISION` continua única.
+- Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
+  ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
+  como processado. Só os logins completos listados em
+  `delivery.external_review_bots` (trim, case-insensitive) continuam válidos;
+  `dependabot` não libera `dependabot[bot]`, e lista vazia ignora todo bot.
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins
   de usuários ou o escalar `auto`; times (`org/team`, qualquer `/`) são
   rejeitados. `delivery.reviewers_count` (default 2) só limita o `auto`. O
@@ -632,8 +642,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   uma vez por PR, exclui autor/bots e desempata por login ascendente.
 - `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
   `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
-  `delivery.reviewers` e `delivery.reviewers_count` são editáveis pelo fluxo
-  `config_preview`/`config_apply`, inclusive o escalar `auto` e a lista.
+  `delivery.reviewers`, `delivery.reviewers_count` e
+  `delivery.external_review_bots` são editáveis pelo fluxo
+  `config_preview`/`config_apply`, inclusive o escalar `auto` e as listas de
+  logins.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.
