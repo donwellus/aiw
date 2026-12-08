@@ -212,6 +212,12 @@ func toolError(message string) map[string]any {
 	return callResult{IsError: true, Content: []content{{Type: "text", Text: message}}}.toMap()
 }
 
+// busyRunMessage é a resposta padrão quando já existe operação ativa para a
+// run e o enfileiramento condicional foi recusado.
+func busyRunMessage(runID string) string {
+	return "busy: já existe operação ativa para a run " + runID
+}
+
 func toolResult(value any) (map[string]any, error) {
 	text, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {

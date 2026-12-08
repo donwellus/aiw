@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -261,5 +262,146 @@ func TestClaimNextResumeAllBlocksRunLease(t *testing.T) {
 	claimed, err = store.ClaimNext()
 	if err != nil || claimed == nil || claimed.ID != allOp.ID {
 		t.Fatalf("resume_all deveria ser claimado após liberar lease da run: %+v %v", claimed, err)
+	}
+}
+
+func TestEnqueueIfIdleLifecycle(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil)
+	if err != nil || !ok || first == nil {
+		t.Fatalf("primeiro enqueue = %+v %v %v", first, ok, err)
+	}
+	second, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil)
+	if err != nil || ok || second != nil {
+		t.Fatalf("segundo enqueue = %+v %v %v; esperado busy", second, ok, err)
+	}
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != first.ID {
+		t.Fatalf("claim = %+v %v", claimed, err)
+	}
+	if _, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil); err != nil || ok {
+		t.Fatalf("running deveria bloquear: ok=%v err=%v", ok, err)
+	}
+	if err := store.Finish(first.ID, StatusSucceeded, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	third, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil)
+	if err != nil || !ok || third == nil {
+		t.Fatalf("após Finish = %+v %v %v", third, ok, err)
+	}
+}
+
+func TestEnqueueIfIdlePrepareBeforePublish(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listedDuringPrepare := -1
+	operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, func() error {
+		operations, err := store.List(0)
+		if err != nil {
+			return err
+		}
+		listedDuringPrepare = len(operations)
+		return nil
+	})
+	if err != nil || !ok || operation == nil {
+		t.Fatalf("enqueue = %+v %v %v", operation, ok, err)
+	}
+	if listedDuringPrepare != 0 {
+		t.Fatalf("operação visível durante prepare: %d", listedDuringPrepare)
+	}
+	operations, err := store.List(0)
+	if err != nil || len(operations) != 1 {
+		t.Fatalf("após prepare: %+v %v", operations, err)
+	}
+}
+
+func TestEnqueueIfIdlePrepareError(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantErr := errors.New("prepare falhou")
+	operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, func() error {
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) || ok || operation != nil {
+		t.Fatalf("enqueue = %+v %v %v", operation, ok, err)
+	}
+	// O lease foi liberado: outro enqueue deve funcionar.
+	if _, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil); err != nil || !ok {
+		t.Fatalf("lease não liberado: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestEnqueueIfIdleBusyLease(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.AcquireLease("run-1"); err != nil || !ok {
+		t.Fatalf("lease: %v %v", ok, err)
+	}
+	defer store.ReleaseLease("run-1")
+	if operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil); err != nil || ok || operation != nil {
+		t.Fatalf("lease ocupado deveria bloquear: %+v %v %v", operation, ok, err)
+	}
+}
+
+func TestEnqueueIfIdleBlocksResumeAll(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enqueue(ActionResumeAll, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil); err != nil || ok || operation != nil {
+		t.Fatalf("resume_all queued deveria bloquear: %+v %v %v", operation, ok, err)
+	}
+}
+
+func TestEnqueueIfIdleConcurrentAcrossStores(t *testing.T) {
+	cfg := testConfig(t)
+	first, err := OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := []*OperationStore{first, second, first, second}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	created := 0
+	for i := 0; i < 8; i++ {
+		store := stores[i%len(stores)]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-concurrent", nil, nil)
+			if err != nil {
+				t.Errorf("enqueue: %v", err)
+				return
+			}
+			if ok && operation != nil {
+				mu.Lock()
+				created++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if created != 1 {
+		t.Fatalf("operações criadas = %d; esperado 1", created)
+	}
+	operations, err := first.List(0)
+	if err != nil || len(operations) != 1 {
+		t.Fatalf("lista = %+v %v", operations, err)
 	}
 }

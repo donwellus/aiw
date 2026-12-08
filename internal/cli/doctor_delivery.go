@@ -215,6 +215,15 @@ func rulesetRequiredReviews(detail rulesetDetail) bool {
 	return false
 }
 
+// deliveryPollSummary descreve a passagem periódica de delivery configurada.
+func deliveryPollSummary(cfg *config.Config) string {
+	poll := cfg.Delivery.PollIntervalValue()
+	if poll <= 0 {
+		return "delivery.poll_interval: 0 (desligado)"
+	}
+	return fmt.Sprintf("delivery.poll_interval: %s", poll)
+}
+
 // externalReviewDiagnostic descreve a origem do reviewer externo e as
 // limitações detectadas no gh.
 type externalReviewDiagnostic struct {

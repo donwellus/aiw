@@ -33,6 +33,10 @@ func newPauseCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if result.Status == "paused" {
+				fmt.Fprintf(out, "run %s: %s\n", result.RunID, result.Message)
+				return nil
+			}
 			if result.AlreadyActive {
 				fmt.Fprintf(out, "run %s já está pausada; use aiw resume %s\n", result.RunID, result.RunID)
 				return nil

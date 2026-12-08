@@ -23,12 +23,13 @@ const (
 	StatusFailed    = "failed"
 	StatusCanceled  = "canceled"
 
-	ActionResume     = "resume"
-	ActionResumeAll  = "resume_all"
-	ActionRerun      = "rerun"
-	ActionRefine     = "refine"
-	ActionMerge      = "merge"
-	ActionSyncBranch = "sync_branch"
+	ActionResume       = "resume"
+	ActionResumeAll    = "resume_all"
+	ActionRerun        = "rerun"
+	ActionRefine       = "refine"
+	ActionMerge        = "merge"
+	ActionSyncBranch   = "sync_branch"
+	ActionDeliveryPoll = "delivery_poll"
 )
 
 type Operation struct {
@@ -78,7 +79,7 @@ func (s *OperationStore) Dir() string {
 }
 
 func (s *OperationStore) Enqueue(action, runID string, args map[string]any) (*Operation, error) {
-	if action != ActionResume && action != ActionResumeAll && action != ActionRerun && action != ActionRefine && action != ActionMerge && action != ActionSyncBranch {
+	if !validAction(action) {
 		return nil, fmt.Errorf("ação de operação desconhecida: %s", action)
 	}
 	operation := &Operation{
@@ -93,6 +94,68 @@ func (s *OperationStore) Enqueue(action, runID string, args map[string]any) (*Op
 		return nil, err
 	}
 	return operation, nil
+}
+
+// validAction lista as ações de controle aceitas pela fila.
+func validAction(action string) bool {
+	switch action {
+	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionMerge, ActionSyncBranch, ActionDeliveryPoll:
+		return true
+	default:
+		return false
+	}
+}
+
+// EnqueueIfIdle enfileira somente se não houver operação queued/running para a
+// run. A checagem, o prepare e a publicação da operação acontecem sob o lease
+// por run, o mesmo usado por ClaimNext, o que serializa também entre processos.
+// prepare, quando não nil, roda depois da checagem de idle e ANTES de a
+// operação ficar visível ao executor.
+func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any, prepare func() error) (*Operation, bool, error) {
+	if !validAction(action) {
+		return nil, false, fmt.Errorf("ação de operação desconhecida: %s", action)
+	}
+	if strings.TrimSpace(runID) == "" {
+		return nil, false, errors.New("run_id obrigatório para enfileiramento condicional")
+	}
+	acquired, err := s.leases.Acquire(runID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !acquired {
+		return nil, false, nil
+	}
+	defer s.leases.Release(runID)
+
+	operations, err := s.List(0)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, operation := range operations {
+		if operation.Status != StatusQueued && operation.Status != StatusRunning {
+			continue
+		}
+		if operation.RunID == runID || operation.Action == ActionResumeAll {
+			return nil, false, nil
+		}
+	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return nil, false, err
+		}
+	}
+	operation := &Operation{
+		ID:          newOperationID(),
+		Action:      action,
+		RunID:       runID,
+		Status:      StatusQueued,
+		Args:        args,
+		RequestedAt: time.Now().UTC(),
+	}
+	if err := s.write(operation); err != nil {
+		return nil, false, err
+	}
+	return operation, true, nil
 }
 
 func (s *OperationStore) Get(id string) (*Operation, error) {

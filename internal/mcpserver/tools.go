@@ -1443,15 +1443,18 @@ func (s *Server) toolRefine(raw json.RawMessage) (any, *rpcError) {
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
-	operation, err := ops.Enqueue(control.ActionRefine, args.RunID, map[string]any{
+	operation, ok, err := ops.EnqueueIfIdle(control.ActionRefine, args.RunID, map[string]any{
 		"target":     target,
 		"feedback":   args.Feedback,
 		"preview_id": strings.TrimSpace(args.PreviewID),
 		"auto":       args.Auto,
 		"budget_usd": args.BudgetUSD,
-	})
+	}, nil)
 	if err != nil {
 		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation})
 	if err != nil {
@@ -1517,9 +1520,12 @@ func (s *Server) toolMerge(raw json.RawMessage) (any, *rpcError) {
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
-	operation, err := store.Enqueue(control.ActionMerge, args.RunID, map[string]any{"pr_url": args.PRURL})
+	operation, ok, err := store.EnqueueIfIdle(control.ActionMerge, args.RunID, map[string]any{"pr_url": args.PRURL}, nil)
 	if err != nil {
 		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation, "daemon": info})
 	if err != nil {
@@ -1563,16 +1569,16 @@ func (s *Server) toolSyncBranch(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
-	if store.HasActive(control.ActionSyncBranch, args.RunID) {
-		return toolError("busy: já existe sync_branch em andamento para a run"), nil
-	}
-	operation, err := store.Enqueue(control.ActionSyncBranch, args.RunID, map[string]any{
+	operation, ok, err := store.EnqueueIfIdle(control.ActionSyncBranch, args.RunID, map[string]any{
 		"strategy":   string(strategy),
 		"force":      args.Force,
 		"budget_usd": args.BudgetUSD,
-	})
+	}, nil)
 	if err != nil {
 		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation, "daemon": info})
 	if err != nil {
@@ -1613,12 +1619,28 @@ func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 	if args.All {
 		action = control.ActionResumeAll
 	}
-	operation, err := store.Enqueue(action, args.RunID, map[string]any{
-		"auto":       args.Auto,
-		"budget_usd": args.BudgetUSD,
-	})
-	if err != nil {
-		return toolError(err.Error()), nil
+	var operation *control.Operation
+	if action == control.ActionResume {
+		enqueuedOp, ok, err := store.EnqueueIfIdle(action, args.RunID, map[string]any{
+			"auto":       args.Auto,
+			"budget_usd": args.BudgetUSD,
+		}, nil)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		if !ok {
+			return toolError(busyRunMessage(args.RunID)), nil
+		}
+		operation = enqueuedOp
+	} else {
+		enqueuedOp, err := store.Enqueue(action, args.RunID, map[string]any{
+			"auto":       args.Auto,
+			"budget_usd": args.BudgetUSD,
+		})
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		operation = enqueuedOp
 	}
 	value, err := toolResult(map[string]any{"operation": operation, "daemon": info})
 	if err != nil {
@@ -2311,9 +2333,12 @@ func (s *Server) toolCIDecision(raw json.RawMessage) (any, *rpcError) {
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
-	operation, err := store.Enqueue(control.ActionResume, args.RunID, map[string]any{})
+	operation, ok, err := store.EnqueueIfIdle(control.ActionResume, args.RunID, map[string]any{}, nil)
 	if err != nil {
 		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation, "feedback_path": feedbackPath})
 	if err != nil {

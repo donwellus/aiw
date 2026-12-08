@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -420,5 +421,35 @@ func TestShowActiveFailedDisappearsAfterTerminal(t *testing.T) {
 				t.Fatalf("mensagem de lista vazia ausente:\n%s", out.String())
 			}
 		})
+	}
+}
+
+func TestStatusDetailNextPoll(t *testing.T) {
+	root := writeCLIConfig(t, doctorCodebaseConfig)
+	cfg, err := config.Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
+	run := &pipeline.RunState{
+		ID:           "run-next-poll",
+		Task:         source.Task{Source: "folder", ExternalID: "poll", Title: "Poll"},
+		Source:       "folder",
+		Status:       "paused",
+		Stage:        "deliver",
+		DeliveryMode: pipeline.DeliveryModePR,
+		PRURL:        "https://github.com/owner/repo/pull/1",
+		Delivery:     &pipeline.DeliveryState{Status: pipeline.DeliveryStatusPRReview, NextPollAt: next},
+		Gates:        map[string]string{},
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	out, err := executeRoot(t, "--root", root, "status", run.ID)
+	if err != nil {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "próxima passagem: 2026-12-08T16:30:00Z") {
+		t.Fatalf("status sem próxima passagem:\n%s", out)
 	}
 }

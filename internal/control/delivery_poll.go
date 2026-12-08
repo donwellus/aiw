@@ -1,0 +1,132 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/pause"
+	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/source"
+	"github.com/donwellus/aiw/internal/sources"
+	"github.com/donwellus/aiw/internal/state"
+)
+
+// errDeliveryPollNotEligible é a sentinela interna usada pelo prepare do
+// EnqueueIfIdle quando a run deixou de ser elegível entre a varredura e o
+// enfileiramento. É tratada como skip silencioso.
+var errDeliveryPollNotEligible = errors.New("run inelegível para passagem de delivery")
+
+// EnqueueDeliveryPolls enfileira no máximo uma passagem de delivery por run
+// delegated elegível. O next_poll_at é gravado somente no prepare, sob o lease
+// da run e antes de a operação ficar visível ao executor.
+func EnqueueDeliveryPolls(
+	ctx context.Context,
+	cfg *config.Config,
+	store *state.Store,
+	ops *OperationStore,
+	now time.Time,
+) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	interval := cfg.Delivery.PollIntervalValue()
+	if interval <= 0 {
+		return 0, nil
+	}
+	if pause.Active(cfg.DataDir()) || draining.Active(cfg.DataDir()) {
+		return 0, nil
+	}
+	delegated := strings.EqualFold(strings.TrimSpace(cfg.Delivery.Merge), "delegated")
+	if !delegated {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	next := now.Add(interval).UTC()
+
+	enqueued := 0
+	var firstErr error
+	for _, record := range state.LatestByID(store.All()) {
+		if err := ctx.Err(); err != nil {
+			return enqueued, err
+		}
+		if record.Status != "paused" || record.RunID == "" {
+			continue
+		}
+		run, err := pipeline.LoadRun(cfg, record.RunID)
+		if err != nil {
+			continue
+		}
+		if eligible, _ := pipeline.DeliveryPollEligible(run, delegated); !eligible {
+			continue
+		}
+		if deliveryPollPaused(cfg, run.ID) {
+			continue
+		}
+		if source.HasLabel(run.Task.Labels, source.HoldLabel) {
+			continue
+		}
+		// Hold aplicado depois da criação da run: best-effort. Falha de
+		// open/fetch usa somente o cache e não interrompe o tick.
+		if deliveryPollHoldInSource(ctx, cfg, run) {
+			continue
+		}
+		_, ok, err := ops.EnqueueIfIdle(ActionDeliveryPoll, run.ID, nil, func() error {
+			current, err := pipeline.LoadRun(cfg, run.ID)
+			if err != nil {
+				return err
+			}
+			if eligible, _ := pipeline.DeliveryPollEligible(current, delegated); !eligible {
+				return errDeliveryPollNotEligible
+			}
+			if deliveryPollPaused(cfg, current.ID) {
+				return errDeliveryPollNotEligible
+			}
+			if source.HasLabel(current.Task.Labels, source.HoldLabel) {
+				return errDeliveryPollNotEligible
+			}
+			if current.Delivery == nil {
+				return errDeliveryPollNotEligible
+			}
+			current.Delivery.NextPollAt = next
+			return pipeline.SaveRun(cfg, current)
+		})
+		if err != nil {
+			if errors.Is(err, errDeliveryPollNotEligible) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if ok {
+			enqueued++
+		}
+	}
+	return enqueued, firstErr
+}
+
+func deliveryPollPaused(cfg *config.Config, runID string) bool {
+	_, err := os.Stat(filepath.Join(cfg.RunsDir(), runID, pipeline.PauseMarker))
+	return err == nil
+}
+
+func deliveryPollHoldInSource(ctx context.Context, cfg *config.Config, run *pipeline.RunState) bool {
+	src, err := sources.NewRegistry(cfg).Open(run.Source)
+	if err != nil {
+		return false
+	}
+	task, err := src.Fetch(ctx, run.Ref)
+	if err != nil || task == nil {
+		return false
+	}
+	return source.HasLabel(task.Labels, source.HoldLabel)
+}

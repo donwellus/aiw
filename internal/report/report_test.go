@@ -300,3 +300,45 @@ func TestBuildWaitingNetwork(t *testing.T) {
 		t.Fatalf("task.Network = %+v", task.Network)
 	}
 }
+
+func TestReportDeliveryNextPollAt(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
+	run := &pipeline.RunState{
+		ID:           "run-poll",
+		Task:         source.Task{Source: "folder", ExternalID: "poll", Title: "Poll", ClaimKey: "folder:poll"},
+		Source:       "folder",
+		Status:       "paused",
+		Stage:        "deliver",
+		DeliveryMode: pipeline.DeliveryModePR,
+		PRURL:        "https://github.com/owner/repo/pull/1",
+		Delivery:     &pipeline.DeliveryState{Status: pipeline.DeliveryStatusPRReview, NextPollAt: next},
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "poll", Status: "paused", RunID: run.ID, Key: "folder:poll"}); err != nil {
+		t.Fatal(err)
+	}
+	built, err := Build(cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *Task
+	for i := range built.Tasks {
+		if built.Tasks[i].RunID == run.ID {
+			found = &built.Tasks[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("run ausente do relatório: %+v", built.Tasks)
+	}
+	if !found.DeliveryNextPollAt.Equal(next) {
+		t.Fatalf("delivery_next_poll_at = %v, esperado %v", found.DeliveryNextPollAt, next)
+	}
+}

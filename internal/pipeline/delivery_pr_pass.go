@@ -19,12 +19,53 @@ type prPassOutcome struct {
 	Changed      bool   // feedback/conflito/CI/refresh exige nova passagem
 	Ready        bool   // APPROVED + CI/mergeabilidade OK
 	AlreadyArmed bool   // status.AutoMergeRequest != nil
+	Result       string // resultado estável da passagem (DeliveryPoll*)
 	Reason       string // motivo legível quando não está pronto/mudou
 }
 
 type delegatedOutcome struct {
 	Merged           bool
 	AutoMergeEnabled bool
+	Result           string
+	Reason           string
+}
+
+// pendingError anexa o resultado estável quando um helper devolve uma pendência
+// de entrega (ErrDeliveryPending) sem classificação específica.
+func (out *prPassOutcome) pendingError(err error) error {
+	if err != nil && errors.Is(err, ErrDeliveryPending) && out.Result == "" {
+		out.Result = DeliveryPollChecksFailed
+		if strings.TrimSpace(out.Reason) == "" {
+			out.Reason = strings.TrimSpace(err.Error())
+		}
+	}
+	return err
+}
+
+// requiredCheckFailed identifica um check obrigatório concluído com falha.
+// Serve apenas para classificar o resultado da passagem; a remediação de CI é
+// tratada antes, por failedCIFixChecks/remediateCIFailure.
+func (p *Pipeline) requiredCheckFailed(status prStatus) (string, bool) {
+	if !p.Cfg.Delivery.RequireCIEnabled() {
+		return "", false
+	}
+	required := p.Cfg.Delivery.RequiredChecks
+	if len(required) == 0 {
+		for _, check := range status.StatusChecks {
+			required = append(required, checkName(check))
+		}
+	}
+	for _, name := range required {
+		for _, check := range status.StatusChecks {
+			if checkName(check) != name {
+				continue
+			}
+			if checkFailed(check) {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // prReviewPass lê o status e executa no máximo uma ação (conflito, feedback
@@ -41,19 +82,23 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	seenHeads := map[string]bool{}
 	external, err := p.reconcileHead(ctx, run, status, seenHeads)
 	if err != nil {
-		return out, err
+		return out, out.pendingError(err)
 	}
 	if external {
 		out.Changed = true
+		out.Result = DeliveryPollChanged
 		out.Reason = "head externo reconciliado; nova passagem necessária"
 		return out, nil
 	}
 
 	if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
 		out.Merged = true
+		out.Result = DeliveryPollMerged
+		out.Reason = "PR mergeado pelo host"
 		return out, nil
 	}
 	if state := strings.TrimSpace(status.State); state != "" && !strings.EqualFold(state, "OPEN") {
+		out.Result = DeliveryPollClosed
 		out.Reason = "PR está " + state
 		return out, nil
 	}
@@ -61,11 +106,14 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if resume {
 		recheck, err := p.applyResumePolicy(ctx, run, status, trace)
 		if err != nil {
+			out.Result = DeliveryPollChecksFailed
+			out.Reason = strings.TrimSpace(err.Error())
 			return out, err
 		}
 		if recheck {
 			wt.BaseCommit = run.BaseCommit
 			out.Changed = true
+			out.Result = DeliveryPollChanged
 			out.Reason = "refresh de CI aplicado; nova passagem necessária"
 			return out, nil
 		}
@@ -76,13 +124,14 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		p.setDeliveryStatus(run, "resolving_conflict")
 		handled, err := p.resolveMergeConflict(ctx, run, trace, wt, status, budget)
 		if err != nil {
-			return out, err
+			return out, out.pendingError(err)
 		}
 		if handled {
 			if head, headErr := wt.Head(ctx); headErr == nil {
 				p.setPushedHead(ctx, run, head)
 			}
 			out.Changed = true
+			out.Result = DeliveryPollChanged
 			out.Reason = "conflito resolvido; nova passagem necessária"
 			return out, nil
 		}
@@ -101,17 +150,20 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if reviewer != nil {
 		review, err := reviewer.ReadPullRequestReview(ctx, pr)
 		if err != nil {
+			out.Result = DeliveryPollChecksPending
+			out.Reason = "lendo review externo: " + err.Error()
 			return out, fmt.Errorf("%w: lendo review externo: %v", ErrDeliveryPending, err)
 		}
 		outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, review.Feedback, budget)
 		if err != nil {
-			return out, err
+			return out, out.pendingError(err)
 		}
 		if outcome.Fixed {
 			if head, headErr := wt.Head(ctx); headErr == nil {
 				p.setPushedHead(ctx, run, head)
 			}
 			out.Changed = true
+			out.Result = DeliveryPollChanged
 			out.Reason = "feedback externo corrigido; nova passagem necessária"
 			return out, nil
 		}
@@ -125,6 +177,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if staleHead(status, currentHead) {
 		status.Mergeable = "UNKNOWN"
 		out.Status = status
+		out.Result = DeliveryPollChecksPending
 		out.Reason = "aguardando o PR refletir o head " + currentHead
 		return out, nil
 	}
@@ -134,10 +187,11 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
 		if err != nil {
 			if errors.Is(err, ErrCITransient) {
+				out.Result = DeliveryPollChecksPending
 				out.Reason = "CI transitório; nova passagem necessária"
 				return out, nil
 			}
-			return out, err
+			return out, out.pendingError(err)
 		}
 		if fixed {
 			head := ""
@@ -151,6 +205,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			}
 			p.setPushedHead(ctx, run, head)
 			out.Changed = true
+			out.Result = DeliveryPollChanged
 			out.Reason = "CI corrigido; nova passagem necessária"
 			return out, nil
 		}
@@ -160,19 +215,28 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	// modo de external_review.
 	approved := strings.EqualFold(strings.TrimSpace(status.ReviewDecision), "APPROVED")
 	if !approved {
+		out.Result = DeliveryPollWaitingApproval
 		out.Reason = "PR aguardando aprovação (reviewDecision=" + strings.TrimSpace(status.ReviewDecision) + ")"
+		return out, nil
+	}
+	if name, failed := p.requiredCheckFailed(status); failed {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = "check " + name + " falhou"
 		return out, nil
 	}
 	ready, pending, reason := p.evaluatePRStatus(status)
 	if reason != "" {
+		out.Result = DeliveryPollChecksFailed
 		out.Reason = reason
 		return out, nil
 	}
 	if ready {
 		out.Ready = true
+		out.Result = DeliveryPollAutoMerge
 		return out, nil
 	}
 	if pending {
+		out.Result = DeliveryPollChecksPending
 		out.Reason = "checks obrigatórios ou mergeabilidade pendentes"
 	}
 	return out, nil
@@ -185,6 +249,7 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 	if err != nil {
 		if errors.Is(err, ErrDeliveryPending) {
 			p.ensurePRReview(run)
+			return delegatedOutcome{Result: out.Result, Reason: out.Reason}, err
 		}
 		return delegatedOutcome{}, err
 	}
@@ -192,7 +257,7 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 		if _, err := p.recordPRMerged(run, out.Status); err != nil {
 			return delegatedOutcome{}, err
 		}
-		return delegatedOutcome{Merged: true}, nil
+		return delegatedOutcome{Merged: true, Result: DeliveryPollMerged, Reason: "PR mergeado pelo host"}, nil
 	}
 	// Push/conflito/refresh vence a prontidão: o head mudou e precisa de nova
 	// passagem antes de armar auto-merge.
@@ -202,7 +267,7 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 		if reason == "" {
 			reason = "nova passagem necessária"
 		}
-		return delegatedOutcome{}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+		return delegatedOutcome{Result: DeliveryPollChanged, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 	}
 	if out.AlreadyArmed && out.Ready {
 		return p.enableAutoMerge(ctx, run, out.Status)
@@ -215,5 +280,9 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 	if reason == "" {
 		reason = "PR aguardando aprovação ou CI"
 	}
-	return delegatedOutcome{}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+	result := out.Result
+	if result == "" {
+		result = DeliveryPollChecksPending
+	}
+	return delegatedOutcome{Result: result, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 }

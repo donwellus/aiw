@@ -190,6 +190,14 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
 - `delivery.status=manual_review`: use `mcp__aiw__diff` para mostrar o diff e só
   chame `mcp__aiw__merge` após confirmação humana. O merge faz merge de PR ou
   integração local conforme a source.
+- Em `delivery.merge: delegated`, o daemon faz uma passagem leve a cada
+  `delivery.poll_interval` (default `5m`; `0` desliga): arma/rearma o auto-merge
+  nativo e conclui a run com write-back quando o host mergeia.
+  `auto_merge_enabled` NÃO é conclusão; a conclusão vem da passagem que vê
+  `delivery.Status=merged`. `resume`/`mcp__aiw__merge` manuais são force-pass; se
+  houver poll em voo, a tool pode responder busy — aguarde a operação atual.
+- `delivery_next_poll_at` em `mcp__aiw__situation`/`mcp__aiw__status` mostra a
+  próxima passagem; `hold`/`PAUSE` da run a bloqueiam.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não
   mova para done e tente o merge novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Para PR existente, informe `pr_url`

@@ -921,3 +921,97 @@ func TestManualResumeMergedPRReconciles(t *testing.T) {
 		t.Fatalf("evento delivery.merged = %+v", event)
 	}
 }
+
+func TestMergePRMergedWritesBack(t *testing.T) {
+	p, cfg, run, seam, stub := newMergeModeFixture(t, "manual", "run-manual-merged-writeback")
+	src := &pollWriteBackSource{}
+	p.Sources = netTestOpener{src: src}
+	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE"}
+	run.Delivery.NextPollAt = time.Now().Add(5 * time.Minute).UTC()
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.MergePR(context.Background(), run.ID); err != nil {
+		t.Fatalf("MergePR: %v", err)
+	}
+	if src.markDoneCount() != 1 {
+		t.Fatalf("MarkDone chamado %d vez(es)", src.markDoneCount())
+	}
+	if len(seam.mergeCalls()) != 0 {
+		t.Fatalf("manual não deveria chamar gh pr merge: %+v", seam.mergeCalls())
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "succeeded" || !loaded.PRMerged {
+		t.Fatalf("run = %+v", loaded)
+	}
+	if loaded.Delivery == nil || !loaded.Delivery.NextPollAt.IsZero() {
+		t.Fatalf("next_poll_at deveria ser zero: %+v", loaded.Delivery)
+	}
+	lastEvent(t, cfg.Root, run.ID, "writeback.done")
+}
+
+func TestMergePRDelegatedMergedWritesBack(t *testing.T) {
+	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-merged-writeback")
+	src := &pollWriteBackSource{}
+	p.Sources = netTestOpener{src: src}
+	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE"}
+	if err := p.MergePR(context.Background(), run.ID); err != nil {
+		t.Fatalf("MergePR: %v", err)
+	}
+	if src.markDoneCount() != 1 {
+		t.Fatalf("MarkDone chamado %d vez(es)", src.markDoneCount())
+	}
+	if len(seam.mergeCalls()) != 0 {
+		t.Fatalf("PR já MERGED não deveria chamar gh pr merge: %+v", seam.mergeCalls())
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "succeeded" || !loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusMerged {
+		t.Fatalf("run = %+v %+v", loaded, loaded.Delivery)
+	}
+}
+
+func TestRunPipelineSuccessClearsNextPoll(t *testing.T) {
+	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	run := &RunState{
+		ID:           "run-next-poll-success",
+		Task:         *task,
+		Source:       task.Source,
+		Ref:          ref,
+		Repo:         filepath.Join(cfg.Root, "demo"),
+		Worktree:     t.TempDir(),
+		Branch:       "aiw/run-next-poll-success",
+		Status:       "running",
+		Stage:        "done",
+		DeliveryMode: DeliveryModeLocal,
+		Delivery:     &DeliveryState{Status: DeliveryStatusMerged, NextPollAt: time.Now().Add(time.Minute).UTC()},
+		Gates:        map[string]string{},
+		Artifacts:    map[string]string{},
+	}
+	for _, name := range stageOrder {
+		run.Stages = append(run.Stages, StageState{Name: name, Status: "done"})
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	if _, err := p.runPipeline(context.Background(), run, Options{DisableWriteBack: true}); err != nil {
+		t.Fatalf("runPipeline: %v", err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "succeeded" {
+		t.Fatalf("status = %q", loaded.Status)
+	}
+	if loaded.Delivery == nil || !loaded.Delivery.NextPollAt.IsZero() {
+		t.Fatalf("next_poll_at deveria ser zero: %+v", loaded.Delivery)
+	}
+}
