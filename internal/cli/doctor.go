@@ -61,6 +61,14 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 				for _, warning := range resolved.Warnings {
 					warn("codebase: %s", warning)
 				}
+				if applicable, deliveryWarnings := delegatedDeliveryDiagnostics(cmd.Context(), cfg, resolved); applicable {
+					if len(deliveryWarnings) == 0 {
+						ok("delivery delegated: auto-merge e required reviews configurados")
+					}
+					for _, warning := range deliveryWarnings {
+						warn("delivery delegated: %s", warning)
+					}
+				}
 			}
 			fmt.Fprintln(out)
 

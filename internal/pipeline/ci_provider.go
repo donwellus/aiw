@@ -80,10 +80,38 @@ func (g *githubCIProvider) Checks(ctx context.Context, run *RunState) (prStatus,
 		return prStatus{}, err
 	}
 	g.enrich(ctx, run, &status)
+	g.enrichAutoMerge(ctx, run, &status)
 	if strings.TrimSpace(status.BaseRefOid) == "" {
 		status.BaseRefOid = g.resolveBase(ctx, run, status)
 	}
 	return status, nil
+}
+
+// enrichAutoMerge consulta autoMergeRequest de forma best-effort e somente em
+// delivery.merge: delegated. Versões de gh sem o campo ou falhas de rede não
+// quebram a leitura principal de status; a decisão cai para o estado da run.
+func (g *githubCIProvider) enrichAutoMerge(ctx context.Context, run *RunState, status *prStatus) {
+	if status == nil || run == nil || strings.TrimSpace(run.PRURL) == "" {
+		return
+	}
+	if !g.p.delegatedMerge() {
+		return
+	}
+	data, err := runGH(ctx, "", "pr", "view", run.PRURL, "--json", "autoMergeRequest")
+	if err != nil {
+		if g.p.Log != nil {
+			g.p.Log.Debug("autoMergeRequest indisponível", "pr_url", run.PRURL, "error", err)
+		}
+		return
+	}
+	var payload struct {
+		AutoMergeRequest *prAutoMergeRequest `json:"autoMergeRequest"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || payload.AutoMergeRequest == nil {
+		return
+	}
+	payload.AutoMergeRequest.MergeMethod = strings.ToLower(strings.TrimSpace(payload.AutoMergeRequest.MergeMethod))
+	status.AutoMergeRequest = payload.AutoMergeRequest
 }
 
 func (g *githubCIProvider) enrich(ctx context.Context, run *RunState, status *prStatus) {

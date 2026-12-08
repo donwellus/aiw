@@ -43,18 +43,21 @@ const PauseMarker = "PAUSE"
 const CancelMarker = "CANCEL"
 
 type Options struct {
-	RunID            string
-	AutoApprove      bool
-	EngineOverride   string
-	BudgetUSD        float64
-	CreatePR         bool
-	DisableWriteBack bool
-	Drain            <-chan struct{}
-	DrainFile        bool
-	OnDelivery       func(*RunState) error
-	SyncBase         bool
-	AllowNeedsInput  bool
-	ResumeMode       bool
+	RunID          string
+	AutoApprove    bool
+	EngineOverride string
+	BudgetUSD      float64
+	CreatePR       bool
+	// DeliveryModeOverride é um modo já resolvido (pr|local|none) herdado de
+	// uma run anterior. Vazio = usar a config. Nunca aceita "auto".
+	DeliveryModeOverride string
+	DisableWriteBack     bool
+	Drain                <-chan struct{}
+	DrainFile            bool
+	OnDelivery           func(*RunState) error
+	SyncBase             bool
+	AllowNeedsInput      bool
+	ResumeMode           bool
 }
 
 type Result struct {
@@ -70,6 +73,8 @@ type Result struct {
 	Usage    engine.Usage
 }
 
+type createPRFunc func(ctx context.Context, dir, title, body, base, head string) (string, error)
+
 type Pipeline struct {
 	Cfg            *config.Config
 	Sources        SourceOpener
@@ -82,6 +87,11 @@ type Pipeline struct {
 	NetworkBackoff *netcheck.Backoff
 
 	promptSet *prompts.Set
+
+	// createPRFn é uma seam de teste; nil = implementação com gh.
+	createPRFn createPRFunc
+	// mergePRFn é uma seam de teste do gh pr merge; nil = exec.CommandContext.
+	mergePRFn mergeCommandFunc
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -145,19 +155,32 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	if err != nil {
 		return nil, fmt.Errorf("resolvendo codebase: %w", err)
 	}
+	configured := configuredDeliveryMode(p.Cfg)
+	if strings.TrimSpace(opts.DeliveryModeOverride) != "" {
+		configured, err = resolveDeliveryModeOverride(opts.DeliveryModeOverride)
+		if err != nil {
+			return nil, err
+		}
+	}
+	mode, err := resolveDeliveryMode(configured, resolved.Remote, resolved.Provider)
+	if err != nil {
+		if len(resolved.Warnings) > 0 {
+			err = fmt.Errorf("%w; avisos de codebase: %s", err, strings.Join(resolved.Warnings, "; "))
+		}
+		return nil, err
+	}
+	if err := validateCreatePROption(opts.CreatePR, mode); err != nil {
+		return nil, err
+	}
 
 	runID := opts.RunID
 	if runID == "" {
 		runID = p.newRunID(task)
 	}
-	if p.Cfg.Delivery.PREnabled() && p.sourceDriverName(task.Source) == "github" {
-		opts.CreatePR = true
-	} else if p.sourceDriverName(task.Source) != "github" {
-		opts.CreatePR = false
-	}
 	run := newRunState(runID, task, ref, task.Source, resolved.Path)
 	run.EngineOverride = opts.EngineOverride
-	run.CreatePR = opts.CreatePR
+	run.DeliveryMode = mode
+	run.CreatePR = mode == DeliveryModePR
 	run.BaseBranch = resolved.Branch
 	run.CodebaseRemote = resolved.Remote
 	run.CodebaseProvider = resolved.Provider
@@ -204,6 +227,16 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
 	p.ensureCodebaseState(ctx, run, dir)
+	mode, err := p.ensureDeliveryMode(run, dir)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(opts.DeliveryModeOverride) != "" {
+		return nil, errors.New("DeliveryModeOverride é exclusivo de Run/rerun; Resume usa o modo persistido")
+	}
+	if err := validateCreatePROption(opts.CreatePR, mode); err != nil {
+		return nil, err
+	}
 	opts.SyncBase = true
 	opts.ResumeMode = true
 	_ = os.Remove(filepath.Join(dir, PauseMarker))
@@ -211,17 +244,6 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if opts.EngineOverride == "" {
 		opts.EngineOverride = run.EngineOverride
 	}
-	driver := p.sourceDriverName(run.Source)
-	if driver == "github" {
-		if strings.TrimSpace(run.PRURL) != "" {
-			opts.CreatePR = true
-		} else {
-			opts.CreatePR = p.Cfg.Delivery.PREnabled()
-		}
-	} else {
-		opts.CreatePR = false
-	}
-	run.CreatePR = opts.CreatePR
 	if run.Status == "paused" && run.Network != nil {
 		run.Network = nil
 	}
@@ -238,11 +260,17 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 }
 
 func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opts Options, dir string) (*Result, error) {
+	mode := p.deliveryModeOf(run)
+	if mode != DeliveryModePR {
+		return nil, fmt.Errorf("worktree %s ausente; delivery.mode %q não tem recuperação sem worktree", run.Worktree, mode)
+	}
 	merged := run.PRMerged
 	state := ""
+	status := prStatus{}
 	if !merged && strings.TrimSpace(run.PRURL) != "" {
-		status, err := p.checkProvider().Checks(ctx, run)
+		checked, err := p.checkProvider().Checks(ctx, run)
 		if err == nil {
+			status = checked
 			state = status.State
 			merged = strings.EqualFold(status.State, "MERGED")
 		} else if netErr := netcheck.WrapNetwork("pr.status", err); netErr != nil {
@@ -256,17 +284,8 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 		state = "desconhecido"
 	}
 	if merged {
-		now := time.Now().UTC()
-		run.PRMerged = true
-		if run.MergedAt.IsZero() {
-			run.MergedAt = now
-		}
-		if run.Delivery == nil {
-			run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", ExternalID: prNumberFromURL(run.PRURL), URL: run.PRURL, Branch: run.Branch}
-		}
-		run.Delivery.Status = "merged"
-		if run.Delivery.MergedAt.IsZero() {
-			run.Delivery.MergedAt = now
+		if _, err := p.recordPRMerged(run, status); err != nil {
+			return nil, err
 		}
 		run.Status = "running"
 		run.Error = ""
@@ -329,7 +348,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		runErr = p.execute(ctx, run, trace, opts, budget)
 	}
 	if runErr == nil {
-		runErr = p.validateCompletion(run, opts)
+		runErr = p.validateCompletion(run)
 	}
 	if runErr != nil {
 		if netErr := p.handleNetworkFailure(run, runErr, dir); netErr != nil {
@@ -1268,33 +1287,35 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	}
 
 	if err := p.ensureBaseInBranch(ctx, run, wt, trace, opts, budget); err != nil {
+		if p.delegatedMerge() && p.deliveryModeOf(run) == DeliveryModePR &&
+			strings.TrimSpace(run.PRURL) != "" && errors.Is(err, ErrDeliveryPending) {
+			p.ensurePRReview(run)
+		}
 		span.End(nil, err)
 		return err
 	}
 
-	driver := p.sourceDriver(run)
-	if driver == "github" && (opts.CreatePR || run.CreatePR) {
-		if run.PRURL == "" {
-			if err := p.createPR(ctx, run, wt, opts); err != nil {
-				span.End(nil, err)
-				return err
-			}
-		}
-		if p.autoMerge() {
-			if err := p.awaitAndMergePR(ctx, run, trace, budget, opts.ResumeMode); err != nil {
-				span.End(nil, err)
-				return err
-			}
-		} else {
-			p.markPRReview(run)
-			span.End(nil, nil)
-			return fmt.Errorf("%w: PR %s aberto; use aiw merge para mergear", ErrDeliveryPending, run.PRURL)
-		}
-	} else if driver == "github" || driver == "folder" {
-		if err := p.deliverLocal(ctx, run, trace, driver, budget); err != nil {
+	switch run.DeliveryMode {
+	case DeliveryModePR:
+		if err := p.deliverPR(ctx, run, trace, opts, budget, wt); err != nil {
 			span.End(nil, err)
 			return err
 		}
+	case DeliveryModeLocal:
+		if err := p.deliverLocal(ctx, run, trace, budget); err != nil {
+			span.End(nil, err)
+			return err
+		}
+	case DeliveryModeNone:
+		// sem entrega: branch/worktree preservados, sem PR nem merge local.
+	case "":
+		err := errors.New("delivery_mode não resolvido; faça resume/rerun para persistir o modo")
+		span.End(nil, err)
+		return err
+	default:
+		err := fmt.Errorf("delivery_mode inválido %q", run.DeliveryMode)
+		span.End(nil, err)
+		return err
 	}
 
 	summary := fmt.Sprintf("# Entrega\n\nRun: %s\nBranch: %s\nPR: %s\n\n## Spec\n\n%s\n", run.ID, run.Branch, run.PRURL, truncateForPrompt(p.readWork(run, "spec.md"), 8000))
@@ -1305,12 +1326,12 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 }
 
 func (p *Pipeline) autoMerge() bool {
-	switch strings.ToLower(strings.TrimSpace(p.Cfg.Delivery.Merge)) {
-	case "auto":
-		return true
-	default:
-		return false
-	}
+	return p.mergeMode() == MergeModeAuto
+}
+
+type prAutoMergeRequest struct {
+	EnabledAt   string `json:"enabledAt,omitempty"`
+	MergeMethod string `json:"mergeMethod,omitempty"`
 }
 
 type prCheck struct {
@@ -1337,9 +1358,16 @@ type prStatus struct {
 	HeadRefOid       string    `json:"headRefOid"`
 	BaseRefOid       string    `json:"baseRefOid,omitempty"`
 	StatusChecks     []prCheck `json:"statusCheckRollup"`
+	// AutoMergeRequest é preenchido best-effort pelo provider GitHub somente em
+	// delivery.merge: delegated (gh pr view --json autoMergeRequest).
+	AutoMergeRequest *prAutoMergeRequest `json:"autoMergeRequest,omitempty"`
 }
 
 func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool) error {
+	if p.deliveryMerged(run) {
+		_, err := p.recordPRMerged(run, prStatus{})
+		return err
+	}
 	poll := p.Cfg.Delivery.CIPollInterval.Std()
 	if poll <= 0 {
 		poll = 10 * time.Second
@@ -1580,49 +1608,26 @@ retry:
 		goto retry
 	}
 	p.setDeliveryStatus(run, "merging")
-	method := strings.ToLower(strings.TrimSpace(p.Cfg.Delivery.Method))
-	args := []string{"pr", "merge", run.PRURL}
-	switch method {
-	case "merge":
-		args = append(args, "--merge")
-	case "rebase":
-		args = append(args, "--rebase")
-	default:
-		args = append(args, "--squash")
-	}
-	workdir := run.Worktree
-	if _, err := os.Stat(workdir); err != nil {
-		workdir = run.Repo
-	}
-	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Dir = workdir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if netErr := netcheck.ClassifyOutput("pr.merge", msg, exitCode(err), nil); netErr != nil && netcheck.IsNetwork(netErr) {
+	method := p.mergeMethod()
+	args := []string{"pr", "merge", run.PRURL, "--" + method}
+	_, stderr, mergeErr := p.runMergeCommand(ctx, mergeWorkdir(run), args)
+	if mergeErr != nil {
+		msg := stderr
+		if netErr := netcheck.ClassifyOutput("pr.merge", msg, exitCode(mergeErr), nil); netErr != nil && netcheck.IsNetwork(netErr) {
 			release()
 			return netErr
 		}
 		merged, _ := provider.Checks(ctx, run)
 		if merged.State != "MERGED" {
 			release()
-			return fmt.Errorf("%w: merge do PR: %v: %s", ErrDeliveryPending, err, msg)
+			return fmt.Errorf("%w: merge do PR: %v: %s", ErrDeliveryPending, mergeErr, msg)
 		}
+		status = merged
 	}
-	now := time.Now().UTC()
-	run.PRMerged = true
-	run.MergedAt = now
-	if run.Delivery == nil {
-		run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", ExternalID: prNumberFromURL(run.PRURL), URL: run.PRURL, Branch: run.Branch}
-	}
-	run.Delivery.Status = "merged"
-	run.Delivery.MergedAt = now
 	release()
-	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "pr.merged", map[string]any{"pr_url": run.PRURL, "method": method})
-	p.mirror(run)
+	if _, err := p.recordPRMerged(run, status); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1634,23 +1639,58 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	if strings.TrimSpace(run.PRURL) == "" {
 		return fmt.Errorf("run %s não tem PR", runID)
 	}
-	if run.PRMerged {
-		return p.markMergedRun(run, "manual")
-	}
-	if status, err := p.checkProvider().Checks(ctx, run); err == nil && strings.EqualFold(status.State, "MERGED") {
-		now := time.Now().UTC()
-		run.PRMerged = true
-		if run.MergedAt.IsZero() {
-			run.MergedAt = now
+	if p.deliveryMerged(run) {
+		if _, err := p.recordPRMerged(run, prStatus{}); err != nil {
+			return err
 		}
-		return p.markMergedRun(run, "pr_merged")
+		return p.markMergedRun(run, "manual")
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge"})
 	defer trace.End(map[string]any{"run_id": run.ID, "pr_url": run.PRURL}, nil)
-	if err := p.awaitAndMergePR(ctx, run, trace, 0, true); err != nil {
-		return err
+
+	switch p.mergeMode() {
+	case MergeModeAuto:
+		if status, err := p.checkProvider().Checks(ctx, run); err == nil && strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
+			if _, err := p.recordPRMerged(run, status); err != nil {
+				return err
+			}
+			return p.markMergedRun(run, "pr_merged")
+		}
+		if err := p.awaitAndMergePR(ctx, run, trace, 0, true); err != nil {
+			return err
+		}
+		return p.markMergedRun(run, "pr_merged")
+	case MergeModeDelegated:
+		out, err := p.delegatedPRPass(ctx, run, trace, 0, true)
+		if err != nil {
+			return err
+		}
+		if out.Merged {
+			return p.markMergedRun(run, "pr_merged")
+		}
+		if out.AutoMergeEnabled {
+			// Ação concluída (auto-merge armado), mas a task continua pendente
+			// até o host mergear; PRMerged permanece falso.
+			return nil
+		}
+		return fmt.Errorf("%w: PR %s não está pronto para auto-merge", ErrDeliveryPending, run.PRURL)
+	default:
+		// manual/default: reconcile-only, nunca chama gh pr merge.
+		status, err := p.checkProvider().Checks(ctx, run)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
+			if _, err := p.recordPRMerged(run, status); err != nil {
+				return err
+			}
+			return p.markMergedRun(run, "pr_merged")
+		}
+		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+			return fmt.Errorf("%w: PR %s está CLOSED; não há merge a reconciliar", ErrDeliveryPending, run.PRURL)
+		}
+		return fmt.Errorf("%w: PR %s aberto; faça merge no host e rode aiw merge novamente para reconciliar", ErrDeliveryPending, run.PRURL)
 	}
-	return p.markMergedRun(run, "pr_merged")
 }
 
 func (p *Pipeline) markMergedRun(run *RunState, reasons ...string) error {
@@ -1658,15 +1698,12 @@ func (p *Pipeline) markMergedRun(run *RunState, reasons ...string) error {
 	if len(reasons) > 0 {
 		reason = reasons[0]
 	}
+	if _, err := p.recordPRMerged(run, prStatus{}); err != nil {
+		return err
+	}
 	run.Status = "succeeded"
 	run.Stage = "done"
 	run.Error = ""
-	if run.Delivery != nil {
-		run.Delivery.Status = "merged"
-		if run.Delivery.MergedAt.IsZero() {
-			run.Delivery.MergedAt = run.MergedAt
-		}
-	}
 	if stage := run.stage("deliver"); stage != nil {
 		stage.Status = "done"
 		stage.Error = ""
@@ -1788,9 +1825,11 @@ func checkFailed(check prCheck) bool {
 }
 
 func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options) error {
-	if remoteEfetivo(run) == "" {
+	remote := remoteEfetivo(run)
+	if remote == "" {
 		return errors.New("criar PR exige codebase.remote configurado")
 	}
+	wt.Remote = remote
 	if err := wt.Push(ctx); err != nil {
 		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
 	}
@@ -1798,17 +1837,19 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	title := fmt.Sprintf("aiw: %s", run.Task.Title)
 	body := p.prBody(run, p.readWork(run, "spec.md"))
 
-	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--title", title, "--body", body, "--base", base, "--head", run.Branch)
-	cmd.Dir = run.Worktree
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		base := fmt.Errorf("gh pr create: %w: %s", err, msg)
-		return netcheck.ClassifyOutput("pr.create", msg, exitCode(err), base)
+	create := p.createPRFn
+	if create == nil {
+		create = createPRWithGH
 	}
-	run.PRURL = strings.TrimSpace(stdout.String())
+	url, err := create(ctx, run.Worktree, title, body, base, run.Branch)
+	if err != nil {
+		return err
+	}
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return errors.New("gh pr create não retornou URL do PR")
+	}
+	run.PRURL = url
 	run.Delivery = &DeliveryState{
 		Provider:   "github",
 		Kind:       "pull_request",
@@ -1826,6 +1867,22 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 		}
 	}
 	return nil
+}
+
+// createPRWithGH é a implementação default da criação de PR via gh. Mantém a
+// classificação de erros de rede usada pelo restante do pipeline.
+func createPRWithGH(ctx context.Context, dir, title, body, base, head string) (string, error) {
+	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--title", title, "--body", body, "--base", base, "--head", head)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		baseErr := fmt.Errorf("gh pr create: %w: %s", err, msg)
+		return "", netcheck.ClassifyOutput("pr.create", msg, exitCode(err), baseErr)
+	}
+	return strings.TrimSpace(stdout.String()), nil
 }
 
 func prNumberFromURL(url string) string {
@@ -2234,14 +2291,14 @@ func (p *Pipeline) cancelRequested(runDir string) bool {
 	return err == nil
 }
 
-func (p *Pipeline) validateCompletion(run *RunState, opts Options) error {
-	if !opts.CreatePR && !run.CreatePR {
+func (p *Pipeline) validateCompletion(run *RunState) error {
+	if run.DeliveryMode != DeliveryModePR {
 		return nil
 	}
 	if strings.TrimSpace(run.PRURL) == "" {
 		return fmt.Errorf("%w: a run exigia PR, mas nenhum PR foi registrado", ErrDeliveryPending)
 	}
-	if p.autoMerge() && !run.PRMerged {
+	if (p.autoMerge() || p.delegatedMerge()) && !run.PRMerged {
 		return fmt.Errorf("%w: o PR %s não foi mergeado", ErrDeliveryPending, run.PRURL)
 	}
 	return nil
@@ -2251,8 +2308,18 @@ func (p *Pipeline) setDeliveryStatus(run *RunState, status string) {
 	if run == nil || strings.TrimSpace(status) == "" {
 		return
 	}
+	mode := p.deliveryModeOf(run)
 	if run.Delivery == nil {
-		run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch}
+		switch mode {
+		case DeliveryModeNone:
+			return
+		case DeliveryModeLocal:
+			run.Delivery = &DeliveryState{Provider: codebaseProvider(run), Kind: "local", Branch: run.Branch}
+		default:
+			run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch}
+		}
+	} else if run.Delivery.Kind == "local" {
+		run.Delivery.Provider = codebaseProvider(run)
 	}
 	if run.Delivery.Status == status {
 		return

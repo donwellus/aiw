@@ -1,0 +1,126 @@
+# ADR 056 — Delivery delegated: auto-merge nativo após aprovação
+
+- Status: aceito
+- Data: 2026-12-08
+- Issues: #78 (depende de #81/ADR 053, #82/ADR 054 e #83/ADR 055)
+
+## Contexto
+
+O bloco `delivery` já aceitava `merge: manual|auto|delegated`, mas `delegated`
+era tratado como `manual`: o pipeline apenas marcava `manual_review` e retornava
+`ErrDeliveryPending`. Além disso:
+
+- o review externo (`external_review: consume|require`) só era lido dentro de
+  `awaitAndMergePR`, portanto só funcionava no modo `auto`;
+- `aiw merge` fazia merge direto em `manual`, mesmo sem revisão no host;
+- CLI e control marcavam a task como `succeeded` sempre que `MergeRun` não
+  retornava erro, inclusive quando apenas um PR era armado para merge;
+- `DeliveryState` não registrava auto-merge e o status do PR não lia
+  `autoMergeRequest`;
+- `aiw doctor` não verificava `Allow auto-merge` nem required reviews.
+
+O produto precisa do fluxo em que o PR é revisado por terceiros: o AIW não
+mergeia, processa o review e habilita o auto-merge nativo do host somente depois
+da aprovação e das condições de CI/mergeabilidade. Enquanto o review humano não
+acontece, o worker não pode ficar ocupado.
+
+## Decisão
+
+### 1. Review/CI ≠ merge
+
+Uma passagem única e não bloqueante (`prReviewPass`) lê o status, reconcilia head
+externo, aplica `resume_policy`, resolve conflito, processa feedback externo e
+remedia CI. Ela não faz polling, não espera review humano e executa no máximo uma
+ação por chamada. `awaitAndMergePR` do modo `auto` permanece com o loop atual; os
+helpers (`evaluatePRStatus`, `resolveMergeConflict`, `remediateCIFailure`) são
+reutilizados sem mudar a ordem do `auto`.
+
+### 2. `delegated` nunca faz merge direto
+
+O único comando de merge no modo é:
+
+```text
+gh pr merge <pr-url> --auto --squash   # ou --merge / --rebase
+```
+
+Com `reviewDecision: APPROVED`, `MERGEABLE` e (quando `require_ci`) checks
+obrigatórios verdes, o AIW arma o auto-merge e deixa o host concluir. Sem
+aprovação, com `CHANGES_REQUESTED`, CI falhando/pendente ou conflito resolvido na
+mesma passagem, a run permanece em `pr_review` e retorna `ErrDeliveryPending`.
+Não há `--admin`, bypass de branch protection nem fallback para merge direto.
+
+### 3. `manual` vira reconcile-only no `aiw merge`
+
+- `resume` em `manual` processa feedback/CI e nunca arma auto-merge nem mergeia;
+  termina em `manual_review` e pendente.
+- `aiw merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
+  claro e `CLOSED` informa que não há merge a reconciliar.
+
+### 4. Abertura não bloqueante
+
+Em `delegated`, a criação do PR grava `pr_review`, emite `delivery.pr_review` e
+retorna `ErrDeliveryPending` imediatamente, sem consultar CI, reviewer ou
+`gh pr merge`. A retomada é por `resume`, daemon ou `aiw merge`.
+
+### 5. Host é fonte de verdade
+
+`DeliveryState` ganha `auto_merge_enabled`, `auto_merge_method` e
+`auto_merge_enabled_at` com `omitempty`; `prStatus` ganha `AutoMergeRequest`
+(lido best-effort com `gh pr view --json autoMergeRequest` somente em
+`delegated`). Se o host já reporta auto-merge, o comando não se repete; se a run
+diz habilitado mas o host não reporta, o AIW reabilita quando as condições
+continuam válidas. O estado é histórico/auditoria; o host prevalece.
+
+### 6. Eventos e reconciliação centralizados
+
+`recordPRMerged` é a única fonte de `delivery.merged`/`pr.merged` e é idempotente.
+`markAutoMergeEnabled` é a única fonte de `delivery.auto_merge_enabled`. O status
+genérico `delivery.status` continua sendo emitido nas transições. `markMergedRun`
+apenas marca a run como `succeeded` e emite `run.succeeded`, depois da
+reconciliação. `validateCompletion` exige `PRMerged` em `auto|delegated`, o que
+impede concluir uma run que apenas armou auto-merge.
+
+### 7. CLI/control refletem a conclusão real
+
+`aiw merge` e `runMerge` calculam `completed` por `run.Status == succeeded`,
+`run.PRMerged` ou `delivery.Status == merged`; só então atualizam o store para
+`succeeded`. Em `delegated` que arma auto-merge, o comando retorna sucesso (ação
+concluída) mas a task continua pendente e o result expõe
+`auto_merge_enabled`/`delivery_status` (campos aditivos).
+
+### 8. Doctor é diagnóstico, não gate
+
+Para `delivery.merge: delegated` + modo efetivo `pr` + provider GitHub,
+`aiw doctor` consulta `allow_auto_merge` e branch protection/ruleset com required
+reviews. Qualquer erro de `gh`/API vira `warn`, nunca `fail`; `local|none` e
+`manual|auto` não consultam.
+
+## Alternativas consideradas
+
+1. **Manter `delegated` como `manual`.** Não atende ao auto-merge nativo nem ao
+   processamento de review fora do worker.
+2. **Fazer merge direto após `APPROVED`.** Remove o controle do host, ignora
+   required reviews da branch protection e conflita com o auto-merge nativo.
+3. **Delegar ao host também a espera de CI.** Arriscaria auto-merge com CI
+   vermelho e reduziria a auditabilidade; o AIW só arma quando os checks
+   obrigatórios já estão verdes.
+4. **Webhooks de review.** Aumentaria o escopo e exigiria infraestrutura; a
+   retomada continua por `resume`/daemon/`aiw merge`.
+5. **Contagem própria de approvals.** Duplicaria a responsabilidade do host; a
+   contagem/required reviews fica na branch protection/ruleset.
+
+## Consequências e limitações
+
+- `delegated` é GitHub-only nesta versão; a primitiva `gh pr merge --auto` está
+  encapsulada em `enableAutoMerge` e pode ser mapeada para outros provedores.
+- Não há webhooks: a conclusão depende de uma nova passagem (`resume`, daemon ou
+  `aiw merge`) depois que o host mergeia.
+- Não há contagem própria de approvals, merge queue, rebase automático,
+  `--admin` ou bypass de branch protection.
+- A abertura do PR não bloqueia, mas `ensureBaseInBranch` continua com o
+  comportamento atual e pode aguardar convergência de head quando ele próprio
+  faz push/update-branch. Uma issue futura pode separar esse sync.
+- O auto-merge pode ser aceito pelo `gh` antes de o host refletir; a releitura é
+  best-effort e a próxima passagem reavalia/reabilita. O estado pode ser
+  reabilitado se o host cancelar/consumir o auto-merge.
+- `aiw doctor` alerta, mas não configura `Allow auto-merge` nem rulesets.

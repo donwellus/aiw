@@ -268,7 +268,7 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 	if strings.TrimSpace(run.PRURL) == "" {
 		return nil
 	}
-	if p.sourceDriver(run) != "github" {
+	if p.deliveryModeOf(run) != DeliveryModePR {
 		return nil
 	}
 	status, err := p.checkProvider().Checks(ctx, run)

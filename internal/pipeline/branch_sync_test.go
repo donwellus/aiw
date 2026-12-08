@@ -477,7 +477,7 @@ func TestSyncBranchDeliveryLocalAndPreDelivery(t *testing.T) {
 	t.Run("local limpa review", func(t *testing.T) {
 		f := newBranchSyncFixture(t, nil)
 		f.run.Delivery = &DeliveryState{
-			Provider:       "folder",
+			Provider:       "local",
 			Kind:           "local",
 			Branch:         f.wt.Branch,
 			Status:         "manual_review",

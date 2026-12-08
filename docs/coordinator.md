@@ -229,7 +229,7 @@ Controle:
 | `aiw_pause` | pausa global ou por run |
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
-| `aiw_merge` | mergeia PR existente ou entrega local (folder/GitHub sem PR) — confirmação no OpenCode |
+| `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência); `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
@@ -265,6 +265,8 @@ aiw_config_get
 aiw_config_preview {set: {"delivery.pr": true}}
   → mostra diff, base_hash/new_hash, preview_id, restart_required e runs ativas
   → não altera o arquivo
+  → delivery.pr é legado operacional: só deriva delivery.mode quando mode está
+    ausente e não controla runs existentes
 
 confirmação explícita do humano no OpenCode
 
@@ -548,11 +550,23 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   a resposta traz `transient=true` e `retry_after_seconds`; não insista em loop
   no coordinator.
 - `clean_apply` também exige `confirm=true` no MCP.
-- `manual_review` exige `aiw_diff` antes de `aiw_merge`. `push_failed` não é
+- `manual_review` e `pr_review` exigem `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
-- `delivery.mode: pr` (ou o legado `delivery.pr: true`) define PR no GitHub;
-  folder ignora. Nesta parte o gate ainda lê `delivery.pr`/`PREnabled()`. Sem
-  PR, o GitHub conclui somente após integração local + push verificado.
+- A entrega é decidida pelo **modo persistido na run** (`delivery_mode`,
+  resolvido de `delivery.mode` + codebase/provider): `pr` abre PR no GitHub,
+  `local` faz push git (inclusive remote não-GitHub), `none` não entrega. O
+  tracker (`folder`, `linear`, `jira`) não bloqueia PR; `folder` não é regra de
+  entrega. `delivery.pr` é legado de config e não controla runs existentes.
+  `push_failed` mantém a task fora de done e pode ser tentado novamente.
+- `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
+  fica `auto_merge_enabled`, `PRMerged=false` e a task só vai para done quando o
+  host mergear e `resume`/`aiw_merge` reconciliar `delivery.Status=merged`.
+  `aiw_merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
+  claro e nunca chama `gh pr merge`.
+- `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
+  GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
+  required reviews na branch base. `aiw doctor` avisa quando esses requisitos
+  estão ausentes ou quando a API está inconclusiva.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.

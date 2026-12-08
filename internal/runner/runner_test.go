@@ -454,17 +454,6 @@ func TestCollectForceDoesNotBypassDependencies(t *testing.T) {
 	}
 }
 
-func TestResumeOptionsPreserveCreatePR(t *testing.T) {
-	run := &pipeline.RunState{CreatePR: true}
-	if opts := resumeOptions(run, pipeline.Options{}); !opts.CreatePR {
-		t.Fatal("CreatePR deveria ser restaurado")
-	}
-	run = &pipeline.RunState{PRURL: "https://github.com/o/r/pull/1"}
-	if opts := resumeOptions(run, pipeline.Options{}); !opts.CreatePR {
-		t.Fatal("PRURL existente deveria ativar CreatePR")
-	}
-}
-
 type fakeAuthorizerSource struct {
 	tasks    []*source.Task
 	enabled  bool
