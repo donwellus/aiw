@@ -148,7 +148,7 @@ permissions:
     effect: ask
 ---
 
-<!-- aiw-coordinator: v11 -->
+<!-- aiw-coordinator: v12 -->
 
 Você é o coordenador do projeto aiw.
 
@@ -328,11 +328,18 @@ Regras:
   `aiw_daemon_restart` só se aplica a daemon ativo e exige confirmação explícita.
   O supervisor espera o daemon antigo drenar e sair antes de subir o novo; se
   qualquer um falhar, não inicie outro daemon manualmente.
-- Para alterar o config, use `aiw_config_get` e `aiw_config_preview`. Mostre ao
-  humano o diff, os hashes, `restart_required` e as runs ativas que serão
-  afetadas; peça confirmação explícita. Só então chame `aiw_config_apply` com o
-  `preview_id`, `confirm=true` e um motivo. O apply não reinicia o daemon:
-  confirme o restart separadamente via `aiw_daemon_restart` depois do apply.
+- Para alterar o config, use `aiw_config_get` e `aiw_config_preview`. Antes de
+  pedir confirmação do `aiw_config_apply`, mostre ao humano os `warnings` dos
+  dois, inclusive `chave desconhecida em <caminho>` com a sugestão quando
+  existir; nunca ignore nem esconda esses avisos. Mostre também o diff, os
+  hashes, `restart_required` e as runs ativas que serão afetadas; peça
+  confirmação explícita. Só então chame `aiw_config_apply` com o `preview_id`,
+  `confirm=true` e um motivo. O apply não reinicia o daemon: confirme o restart
+  separadamente via `aiw_daemon_restart` depois do apply.
+- `aiw_situation` e `aiw_daemon_status` expõem `config_warnings` (separado de
+  `alerts` de tarefas). Leve esse alerta ao humano, inclusive quando o daemon
+  está inativo ou subiu com config antiga; uma config corrigida depois do start
+  ainda pode exibir o aviso persistido.
 - Nunca edite `.aiw/config.yaml` diretamente, nunca use shell/edit para alterar
   config e nunca altere segredos, MCPs ou telemetria. A API só aceita campos
   operacionais da allowlist; qualquer outro path é rejeitado.

@@ -1055,6 +1055,9 @@ func (s *Server) toolDaemonStatus() (any, *rpcError) {
 	if state, ok := draining.Read(s.cfg.DataDir()); ok {
 		value["drain"] = state
 	}
+	if warnings := mergeConfigWarnings(s.cfg.Warnings, info.ConfigWarnings); len(warnings) > 0 {
+		value["config_warnings"] = warnings
+	}
 	value["update"] = s.probeUpdate(info, active)
 	result, err := toolResult(value)
 	if err != nil {

@@ -415,8 +415,9 @@ type Config struct {
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
 
-	// Warnings acumula avisos de migração/normalização. Não é serializado e
-	// não é editável pelo internal/configedit.
+	// Warnings acumula avisos de chaves desconhecidas do YAML e de
+	// migração/normalização. Não é serializado e não é editável pelo
+	// internal/configedit.
 	Warnings []string `yaml:"-"`
 
 	Path string `yaml:"-"`
@@ -484,6 +485,7 @@ func ParseBytes(root string, data []byte) (*Config, error) {
 	if err := yaml.Unmarshal([]byte(expanded), cfg); err != nil {
 		return nil, fmt.Errorf("config inválida: %w", err)
 	}
+	cfg.detectUnknownKeys(expanded)
 	if err := cfg.Normalize(); err != nil {
 		return nil, err
 	}

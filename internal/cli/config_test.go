@@ -123,6 +123,44 @@ func TestConfigPreviewDoesNotModify(t *testing.T) {
 	}
 }
 
+func TestConfigPreviewReportsResultConfigWarnings(t *testing.T) {
+	root := writeCLIConfig(t, unknownKeyCLIConfig)
+	path := filepath.Join(root, ".aiw", "config.yaml")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runCLIStreams(t, "", "--root", root, "config", "preview", "--set", "defaults.workers=3", "--json")
+	if err != nil {
+		t.Fatalf("config preview: %v\n%s", err, out)
+	}
+	var preview configedit.Preview
+	if err := json.Unmarshal([]byte(out), &preview); err != nil {
+		t.Fatalf("json inválido: %v\n%s", err, out)
+	}
+	if !containsWarning(preview.Warnings, unknownKeyCLIWarning) {
+		t.Fatalf("preview.warnings sem o aviso do config resultante: %v", preview.Warnings)
+	}
+	if !containsWarning(preview.Warnings, "o preview não aplica nada; use apply com preview_id e confirmação") {
+		t.Fatalf("avisos fixos de preview ausentes: %v", preview.Warnings)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("preview alterou o config")
+	}
+
+	out, _, err = runCLIStreams(t, "", "--root", root, "config", "preview", "--set", "defaults.workers=3")
+	if err != nil {
+		t.Fatalf("config preview textual: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "aviso: "+unknownKeyCLIWarning) {
+		t.Fatalf("preview textual sem aviso do config resultante:\n%s", out)
+	}
+}
+
 func TestConfigPreviewPatchThenSet(t *testing.T) {
 	root := writeCLIConfig(t, cliConfigBase)
 	patchPath := filepath.Join(t.TempDir(), "patch.json")

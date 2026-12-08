@@ -225,11 +225,16 @@ func coordinatorPermissions(t *testing.T) []permissionRule {
 
 func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	content := string(coordinatorTemplate)
-	if !strings.Contains(content, "<!-- aiw-coordinator: v11 -->") {
-		t.Fatal("marcador v11 ausente")
+	if !strings.Contains(content, "<!-- aiw-coordinator: v12 -->") {
+		t.Fatal("marcador v12 ausente")
 	}
-	if CoordinatorVersion != "11" {
+	if CoordinatorVersion != "12" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
+	}
+	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {
+		if !strings.Contains(content, fragment) {
+			t.Fatalf("template do coordinator sem %q", fragment)
+		}
 	}
 	permissions := coordinatorPermissions(t)
 	for _, tool := range []string{"edit", "bash", "subagent"} {
@@ -306,6 +311,8 @@ func TestAgentsInstructionsRedirect(t *testing.T) {
 		"attachments",
 		"opencode run",
 		"--agent",
+		"config_warnings",
+		"warnings",
 	}
 	for _, marker := range required {
 		if !strings.Contains(content, marker) {
