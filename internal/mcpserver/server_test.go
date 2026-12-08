@@ -1083,6 +1083,101 @@ func TestSituationAndDaemonStatusIncludeUpdate(t *testing.T) {
 	}
 }
 
+func TestSituationAndDaemonStatusExposeConfigWarnings(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	cfg.Warnings = []string{"a", "shared"}
+	info := control.DaemonInfo{
+		PID:            12345,
+		StartedAt:      time.Now().Add(-2 * time.Hour),
+		HeartbeatAt:    time.Now().Add(-time.Hour).UTC(),
+		Workers:        1,
+		Interval:       "1m",
+		Root:           cfg.Root,
+		ConfigPath:     cfg.Path,
+		ConfigWarnings: []string{"shared", "b"},
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.DataDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(control.DaemonPath(cfg), append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"daemon_status","arguments":{}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+	if len(responses) != 2 {
+		t.Fatalf("respostas = %d", len(responses))
+	}
+	for index, response := range responses {
+		result := toolStructured(t, response)
+		warnings, ok := result["config_warnings"].([]any)
+		if !ok {
+			t.Fatalf("resposta %d sem config_warnings: %#v", index, result)
+		}
+		want := []string{"a", "shared", "b"}
+		if len(warnings) != len(want) {
+			t.Fatalf("resposta %d config_warnings = %#v", index, warnings)
+		}
+		for i, warning := range warnings {
+			if warning != want[i] {
+				t.Fatalf("resposta %d config_warnings = %#v; want %v", index, warnings, want)
+			}
+		}
+		alerts, _ := result["alerts"].([]any)
+		for _, raw := range alerts {
+			alert, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, ok := alert["config_warnings"]; ok {
+				t.Fatalf("config_warnings não deve entrar em alerts: %#v", alert)
+			}
+		}
+		if index == 1 {
+			if result["active"] != false {
+				t.Fatalf("daemon_status.active = %#v", result["active"])
+			}
+		} else {
+			daemon, _ := result["daemon"].(map[string]any)
+			if daemon["active"] != false {
+				t.Fatalf("situation.daemon.active = %#v", daemon["active"])
+			}
+		}
+	}
+}
+
+func TestSituationAndDaemonStatusOmitEmptyConfigWarnings(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"daemon_status","arguments":{}}}`,
+	}, "\n") + "\n"
+	for index, response := range serve(t, server, input) {
+		result := toolStructured(t, response)
+		if _, ok := result["config_warnings"]; ok {
+			t.Fatalf("resposta %d não deveria expor config_warnings: %#v", index, result)
+		}
+	}
+}
+
+func TestSituationConfigWarningsFromMCPWithoutDaemon(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	cfg.Warnings = []string{"apenas mcp"}
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"situation","arguments":{}}}`+"\n")[0]
+	result := toolStructured(t, response)
+	warnings, ok := result["config_warnings"].([]any)
+	if !ok || len(warnings) != 1 || warnings[0] != "apenas mcp" {
+		t.Fatalf("config_warnings = %#v", result["config_warnings"])
+	}
+}
+
 func TestSituationUpdateUnknownIsNull(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	server.updateProbe = func(context.Context, selfupdate.Input) selfupdate.Status {

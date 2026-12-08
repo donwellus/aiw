@@ -51,6 +51,13 @@ Ações sensíveis — abrir túnel, escrever em banco, postar no Slack ou opera
 browser em produção — exigem confirmação humana (`ask`) antes de executar.
 `bash` genérico permanece liberado, mas siga essa orientação.
 
+## Avisos de config
+
+Plan e Build leem `config_warnings`/`warnings` de `aiw_situation`,
+`aiw_daemon_status` e `aiw_config_get`. Reporte-os no handoff ao
+AIW-Coordinator (caminho e sugestão de chave desconhecida, config antiga do
+daemon) e nunca edite o config nem tente “corrigir” chaves desconhecidas.
+
 ## Workers do daemon
 
 Workers do daemon **não** são perfil de troca (Tab). Eles rodam no pipeline via

@@ -185,7 +185,7 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas e bloco `update` |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas, `config_warnings` e bloco `update` |
 | `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry) |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
@@ -193,15 +193,15 @@ Leitura:
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
 | `aiw_run_show` | run + eventos |
 | `aiw_events` | eventos recentes |
-| `aiw_daemon_status` | heartbeat/atividade, último restart e bloco `update` |
+| `aiw_daemon_status` | heartbeat/atividade, `config_warnings`, último restart e bloco `update` |
 | `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
 | `aiw_operations` | operações assíncronas |
 | `aiw_operation_show` | detalhe/resultado de operação |
 | `aiw_clean_preview` | prévia do clean |
 | `aiw_questions` | perguntas/intake de uma run needs_input |
 | `aiw_diff` | diff.patch da run para revisão manual |
-| `aiw_config_get` | config redigido com path, hash, daemon ativo e restart_required |
-| `aiw_config_preview` | prévia de alteração com diff, hashes, runs ativas e restart_required |
+| `aiw_config_get` | config redigido com path, hash, daemon ativo, restart_required e `warnings` (incluindo chave desconhecida) |
+| `aiw_config_preview` | prévia de alteração com diff, hashes, runs ativas, restart_required e `warnings` do config resultante |
 
 O daemon usa o config do repositório principal. Se `aiw_situation.root` ou
 `daemon.root` apontar para `/.aiw/worktrees/`, não inicie/reinicie: isso indica
@@ -261,9 +261,13 @@ O fluxo é sempre:
 ```text
 aiw_config_get
   → mostra config redigido (segredos como <redacted>)
+  → mostra warnings da config carregada, inclusive
+    "chave desconhecida em <caminho>; sugestão: <caminho>"
 
 aiw_config_preview {set: {"delivery.pr": true}}
   → mostra diff, base_hash/new_hash, preview_id, restart_required e runs ativas
+  → mostra warnings do config resultante (o patch preserva/introduz chaves
+    desconhecidas)
   → não altera o arquivo
   → delivery.pr é legado operacional: só deriva delivery.mode quando mode está
     ausente e não controla runs existentes
@@ -279,6 +283,14 @@ aiw_daemon_restart {confirm: true}
   → recarrega o config do disco após o drain
 ```
 
+- Mostre os `warnings` de `aiw_config_get` e de `aiw_config_preview` **antes**
+  de pedir a confirmação do `aiw_config_apply`; exiba caminho e sugestão de
+  chave desconhecida e nunca ignore ou esconda o aviso.
+- `aiw_situation` e `aiw_daemon_status` trazem `config_warnings` de topo
+  (separado de `alerts` de tarefas), unindo a config atual do MCP e a
+  fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
+  inativo ou que subiu com config antiga; uma config corrigida depois do start
+  ainda pode exibir o aviso persistido.
 - Allowlist: `delivery.*` operacional (exceto `delivery.mode`),
   `defaults.workers/budget_usd/timeout/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,

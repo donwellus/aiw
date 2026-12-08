@@ -71,13 +71,14 @@ type ApplyResult struct {
 
 // Info descreve o config atual redigido.
 type Info struct {
-	Config           any    `json:"config"`
-	Path             string `json:"path"`
-	Root             string `json:"root"`
-	Hash             string `json:"hash"`
-	DaemonActive     bool   `json:"daemon_active"`
-	DaemonConfigHash string `json:"daemon_config_hash,omitempty"`
-	RestartRequired  bool   `json:"restart_required"`
+	Config           any      `json:"config"`
+	Path             string   `json:"path"`
+	Root             string   `json:"root"`
+	Hash             string   `json:"hash"`
+	DaemonActive     bool     `json:"daemon_active"`
+	DaemonConfigHash string   `json:"daemon_config_hash,omitempty"`
+	RestartRequired  bool     `json:"restart_required"`
+	Warnings         []string `json:"warnings,omitempty"`
 }
 
 type auditRecord struct {
@@ -109,4 +110,19 @@ const (
 type fieldSpec struct {
 	path string
 	kind fieldKind
+}
+
+// appendUniqueWarnings acrescenta avisos não vazios preservando a ordem da
+// primeira ocorrência e descartando duplicatas exatas.
+func appendUniqueWarnings(base []string, extra ...string) []string {
+	seen := make(map[string]bool, len(base)+len(extra))
+	result := make([]string, 0, len(base)+len(extra))
+	for _, warning := range append(append([]string(nil), base...), extra...) {
+		if warning == "" || seen[warning] {
+			continue
+		}
+		seen[warning] = true
+		result = append(result, warning)
+	}
+	return result
 }

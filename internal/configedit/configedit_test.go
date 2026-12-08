@@ -153,6 +153,79 @@ func writeDaemon(t *testing.T, cfg *config.Config, hash string, startedAt time.T
 	}
 }
 
+func TestGetIncludesConfigWarnings(t *testing.T) {
+	cfg := writeConfigContent(t, t.TempDir(), `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  failed_sate: In Progress
+codebase:
+  path: .
+`)
+	info, err := Get(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "chave desconhecida em tasks.failed_sate; sugestão: tasks.failed_state"
+	if len(info.Warnings) != len(cfg.Warnings) {
+		t.Fatalf("Info.Warnings = %v; config warnings = %v", info.Warnings, cfg.Warnings)
+	}
+	if info.Warnings[0] != want {
+		t.Fatalf("Info.Warnings = %v; want %q primeiro", info.Warnings, want)
+	}
+	if &info.Warnings[0] == &cfg.Warnings[0] {
+		t.Fatal("Info.Warnings não é cópia de Config.Warnings")
+	}
+}
+
+func TestPreviewIncludesResultConfigWarnings(t *testing.T) {
+	cfg := writeConfigContent(t, t.TempDir(), `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  failed_sate: In Progress
+codebase:
+  path: .
+`)
+	preview, err := BuildPreview(cfg, nil, Patch{Set: map[string]any{"delivery.method": "merge"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "chave desconhecida em tasks.failed_sate; sugestão: tasks.failed_state"
+	seen := map[string]bool{}
+	found := false
+	for _, warning := range preview.Warnings {
+		if seen[warning] {
+			t.Fatalf("aviso duplicado no preview: %q (%v)", warning, preview.Warnings)
+		}
+		seen[warning] = true
+		if warning == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("preview.Warnings sem aviso do config resultante: %v", preview.Warnings)
+	}
+	if !containsPreviewWarning(preview.Warnings, "o preview não aplica nada; use apply com preview_id e confirmação") {
+		t.Fatalf("avisos fixos de preview ausentes: %v", preview.Warnings)
+	}
+}
+
+func containsPreviewWarning(warnings []string, want string) bool {
+	for _, warning := range warnings {
+		if warning == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestGetRestartRequiredWithConfigHash(t *testing.T) {
 	cfg := newTestConfig(t, "")
 	hash, err := FileHash(cfg.Path)

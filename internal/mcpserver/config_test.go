@@ -194,6 +194,68 @@ tasks:
 	}
 }
 
+func TestConfigGetIncludesWarnings(t *testing.T) {
+	content := `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  failed_sate: In Progress
+codebase:
+  path: .
+`
+	server, _ := newConfigTestServer(t, false, content)
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"config_get","arguments":{}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("erro: %+v", response.Error)
+	}
+	want := "chave desconhecida em tasks.failed_sate; sugestão: tasks.failed_state"
+	result := toolStructured(t, response)
+	warnings, ok := result["warnings"].([]any)
+	if !ok || len(warnings) != 1 || warnings[0] != want {
+		t.Fatalf("structuredContent.warnings = %#v", result["warnings"])
+	}
+	if !strings.Contains(string(response.Result), want) {
+		t.Fatalf("texto JSON sem o aviso: %s", response.Result)
+	}
+}
+
+func TestConfigPreviewIncludesWarnings(t *testing.T) {
+	content := `engines:
+  fake:
+    driver: fake
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+  failed_sate: In Progress
+codebase:
+  path: .
+`
+	server, _ := newConfigTestServer(t, true, content)
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"config_preview","arguments":{"set":{"defaults.workers":3}}}}`+"\n")[0]
+	if response.Error != nil {
+		t.Fatalf("erro: %+v", response.Error)
+	}
+	want := "chave desconhecida em tasks.failed_sate; sugestão: tasks.failed_state"
+	result := toolStructured(t, response)
+	warnings, ok := result["warnings"].([]any)
+	if !ok {
+		t.Fatalf("structuredContent.warnings ausente: %#v", result)
+	}
+	found := false
+	for _, warning := range warnings {
+		if warning == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("structuredContent.warnings = %#v", warnings)
+	}
+}
+
 func TestConfigPreviewAndApply(t *testing.T) {
 	server, cfg := newConfigTestServer(t, true, mcpConfigBase)
 	previewResp := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"config_preview","arguments":{"set":{"delivery.pr":true}}}}`+"\n")

@@ -231,6 +231,11 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	if CoordinatorVersion != "12" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
+	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {
+		if !strings.Contains(content, fragment) {
+			t.Fatalf("template do coordinator sem %q", fragment)
+		}
+	}
 	permissions := coordinatorPermissions(t)
 	for _, tool := range []string{"edit", "bash", "subagent"} {
 		if effect := effectiveEffect(permissions, tool); effect != "deny" {
@@ -311,6 +316,8 @@ func TestAgentsInstructionsRedirect(t *testing.T) {
 		"--agent",
 		"canceled_state",
 		"failed_state: none",
+		"config_warnings",
+		"warnings",
 	}
 	for _, marker := range required {
 		if !strings.Contains(content, marker) {

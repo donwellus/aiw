@@ -62,6 +62,12 @@ func BuildPreview(cfg *config.Config, store *state.Store, patch Patch) (*Preview
 	if err != nil {
 		return nil, err
 	}
+	// Reinterpreta o config resultante para capturar avisos de chaves
+	// desconhecidas que o patch possa preservar ou introduzir.
+	parsed, err := config.ParseBytes(cfg.Root, newBytes)
+	if err != nil {
+		return nil, err
+	}
 	baseHash := BytesHash(rawBytes)
 	newHash := BytesHash(newBytes)
 	relPath, relErr := filepath.Rel(cfg.Root, path)
@@ -86,6 +92,7 @@ func BuildPreview(cfg *config.Config, store *state.Store, patch Patch) (*Preview
 	if diff == "" {
 		warnings = append(warnings, "patch não altera o config")
 	}
+	warnings = appendUniqueWarnings(warnings, parsed.Warnings...)
 
 	createdAt := time.Now().UTC()
 	preview := &Preview{

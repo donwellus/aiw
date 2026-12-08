@@ -13,6 +13,27 @@ import (
 	"github.com/donwellus/aiw/internal/selfupdate"
 )
 
+func TestBuildDaemonInfoCopiesConfigWarnings(t *testing.T) {
+	cfg := &config.Config{
+		Root:     t.TempDir(),
+		Path:     filepath.Join(t.TempDir(), "config.yaml"),
+		Warnings: []string{"chave desconhecida em tasks.failed_sate", "sources é legado"},
+	}
+	info := buildDaemonInfo(cfg, daemonInfoParams{PID: os.Getpid()})
+	if len(info.ConfigWarnings) != len(cfg.Warnings) {
+		t.Fatalf("ConfigWarnings = %v; want %v", info.ConfigWarnings, cfg.Warnings)
+	}
+	for i, want := range cfg.Warnings {
+		if info.ConfigWarnings[i] != want {
+			t.Fatalf("ConfigWarnings = %v; want %v", info.ConfigWarnings, cfg.Warnings)
+		}
+	}
+	cfg.Warnings[0] = "mutado"
+	if info.ConfigWarnings[0] != "chave desconhecida em tasks.failed_sate" {
+		t.Fatal("ConfigWarnings não é cópia da slice da config")
+	}
+}
+
 func TestConfigHashNotRecalculatedOnHeartbeat(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, ".aiw", "config.yaml")

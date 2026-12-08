@@ -28,6 +28,7 @@ type DaemonInfo struct {
 	Args           []string           `json:"args,omitempty"`
 	WorkDir        string             `json:"work_dir,omitempty"`
 	LogPath        string             `json:"log_path,omitempty"`
+	ConfigWarnings []string           `json:"config_warnings,omitempty"`
 	Network        *NetworkHealthInfo `json:"network,omitempty"`
 }
 

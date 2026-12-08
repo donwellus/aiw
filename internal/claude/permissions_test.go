@@ -167,6 +167,9 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		"canceled_state",
 		"failed_state: none",
 		"tasks.canceled_state",
+		"warnings",
+		"config_warnings",
+		"chave desconhecida",
 	} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("corpo da skill sem %q", required)
