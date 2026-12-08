@@ -150,12 +150,6 @@ func (f *linearFake) relationInputsSnapshot() []map[string]any {
 	return result
 }
 
-func (f *linearFake) relationDeletesSnapshot() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string{}, f.relationDeletes...)
-}
-
 func linearTestConfig(t *testing.T, serverURL string) *config.Config {
 	t.Helper()
 	t.Setenv("LINEAR_TEST_KEY", "test-key")
