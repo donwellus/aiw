@@ -109,8 +109,15 @@ func TestDoctorListsConfigWarnings(t *testing.T) {
 	}
 }
 
+// unknownKeyCLIConfig fixa claude/opencode como fake pelo mesmo motivo de
+// legacyCLIConfig: o doctor valida todos os engines configurados, inclusive os
+// defaults, e os binários externos não existem no CI.
 const unknownKeyCLIConfig = `engines:
   fake:
+    driver: fake
+  claude:
+    driver: fake
+  opencode:
     driver: fake
 defaults:
   engine: fake
