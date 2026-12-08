@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +100,7 @@ type linearServer struct {
 	issueNodes            []linearIssueNode
 	issuesByID            map[string]linearIssueNode
 	requireAssigneeFilter bool
+	applyIssueFilter      bool
 }
 
 func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -122,19 +125,48 @@ func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	requireAssigneeFilter := s.requireAssigneeFilter
+	applyIssueFilter := s.applyIssueFilter
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case strings.Contains(request.Query, "query Issues"):
 		if issueNodes != nil {
 			if requireAssigneeFilter && !hasAssigneeFilter(request.Variables) {
-				issueNodes = nil
+				issueNodes = []linearIssueNode{}
 			}
-			nodes := make([]any, 0, len(issueNodes))
-			for _, node := range issueNodes {
+			// applyIssueFilter simula apenas state/labels.some/labels.every;
+			// team, project e assignee não são aplicados pelo fake.
+			if applyIssueFilter {
+				filter, _ := request.Variables["filter"].(map[string]any)
+				issueNodes = filterIssueNodes(issueNodes, filter)
+			}
+
+			offset := 0
+			if after, _ := request.Variables["after"].(string); after != "" {
+				if parsed, err := strconv.Atoi(after); err == nil && parsed >= 0 && parsed <= len(issueNodes) {
+					offset = parsed
+				}
+			}
+			if offset > len(issueNodes) {
+				offset = len(issueNodes)
+			}
+			first := intVariable(request.Variables["first"])
+			if first <= 0 || first > len(issueNodes)-offset {
+				first = len(issueNodes) - offset
+			}
+			end := offset + first
+
+			nodes := make([]any, 0, end-offset)
+			for _, node := range issueNodes[offset:end] {
 				nodes = append(nodes, node.wire())
 			}
-			writeGraphQL(w, map[string]any{"issues": map[string]any{"nodes": nodes}})
+			writeGraphQL(w, map[string]any{"issues": map[string]any{
+				"pageInfo": map[string]any{
+					"hasNextPage": end < len(issueNodes),
+					"endCursor":   strconv.Itoa(end),
+				},
+				"nodes": nodes,
+			}})
 			return
 		}
 		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[
@@ -233,6 +265,134 @@ func hasAssigneeFilter(variables map[string]any) bool {
 		return false
 	}
 	return filter["assignee"] != nil
+}
+
+func intVariable(value any) int {
+	if number, ok := value.(float64); ok {
+		return int(number)
+	}
+	return 0
+}
+
+func lookupString(value any, keys ...string) (string, bool) {
+	for _, key := range keys {
+		node, ok := value.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		value, ok = node[key]
+		if !ok {
+			return "", false
+		}
+	}
+	text, ok := value.(string)
+	return text, ok
+}
+
+func issueFilterConditions(filter map[string]any) []map[string]any {
+	raw, _ := filter["and"].([]any)
+	conditions := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		if condition, ok := item.(map[string]any); ok {
+			conditions = append(conditions, condition)
+		}
+	}
+	return conditions
+}
+
+func issueFilterStateNames(filter map[string]any) []string {
+	state, _ := filter["state"].(map[string]any)
+	raw, _ := state["or"].([]any)
+	names := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if name, ok := lookupString(item, "name", "eqIgnoreCase"); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func issueFilterRequiredLabels(filter map[string]any) []string {
+	labels := make([]string, 0)
+	for _, condition := range issueFilterConditions(filter) {
+		if name, ok := lookupString(condition, "labels", "some", "name", "eqIgnoreCase"); ok {
+			labels = append(labels, name)
+		}
+	}
+	return labels
+}
+
+func issueFilterExcludedLabels(filter map[string]any) []string {
+	labels := make([]string, 0)
+	for _, condition := range issueFilterConditions(filter) {
+		// O driver emite um every por label excluído; não há forma
+		// alternativa a suportar no fake.
+		if name, ok := lookupString(condition, "labels", "every", "name", "neqIgnoreCase"); ok {
+			labels = append(labels, name)
+		}
+	}
+	return labels
+}
+
+func issueFilterSingularState(filter map[string]any) (string, bool) {
+	for _, condition := range issueFilterConditions(filter) {
+		if name, ok := lookupString(condition, "state", "name", "eqIgnoreCase"); ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func issueMatchesFilter(node linearIssueNode, filter map[string]any) bool {
+	states := issueFilterStateNames(filter)
+	if len(states) > 0 && !containsFold(states, node.State.Name) {
+		return false
+	}
+	if state, ok := issueFilterSingularState(filter); ok && !containsFold([]string{state}, node.State.Name) {
+		return false
+	}
+	for _, label := range issueFilterRequiredLabels(filter) {
+		if !nodeHasLabel(node, label) {
+			return false
+		}
+	}
+	for _, label := range issueFilterExcludedLabels(filter) {
+		if nodeHasLabel(node, label) {
+			return false
+		}
+	}
+	return true
+}
+
+func filterIssueNodes(nodes []linearIssueNode, filter map[string]any) []linearIssueNode {
+	if filter == nil {
+		return nodes
+	}
+	filtered := make([]linearIssueNode, 0, len(nodes))
+	for _, node := range nodes {
+		if issueMatchesFilter(node, filter) {
+			filtered = append(filtered, node)
+		}
+	}
+	return filtered
+}
+
+func containsFold(values []string, want string) bool {
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(want)) {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeHasLabel(node linearIssueNode, want string) bool {
+	for _, label := range node.Labels {
+		if strings.EqualFold(strings.TrimSpace(label.Name), strings.TrimSpace(want)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *linearServer) issueInput(t *testing.T) map[string]any {
@@ -403,6 +563,74 @@ func assertFilterKeysAbsent(t *testing.T, filter map[string]any, keys ...string)
 	}
 }
 
+func andConditions(t *testing.T, filter map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := filter["and"].([]any)
+	if !ok {
+		t.Fatalf("filter.and ausente ou inválido: %+v", filter)
+	}
+	conditions := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		condition, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("condição and inválida: %T", item)
+		}
+		conditions = append(conditions, condition)
+	}
+	return conditions
+}
+
+func andHas(t *testing.T, filter map[string]any, want string, keys ...string) bool {
+	t.Helper()
+	for _, condition := range andConditions(t, filter) {
+		if got, ok := lookupString(condition, keys...); ok && got == want {
+			return true
+		}
+	}
+	return false
+}
+
+func stateOrNames(t *testing.T, filter map[string]any) []string {
+	t.Helper()
+	state, ok := filter["state"].(map[string]any)
+	if !ok {
+		t.Fatalf("filter.state ausente: %+v", filter)
+	}
+	raw, ok := state["or"].([]any)
+	if !ok {
+		t.Fatalf("filter.state.or ausente: %+v", state)
+	}
+	names := make([]string, 0, len(raw))
+	for _, item := range raw {
+		condition, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("condição state.or inválida: %T", item)
+		}
+		name, ok := lookupString(condition, "name", "eqIgnoreCase")
+		if !ok {
+			t.Fatalf("state.or sem name.eqIgnoreCase: %+v", condition)
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func issueNodeFixture(identifier, state string, labels ...string) linearIssueNode {
+	named := make([]linearNamed, 0, len(labels))
+	for _, label := range labels {
+		named = append(named, linearNamed{ID: "label-" + strings.ToLower(label), Name: label})
+	}
+	return linearIssueNode{
+		ID:         "uuid-" + strings.ToLower(identifier),
+		Identifier: identifier,
+		Title:      "Issue " + identifier,
+		URL:        "https://linear.app/eng/issue/" + identifier,
+		UpdatedAt:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		State:      linearNamed{Name: state},
+		Labels:     named,
+	}
+}
+
 func TestListAssigneeFilter(t *testing.T) {
 	const email = "ana@example.com"
 	const userID = "7b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e"
@@ -516,8 +744,19 @@ func TestListAssigneeFilterCombinesWithTeamAndProject(t *testing.T) {
 	if got := filterValue(t, filter, "assignee", "isMe", "eq"); got != true {
 		t.Fatalf("assignee.isMe.eq = %v", got)
 	}
-	if len(filter) != 3 {
-		t.Fatalf("filter = %+v, esperado team/project/assignee", filter)
+	states := stateOrNames(t, filter)
+	slices.Sort(states)
+	if !slices.Equal(states, []string{"In Progress", "Todo"}) {
+		t.Fatalf("state.or = %v, esperado [In Progress Todo]", states)
+	}
+	if got := len(andConditions(t, filter)); got != 1 {
+		t.Fatalf("and tem %d condições, esperado 1: %+v", got, filter["and"])
+	}
+	if !andHas(t, filter, "aiw", "labels", "some", "name", "eqIgnoreCase") {
+		t.Fatalf("and sem condição de label aiw: %+v", filter["and"])
+	}
+	if andHas(t, filter, "Todo", "state", "name", "eqIgnoreCase") {
+		t.Fatalf("and não deveria ter condição de estado com source.Filter.State vazio: %+v", filter["and"])
 	}
 }
 
@@ -644,5 +883,293 @@ func TestFetchIgnoresAssigneeFilter(t *testing.T) {
 	}
 	if strings.Contains(request.Query, "filter") || strings.Contains(request.Query, "IssueFilter") {
 		t.Fatalf("Fetch não deveria enviar filtro: %s", request.Query)
+	}
+}
+
+func issueRequests(collector *linearServer) []gqlRequest {
+	requests := make([]gqlRequest, 0)
+	for _, request := range collector.snapshot() {
+		if strings.Contains(request.Query, "query Issues") {
+			requests = append(requests, request)
+		}
+	}
+	return requests
+}
+
+func refIDs(refs []source.Ref) []string {
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.ID)
+	}
+	return ids
+}
+
+func TestListSendsStatesAndLabelsInGraphQLFilter(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Project = "App"
+		sc.Assignee = "me"
+		sc.States = []string{"Todo", " In Progress ", ""}
+		sc.Labels = []string{"aiw"}
+		sc.ExcludeLabels = []string{"aiw:done"}
+	})
+
+	_, err := driver.List(context.Background(), source.Filter{
+		State:         "Todo",
+		Labels:        []string{"extra"},
+		ExcludeLabels: []string{"skip"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, ok := collector.lastRequest("query Issues")
+	if !ok {
+		t.Fatal("nenhuma query Issues registrada")
+	}
+	filter := issueFilterFrom(t, request)
+	if got := filterValue(t, filter, "team", "key", "eq"); got != "ENG" {
+		t.Fatalf("team.key.eq = %v", got)
+	}
+	if got := filterValue(t, filter, "project", "name", "eq"); got != "App" {
+		t.Fatalf("project.name.eq = %v", got)
+	}
+	if got := filterValue(t, filter, "assignee", "isMe", "eq"); got != true {
+		t.Fatalf("assignee.isMe.eq = %v", got)
+	}
+	states := stateOrNames(t, filter)
+	slices.Sort(states)
+	if !slices.Equal(states, []string{"In Progress", "Todo"}) {
+		t.Fatalf("state.or = %v, esperado [In Progress Todo]", states)
+	}
+	conditions := andConditions(t, filter)
+	if len(conditions) != 5 {
+		t.Fatalf("and tem %d condições, esperado 5: %+v", len(conditions), conditions)
+	}
+	for _, test := range []struct {
+		value string
+		keys  []string
+	}{
+		{"Todo", []string{"state", "name", "eqIgnoreCase"}},
+		{"aiw", []string{"labels", "some", "name", "eqIgnoreCase"}},
+		{"extra", []string{"labels", "some", "name", "eqIgnoreCase"}},
+		{"aiw:done", []string{"labels", "every", "name", "neqIgnoreCase"}},
+		{"skip", []string{"labels", "every", "name", "neqIgnoreCase"}},
+	} {
+		if !andHas(t, filter, test.value, test.keys...) {
+			t.Fatalf("and sem condição %q em %v: %+v", test.value, test.keys, conditions)
+		}
+	}
+	for _, want := range []string{
+		"$after: String",
+		"$filter: IssueFilter!",
+		"filter: $filter",
+		"orderBy: updatedAt",
+		"pageInfo { hasNextPage endCursor }",
+	} {
+		if !strings.Contains(request.Query, want) {
+			t.Fatalf("query sem %q: %s", want, request.Query)
+		}
+	}
+	for _, forbidden := range []string{"aiw", "extra", "skip", "Todo", "In Progress", "ENG", "App"} {
+		if strings.Contains(request.Query, forbidden) {
+			t.Fatalf("valor %q interpolado na query: %s", forbidden, request.Query)
+		}
+	}
+}
+
+func TestListPaginatesUntilLimit(t *testing.T) {
+	collector := &linearServer{
+		applyIssueFilter: true,
+		issueNodes: []linearIssueNode{
+			issueNodeFixture("ENG-1", "Todo", "aiw"),
+			issueNodeFixture("ENG-2", "Done", "aiw"),
+			issueNodeFixture("ENG-3", "Todo", "aiw"),
+			issueNodeFixture("ENG-4", "In Progress", "aiw"),
+			issueNodeFixture("ENG-5", "Backlog", "aiw"),
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Limit = 3
+	})
+	driver.pageSize = 2
+
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ENG-1", "ENG-3", "ENG-4"}
+	if got := refIDs(refs); !slices.Equal(got, want) {
+		t.Fatalf("refs = %v, esperado %v", got, want)
+	}
+
+	requests := issueRequests(collector)
+	if len(requests) != 2 {
+		t.Fatalf("queries Issues = %d, esperado 2", len(requests))
+	}
+	if _, ok := requests[0].Variables["after"]; ok {
+		t.Fatalf("primeira requisição não deveria ter after: %+v", requests[0].Variables)
+	}
+	if got := requests[0].Variables["first"]; got != float64(2) {
+		t.Fatalf("first da primeira requisição = %v, esperado 2", got)
+	}
+	if got := requests[1].Variables["after"]; got != "2" {
+		t.Fatalf("after da segunda requisição = %v, esperado \"2\"", got)
+	}
+	if got := requests[1].Variables["first"]; got != float64(1) {
+		t.Fatalf("first da segunda requisição = %v, esperado 1", got)
+	}
+}
+
+func TestListLimitCountsEligibleIssues(t *testing.T) {
+	t.Run("atinge limite", func(t *testing.T) {
+		collector := &linearServer{issueNodes: []linearIssueNode{
+			issueNodeFixture("ENG-1", "Todo", "aiw"),
+			issueNodeFixture("ENG-2", "Done", "aiw"),
+			issueNodeFixture("ENG-3", "Todo"),
+			issueNodeFixture("ENG-4", "Todo", "aiw"),
+			issueNodeFixture("ENG-5", "Todo", "aiw"),
+		}}
+		server := httptest.NewServer(http.HandlerFunc(collector.handler))
+		defer server.Close()
+		driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+			sc.Limit = 3
+		})
+		driver.pageSize = 2
+
+		refs, err := driver.List(context.Background(), source.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"ENG-1", "ENG-4", "ENG-5"}
+		if got := refIDs(refs); !slices.Equal(got, want) {
+			t.Fatalf("refs = %v, esperado %v", got, want)
+		}
+		requests := issueRequests(collector)
+		if len(requests) != 3 {
+			t.Fatalf("queries Issues = %d, esperado 3", len(requests))
+		}
+		wantFirsts := []float64{2, 2, 1}
+		for index, request := range requests {
+			if got := request.Variables["first"]; got != wantFirsts[index] {
+				t.Fatalf("first da requisição %d = %v, esperado %v", index, got, wantFirsts[index])
+			}
+		}
+	})
+
+	t.Run("esgota páginas", func(t *testing.T) {
+		collector := &linearServer{issueNodes: []linearIssueNode{
+			issueNodeFixture("ENG-1", "Todo", "aiw"),
+			issueNodeFixture("ENG-2", "Done", "aiw"),
+			issueNodeFixture("ENG-3", "Todo"),
+			issueNodeFixture("ENG-4", "Todo", "aiw"),
+		}}
+		server := httptest.NewServer(http.HandlerFunc(collector.handler))
+		defer server.Close()
+		driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+			sc.Limit = 5
+		})
+		driver.pageSize = 2
+
+		refs, err := driver.List(context.Background(), source.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"ENG-1", "ENG-4"}
+		if got := refIDs(refs); !slices.Equal(got, want) {
+			t.Fatalf("refs = %v, esperado %v", got, want)
+		}
+		if got := len(issueRequests(collector)); got != 2 {
+			t.Fatalf("queries Issues = %d, esperado 2", got)
+		}
+	})
+}
+
+func TestListWithoutStatesAndLabels(t *testing.T) {
+	collector := &linearServer{}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.States = nil
+		sc.Labels = nil
+		sc.ExcludeLabels = nil
+	})
+
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ENG-1", "ENG-2"}
+	if got := refIDs(refs); !slices.Equal(got, want) {
+		t.Fatalf("refs = %v, esperado %v", got, want)
+	}
+	request, ok := collector.lastRequest("query Issues")
+	if !ok {
+		t.Fatal("nenhuma query Issues registrada")
+	}
+	filter := issueFilterFrom(t, request)
+	if len(filter) != 1 {
+		t.Fatalf("filter = %+v, esperado apenas team", filter)
+	}
+	if got := filterValue(t, filter, "team", "key", "eq"); got != "ENG" {
+		t.Fatalf("team.key.eq = %v", got)
+	}
+	assertFilterKeysAbsent(t, filter, "state", "labels", "and")
+}
+
+func TestListPreservesPageOrder(t *testing.T) {
+	collector := &linearServer{
+		applyIssueFilter: true,
+		issueNodes: []linearIssueNode{
+			issueNodeFixture("ENG-3", "Todo", "aiw"),
+			issueNodeFixture("ENG-1", "Todo", "aiw"),
+			issueNodeFixture("ENG-5", "Todo", "aiw"),
+			issueNodeFixture("ENG-2", "Todo", "aiw"),
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriverWithConfig(t, server, func(sc *config.SourceConfig) {
+		sc.Limit = 4
+	})
+	driver.pageSize = 2
+
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ENG-3", "ENG-1", "ENG-5", "ENG-2"}
+	if got := refIDs(refs); !slices.Equal(got, want) {
+		t.Fatalf("refs = %v, esperado %v", got, want)
+	}
+	requests := issueRequests(collector)
+	if len(requests) != 2 {
+		t.Fatalf("queries Issues = %d, esperado 2", len(requests))
+	}
+	if !strings.Contains(requests[0].Query, "orderBy: updatedAt") {
+		t.Fatalf("query sem orderBy: updatedAt: %s", requests[0].Query)
+	}
+}
+
+func TestListClientFilterDefense(t *testing.T) {
+	collector := &linearServer{issueNodes: []linearIssueNode{
+		issueNodeFixture("ENG-1", "Done", "aiw"),
+		issueNodeFixture("ENG-2", "Todo"),
+		issueNodeFixture("ENG-3", "Todo", "aiw"),
+	}}
+	server := httptest.NewServer(http.HandlerFunc(collector.handler))
+	defer server.Close()
+	driver := newTestDriver(t, server)
+
+	refs, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ENG-3"}
+	if got := refIDs(refs); !slices.Equal(got, want) {
+		t.Fatalf("refs = %v, esperado %v", got, want)
 	}
 }
