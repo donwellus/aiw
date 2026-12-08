@@ -317,6 +317,8 @@ func TestAllowlistAccepts(t *testing.T) {
 		"delivery.external_reply":      "auto",
 		"delivery.resolve_conflicts":   "off",
 		"delivery.conflict_max_rounds": int64(1),
+		"delivery.reviewers":           "auto",
+		"delivery.reviewers_count":     int64(2),
 		"defaults.workers":             int64(3),
 		"defaults.budget_usd":          2.5,
 		"defaults.timeout":             "45m",
