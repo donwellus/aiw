@@ -220,7 +220,7 @@ func TestReadAndReplyPullRequestReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := readFile(t, logPath)
-	if !strings.Contains(log, "api graphql") || !strings.Contains(log, "addPullRequestReviewThreadReply") {
+	if !strings.Contains(log, "api graphql") || !strings.Contains(log, "thread=THREAD_open") {
 		t.Fatalf("resposta de thread ausente: %s", log)
 	}
 	if !strings.Contains(log, "pr comment https://github.com/owner/repo/pull/10") {

@@ -45,6 +45,16 @@ AIW-Coordinator:
 O AIW-Coordinator faz `aiw_prepare_issue` (preview) → aprovação humana →
 `aiw_create_issue`, com anexos via `attachments`.
 
+## Review externo
+
+O review externo pertence ao **codebase**, não à source da tarefa: com
+`delivery.external_review: consume|require`, o aiw lê e responde o review no
+host GitHub do codebase, inclusive quando a task vem de Linear, Jira, Trello ou
+folder. Com codebase `local`/`unsupported`, `consume|require` é erro de
+configuração — configure `codebase.remote` de um repositório GitHub ou use
+`external_review: ignore`. Não sugira trocar a source da tarefa para GitHub para
+habilitar review externo.
+
 ## Ações sensíveis
 
 Ações sensíveis — abrir túnel, escrever em banco, postar no Slack ou operar

@@ -69,6 +69,12 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 						warn("delivery delegated: %s", warning)
 					}
 				}
+				if diag := externalReviewDiagnostics(cmd.Context(), cfg, resolved); diag.Applicable {
+					ok("external review: reviewer=%s mode=%s", diag.Reviewer, diag.Mode)
+					for _, warning := range diag.Warnings {
+						warn("external review: %s", warning)
+					}
+				}
 			}
 			fmt.Fprintln(out, cleanupConfigSummary(cfg))
 			fmt.Fprintln(out, cleanupLastSummary(cfg))

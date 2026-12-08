@@ -443,6 +443,7 @@ implement → test → review
   - `manual`: o worker abre o PR, marca `manual_review` e retorna pendente; o review/merge acontece no host. `resume` processa feedback/CI, e `aiw merge` apenas reconcilia um PR já `MERGED`;
   - `delegated`: o worker abre o PR, marca `pr_review` e retorna pendente — sem esperar review humano nem CI. Em `resume`/`aiw merge`, o AIW processa feedback externo, conflito e CI e, com `reviewDecision: APPROVED`, `MERGEABLE` e checks obrigatórios verdes (quando `require_ci`), habilita o auto-merge nativo com `gh pr merge <url> --auto --<method>` e deixa o host concluir. O AIW nunca faz merge direto nesse modo, usa `--admin` ou bypassa branch protection.
 - Em `delegated`, `external_review: consume|require` continua sendo consultado em `resume`/`aiw merge`, mas a aprovação que libera o auto-merge vem sempre de `reviewDecision: APPROVED` no host.
+- O review externo é lido e respondido no **host do codebase GitHub**, não na source da tarefa: `consume|require` funciona com qualquer source (Linear, Jira, Trello, folder) desde que o codebase seja GitHub. Com codebase `local`/`unsupported`, esses modos são erro de configuração detectado em `Run`/`Resume`/`MergePR` e no `aiw doctor`; configure `codebase.remote` de um repositório GitHub ou use `external_review: ignore`.
 - O PR gera `delivery.external_id`/`delivery.status=pr_open`; o PR guard impede que uma nova run seja criada para uma issue que já tem PR aberto.
 - `aiw merge <run-id>` adota PRs existentes ou executa a integração local. Em `auto`, faz o merge direto; em `manual`, só reconcilia PR `MERGED` (PR aberto retorna erro claro); em `delegated`, arma/reconhece o auto-merge e mantém a task pendente até o host mergear. `succeeded` só é gravado quando `run.Status == succeeded`, `run.PRMerged` ou `delivery.Status == merged`.
 - O tracker não decide a entrega: uma task `folder`, `linear` ou `jira` com codebase GitHub em `mode: pr` abre PR; `local` entrega local mesmo sem provider GitHub e `none` não entrega.
@@ -453,6 +454,7 @@ implement → test → review
   - `ignore`: não lê reviews externos (padrão solo);
   - `consume`: processa `CHANGES_REQUESTED`/threads/comentários e espera o revisor liberar quando houver pedido de mudança;
   - `require`: além de processar, só mergeia com `reviewDecision: APPROVED`.
+  - `consume`/`require` exige codebase GitHub, independentemente da source da tarefa; codebase `local`/`unsupported` é erro de configuração.
 - O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana.
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. Respostas do aiw levam um marcador oculto e não são reinjetadas.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
@@ -465,6 +467,7 @@ implement → test → review
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
 - Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.status` nas transições (incluindo `pr_review` e `auto_merge_enabled`), `delivery.auto_merge_enabled` ao armar e `delivery.merged`/`pr.merged` na reconciliação do merge.
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
+- Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
 
 Limitações desta versão:
 
@@ -1201,7 +1204,7 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - `tasks/` é local ao clone; daemon e conectores remotos (GitHub/Linear/Jira/Trello) cobrem o uso compartilhado.
 - `resume` retoma por estágio; loops parciais de teste/review são reexecutados.
 - Resposta inline de `needs_input` e refinamento de gates existem via MCP/coordenador; ainda não há comandos CLI dedicados.
-- Review externo exige token com permissão de leitura/escrita no PR e ocupa o worker enquanto aguarda aprovação.
+- Review externo exige codebase GitHub (não apenas a source da tarefa) e ocupa o worker enquanto aguarda aprovação; `consume|require` com codebase `local`/`unsupported` é erro de configuração.
 - Runs antigas com PR aberto precisam de `aiw merge` ou reconciliação; o guard só age nas coletas novas.
 - Auto-merge valida CI pelo aiw porque o repo de exemplo não tem branch protection; não usa `--admin`.
 - Prioridade e notificações proativas ainda não estão expostas ao coordenador;

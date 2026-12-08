@@ -595,6 +595,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
   estão ausentes ou quando a API está inconclusiva.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa: funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, esses modos são erro de configuração (detectado em
+  `Run`/`Resume`/`MergePR` e no `aiw doctor`); oriente configurar
+  `codebase.remote` de um repositório GitHub ou usar `external_review: ignore`.
+  Nunca sugira trocar a source da tarefa para GitHub como forma de habilitar
+  review externo. Com codebase GitHub, `aiw doctor` mostra
+  `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa sobre `gh`
+  ausente/desautenticado/sem permissão.
 - O coordenador não faz merge direto, push ou deploy. Ele pode enfileirar
   `aiw_merge` após confirmação humana e validações aplicáveis; o merge real é do daemon.
 - Workers continuam sujeitos a claims, worktrees, gates e permissões do aiw.

@@ -88,9 +88,9 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		}
 	}
 
-	reviewer, err := p.externalReviewer(run)
+	reviewer, err := p.externalReviewer(ctx, run)
 	if err != nil {
-		return out, fmt.Errorf("%w: %v", ErrDeliveryPending, err)
+		return out, err
 	}
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),

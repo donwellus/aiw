@@ -220,6 +220,8 @@ func EnsureDeliveryMode(ctx context.Context, cfg *config.Config, run *RunState, 
 		return "", errors.New("EnsureDeliveryMode: cfg/run ausente")
 	}
 	p := New(cfg)
-	p.ensureCodebaseState(ctx, run, dir)
+	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
+		return "", err
+	}
 	return p.ensureDeliveryMode(run, dir)
 }

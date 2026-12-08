@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/donwellus/aiw/internal/codebase"
@@ -71,18 +72,26 @@ func (p *Pipeline) emitCodebaseWarnings(dir string, warnings []string) {
 
 // ensureCodebaseState faz o backfill best-effort dos campos de codebase em runs
 // antigas. Runs com provider e base já persistidos não são re-resolvidas.
-func (p *Pipeline) ensureCodebaseState(ctx context.Context, run *RunState, dir string) {
+//
+// Erros genéricos de resolução continuam best-effort; o erro tipado de
+// delivery.external_review incompatível com o provider não é rebaixado a
+// warning e é devolvido ao chamador.
+func (p *Pipeline) ensureCodebaseState(ctx context.Context, run *RunState, dir string) error {
 	if run == nil {
-		return
+		return nil
 	}
 	if strings.TrimSpace(run.CodebaseProvider) != "" && strings.TrimSpace(run.BaseBranch) != "" {
-		return
+		return codebase.ValidateExternalReviewMode(p.Cfg, run.CodebaseProvider)
 	}
 	resolved, err := codebase.Resolve(ctx, p.Cfg, &run.Task, run.Repo)
 	if err != nil {
+		var externalReview *codebase.ExternalReviewError
+		if errors.As(err, &externalReview) {
+			return err
+		}
 		p.Log.Warn("codebase: falha ao resolver no resume", "repo", run.Repo, "error", err)
 		appendEvent(dir, "codebase.resolve_failed", map[string]any{"repo": run.Repo, "error": err.Error()})
-		return
+		return codebase.ValidateExternalReviewMode(p.Cfg, run.CodebaseProvider)
 	}
 	if strings.TrimSpace(run.Repo) == "" {
 		run.Repo = resolved.Path
@@ -102,7 +111,8 @@ func (p *Pipeline) ensureCodebaseState(ctx context.Context, run *RunState, dir s
 	}
 	if err := saveRun(run, dir); err != nil {
 		p.Log.Warn("falha ao salvar run.json após resolver codebase", "error", err)
-		return
+		return codebase.ValidateExternalReviewMode(p.Cfg, run.CodebaseProvider)
 	}
 	p.emitCodebaseWarnings(dir, fresh)
+	return codebase.ValidateExternalReviewMode(p.Cfg, run.CodebaseProvider)
 }
