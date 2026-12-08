@@ -333,11 +333,33 @@ Regras:
   removidos (hold) ou até `aiw_resume` (PAUSE).
 - Em `delivery.status=manual_review` ou `pr_review`, use `aiw_diff` para mostrar
   o diff e só chame `aiw_merge` após confirmação humana.
+- Review externo (`external_review: consume|require`) é lido e respondido no
+  **host do codebase GitHub**, não na source da tarefa. Funciona com Linear,
+  Jira, Trello e folder desde que o codebase seja GitHub. Com codebase
+  `local`/`unsupported`, `consume|require` é erro de configuração (detectado em
+  `Run`/`Resume`/`MergePR` e no `aiw doctor`): configure `codebase.remote` de um
+  repositório GitHub ou use `external_review: ignore`. Nunca sugira trocar a
+  source da tarefa para GitHub como forma de habilitar review externo.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não
   mova para done e tente `aiw_merge` novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Use `aiw_merge` apenas após
   confirmação humana; para PR existente, informe `pr_url` ou adote antes com
   `aiw pr adopt`.
+- `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins
+  de usuários (`[alice, bob]`) ou o escalar `auto`; times (`org/team`, qualquer
+  `/`) são rejeitados. `delivery.reviewers_count` (default 2) só limita o
+  `auto`.
+- O pedido de review acontece depois de abrir o PR e apenas a usuários. Não é
+  refeito em resume, correções ou PR adotado. Falha ao pedir review não bloqueia
+  a entrega: vira aviso e evento `delivery.reviewers_failed` com `pr_url`,
+  `source`, `reviewers` e `error`.
+- No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa
+  correspondência exata de diretório dos arquivos alterados, conta cada revisor
+  uma vez por PR, exclui o autor e bots e desempata por login ascendente.
+- `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
+  `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
+  `delivery.reviewers` e `delivery.reviewers_count` são editáveis via
+  `aiw_config_preview`/`aiw_config_apply`, inclusive o escalar `auto` e a lista.
 - `aiw_daemon_start` inicia um daemon inativo; falha se já houver um ativo.
   `aiw_daemon_restart` só se aplica a daemon ativo e exige confirmação explícita.
   O supervisor espera o daemon antigo drenar e sair antes de subir o novo; se

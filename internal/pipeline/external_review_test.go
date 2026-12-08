@@ -1,0 +1,496 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/donwellus/aiw/internal/codebase"
+	"github.com/donwellus/aiw/internal/config"
+	hostgithub "github.com/donwellus/aiw/internal/host/github"
+	"github.com/donwellus/aiw/internal/source"
+	"github.com/donwellus/aiw/internal/telemetry"
+)
+
+const externalReviewFeedbackFixture = `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "CHANGES_REQUESTED",
+        "reviews": {
+          "nodes": [
+            {"id":"R_changes","state":"CHANGES_REQUESTED","body":"Ajuste o erro de parsing.","submittedAt":"2026-01-02T00:00:00Z","url":"https://github.com/owner/repo/pull/42#pullrequestreview-2","author":{"login":"bia"},"commit":{"oid":"abc"}}
+          ]
+        },
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id":"THREAD_open",
+              "isResolved":false,
+              "isOutdated":false,
+              "comments":{"nodes":[
+                {"id":"C_external","body":"Cubra o caso de timeout.","path":"a.go","line":10,"createdAt":"2026-01-03T00:00:00Z","url":"u2","author":{"login":"ana"}}
+              ]}
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {"id":"IC_external","body":"Comentário geral externo.","createdAt":"2026-01-04T00:00:00Z","url":"u4","author":{"login":"caio"}}
+          ]
+        }
+      }
+    }
+  }
+}`
+
+const externalReviewApprovedFixture = `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "APPROVED",
+        "reviews": {"nodes": []},
+        "reviewThreads": {"nodes": []},
+        "comments": {"nodes": []}
+      }
+    }
+  }
+}`
+
+const externalReviewRequiredFixture = `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "REVIEW_REQUIRED",
+        "reviews": {"nodes": []},
+        "reviewThreads": {"nodes": []},
+        "comments": {"nodes": []}
+      }
+    }
+  }
+}`
+
+func TestExternalReviewerUsesCodebaseNotSource(t *testing.T) {
+	cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: "consume"}}
+	p := New(cfg)
+	p.Sources = netTestOpener{err: errors.New("source não deveria ser aberta")}
+	run := &RunState{
+		Source:           "linear",
+		Repo:             t.TempDir(),
+		CodebaseProvider: "github",
+		PRURL:            "https://github.com/owner/repo/pull/7",
+	}
+	reviewer, err := p.externalReviewer(context.Background(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reviewer == nil {
+		t.Fatal("reviewer nulo")
+	}
+	if _, ok := reviewer.(*hostgithub.Reviewer); !ok {
+		t.Fatalf("reviewer = %T; esperado *hostgithub.Reviewer", reviewer)
+	}
+}
+
+func TestExternalReviewerRejectsNonGitHubProvider(t *testing.T) {
+	for _, provider := range []string{"local", "unsupported", ""} {
+		t.Run(provider, func(t *testing.T) {
+			cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: "consume"}}
+			p := New(cfg)
+			p.Sources = netTestOpener{err: errors.New("source não deveria ser aberta")}
+			run := &RunState{
+				Source:           "linear",
+				Repo:             t.TempDir(),
+				CodebaseProvider: provider,
+				PRURL:            "https://github.com/owner/repo/pull/7",
+			}
+			_, err := p.externalReviewer(context.Background(), run)
+			var externalErr *codebase.ExternalReviewError
+			if !errors.As(err, &externalErr) {
+				t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+			}
+			for _, fragment := range []string{"delivery.external_review", "consume", "codebase.remote"} {
+				if !strings.Contains(err.Error(), fragment) {
+					t.Fatalf("mensagem sem %q: %v", fragment, err)
+				}
+			}
+			if provider != "" && !strings.Contains(err.Error(), provider) {
+				t.Fatalf("mensagem sem provider %q: %v", provider, err)
+			}
+		})
+	}
+}
+
+func TestExternalReviewerIgnoreSkipsResolution(t *testing.T) {
+	cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: "ignore"}}
+	p := New(cfg)
+	p.Sources = netTestOpener{err: errors.New("source não deveria ser aberta")}
+	run := &RunState{Source: "linear", CodebaseProvider: "local", Repo: t.TempDir()}
+	reviewer, err := p.externalReviewer(context.Background(), run)
+	if err != nil || reviewer != nil {
+		t.Fatalf("reviewer = %v, err = %v; esperado nil, nil", reviewer, err)
+	}
+}
+
+func TestExternalReviewerFallsBackToCodebaseRemote(t *testing.T) {
+	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
+	_ = root
+	repo := cfg.ResolvePath(cfg.Codebase.Path)
+	runTestGit(t, repo, "remote", "add", "origin", "https://github.com/owner/repo.git")
+	cfg.Delivery.ExternalReview = "consume"
+	p := New(cfg)
+	run := &RunState{
+		Source:           "linear",
+		Repo:             repo,
+		CodebaseProvider: "github",
+		CodebaseRemote:   "origin",
+	}
+	reviewer, err := p.externalReviewer(context.Background(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reviewer.(*hostgithub.Reviewer); !ok {
+		t.Fatalf("reviewer = %T; esperado *hostgithub.Reviewer", reviewer)
+	}
+}
+
+func TestExternalReviewerRequiresGitHubPRReference(t *testing.T) {
+	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
+	_ = root
+	repo := cfg.ResolvePath(cfg.Codebase.Path)
+	runTestGit(t, repo, "remote", "add", "origin", "https://gitlab.com/owner/repo.git")
+	cfg.Delivery.ExternalReview = "consume"
+	p := New(cfg)
+	run := &RunState{
+		Source:           "linear",
+		Repo:             repo,
+		CodebaseProvider: "github",
+		CodebaseRemote:   "origin",
+	}
+	_, err := p.externalReviewer(context.Background(), run)
+	if err == nil || !strings.Contains(err.Error(), "exige PR GitHub") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// externalReviewFixture monta uma run delegada com codebase GitHub, source
+// arbitrária e gh fake no PATH.
+func externalReviewFixture(t *testing.T, runID, sourceName, reviewJSON string) (*Pipeline, *config.Config, *RunState, *stubCIProvider, string, string) {
+	t.Helper()
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	addGitHubRemoteMappedToBare(t, repo, "origin")
+	cfg.Codebase.Remote = "origin"
+	cfg.Delivery.Mode = DeliveryModePR
+	cfg.Delivery.Merge = "delegated"
+	cfg.Delivery.ExternalReview = "consume"
+	cfg.Delivery.RequireCI = boolPtr(false)
+
+	fixer := filepath.Join(t.TempDir(), "fixer.sh")
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nDETAILS: ajuste aplicado\\n'\n"
+	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["fixer"] = config.EngineConfig{Driver: "exec", Command: []string{fixer}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "fixer"}}
+
+	run, wt := seedDeliveryRun(t, cfg, task, ref, runID, DeliveryModePR)
+	run.Source = sourceName
+	run.Task.Source = sourceName
+	run.PRURL = "https://github.com/owner/repo/pull/42"
+	run.CodebaseRemote = "origin"
+	run.CodebaseProvider = "github"
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusOpen}
+	run.ExternalReview = nil
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+
+	ghDir := t.TempDir()
+	reviewFile := filepath.Join(ghDir, "review.json")
+	if err := os.WriteFile(reviewFile, []byte(reviewJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(ghDir, "gh.log")
+	ghScript := `#!/bin/sh
+echo "$@" >> "$GH_LOG"
+case "$1 $2" in
+  "api graphql")
+    case "$*" in
+      *addPullRequestReviewThreadReply*) printf '{"data":{}}\n' ;;
+      *) cat "$GH_REVIEW_FILE" ;;
+    esac
+    ;;
+  "pr comment") exit 0 ;;
+  "pr merge") exit 0 ;;
+  *) exit 0 ;;
+esac
+`
+	ghPath := filepath.Join(ghDir, "gh")
+	if err := os.WriteFile(ghPath, []byte(ghScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_LOG", logPath)
+	t.Setenv("GH_REVIEW_FILE", reviewFile)
+
+	head := strings.TrimSpace(runTestGit(t, wt.Path, "rev-parse", "HEAD"))
+	stub := &stubCIProvider{
+		Status: prStatus{
+			State:          "OPEN",
+			Mergeable:      "MERGEABLE",
+			ReviewDecision: "CHANGES_REQUESTED",
+			HeadRefOid:     head,
+		},
+		RefreshFn: func(context.Context, *RunState, prStatus, string) (ProviderAction, error) {
+			return ProviderAction{Kind: "skip"}, nil
+		},
+	}
+
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	p.Sources = netTestOpener{err: errors.New("source não deveria ser aberta para review")}
+	p.CheckProvider = stub
+	return p, cfg, run, stub, logPath, reviewFile
+}
+
+func ghLogContains(t *testing.T, path, fragment string) bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		t.Fatal(err)
+	}
+	return strings.Contains(string(data), fragment)
+}
+
+func assertExternalReviewFlow(t *testing.T, sourceName string) {
+	t.Helper()
+	p, cfg, run, stub, logPath, reviewFile := externalReviewFixture(t, "run-external-review-"+sourceName, sourceName, externalReviewFeedbackFixture)
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("primeira passagem = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, loadErr := LoadRun(cfg, run.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	processed := map[string]bool{}
+	for _, id := range loaded.ExternalReview.Processed {
+		processed[id] = true
+	}
+	for _, want := range []string{"review:R_changes", "thread-comment:C_external", "pr-comment:IC_external"} {
+		if !processed[want] {
+			t.Fatalf("feedback %q não processado: %v", want, loaded.ExternalReview.Processed)
+		}
+	}
+	if !ghLogContains(t, logPath, "api graphql") {
+		t.Fatalf("leitura do review não chamou gh api graphql:\n%s", readMaybe(logPath))
+	}
+	if !ghLogContains(t, logPath, "thread=THREAD_open") {
+		t.Fatalf("resposta na thread não ocorreu:\n%s", readMaybe(logPath))
+	}
+	if !ghLogContains(t, logPath, "pr comment") {
+		t.Fatalf("comentário geral não ocorreu:\n%s", readMaybe(logPath))
+	}
+	if !ghLogContains(t, logPath, source.ExternalReplyMarker) {
+		t.Fatalf("marcador de resposta ausente:\n%s", readMaybe(logPath))
+	}
+	if ghLogContains(t, logPath, "pr merge") {
+		t.Fatalf("primeira passagem não deveria chamar merge:\n%s", readMaybe(logPath))
+	}
+	localHead := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD"))
+	remoteSHA, remoteErr := worktreeRemoteSHA(t, filepath.Join(cfg.Root, "demo"), "origin", loaded.Branch)
+	if remoteErr != nil {
+		t.Fatal(remoteErr)
+	}
+	if strings.TrimSpace(remoteSHA) != localHead {
+		t.Fatalf("head remoto = %q, esperado %q", strings.TrimSpace(remoteSHA), localHead)
+	}
+
+	if err := os.WriteFile(reviewFile, []byte(externalReviewApprovedFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newHead := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD"))
+	stub.Status.HeadRefOid = newHead
+	stub.Status.ReviewDecision = "APPROVED"
+
+	res, err = p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem = %+v, %v; esperado ErrDeliveryPending do auto-merge", res, err)
+	}
+	loaded, loadErr = LoadRun(cfg, run.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !loaded.Delivery.AutoMergeEnabled || loaded.Delivery.Status != DeliveryStatusAutoMergeEnabled {
+		t.Fatalf("auto-merge não armado: %+v", loaded.Delivery)
+	}
+	if !ghLogContains(t, logPath, "pr merge https://github.com/owner/repo/pull/42 --auto --squash") {
+		t.Fatalf("auto-merge sem --auto --squash:\n%s", readMaybe(logPath))
+	}
+	if ghLogContains(t, logPath, "--admin") {
+		t.Fatalf("auto-merge não deveria usar --admin:\n%s", readMaybe(logPath))
+	}
+}
+
+func readMaybe(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("(erro lendo %s: %v)", path, err)
+	}
+	return string(data)
+}
+
+func TestExternalReviewLinearSourceFixedAndAdvances(t *testing.T) {
+	assertExternalReviewFlow(t, "linear")
+}
+
+func TestExternalReviewGitHubSourceRegression(t *testing.T) {
+	assertExternalReviewFlow(t, "github")
+}
+
+func TestExternalReviewRequireLinearBlocksUntilApproved(t *testing.T) {
+	p, cfg, run, stub, logPath, reviewFile := externalReviewFixture(t, "run-external-review-require", "linear", externalReviewRequiredFixture)
+	cfg.Delivery.ExternalReview = "require"
+	p.Cfg.Delivery.ExternalReview = "require"
+	stub.Status.ReviewDecision = "REVIEW_REQUIRED"
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("primeira passagem = %+v, %v; esperado pendente", res, err)
+	}
+	if ghLogContains(t, logPath, "pr merge") {
+		t.Fatalf("review pendente não deveria armar merge:\n%s", readMaybe(logPath))
+	}
+
+	if err := os.WriteFile(reviewFile, []byte(externalReviewApprovedFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, loadErr := LoadRun(cfg, run.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	stub.Status.HeadRefOid = strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD"))
+	stub.Status.ReviewDecision = "APPROVED"
+
+	res, err = p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem = %+v, %v; esperado pendente do auto-merge", res, err)
+	}
+	loaded, loadErr = LoadRun(cfg, run.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !loaded.Delivery.AutoMergeEnabled || loaded.Delivery.Status != DeliveryStatusAutoMergeEnabled {
+		t.Fatalf("auto-merge não armado: %+v", loaded.Delivery)
+	}
+	if !ghLogContains(t, logPath, "--auto --squash") {
+		t.Fatalf("auto-merge ausente:\n%s", readMaybe(logPath))
+	}
+}
+
+func TestExternalReviewRunFailsForLocalCodebase(t *testing.T) {
+	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	cfg.Delivery.ExternalReview = "consume"
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	_, err := p.Run(context.Background(), task, ref, "", Options{AutoApprove: true, DisableWriteBack: true})
+	var externalErr *codebase.ExternalReviewError
+	if !errors.As(err, &externalErr) {
+		t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+	}
+	if errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("erro de config não pode ser ErrDeliveryPending: %v", err)
+	}
+	assertNoRunDirs(t, cfg)
+}
+
+func TestExternalReviewRunFailsForUnsupportedCodebase(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	runTestGit(t, repo, "remote", "add", "origin", "https://gitlab.com/owner/repo.git")
+	cfg.Codebase.Remote = "origin"
+	cfg.Delivery.ExternalReview = "require"
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	_, err := p.Run(context.Background(), task, ref, "", Options{AutoApprove: true, DisableWriteBack: true})
+	var externalErr *codebase.ExternalReviewError
+	if !errors.As(err, &externalErr) {
+		t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+	}
+	if !strings.Contains(err.Error(), "unsupported") {
+		t.Fatalf("mensagem sem provider unsupported: %v", err)
+	}
+	assertNoRunDirs(t, cfg)
+}
+
+func TestExternalReviewResumeFailsForLocalCodebase(t *testing.T) {
+	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	cfg.Delivery.Mode = DeliveryModePR
+	cfg.Delivery.ExternalReview = "consume"
+	run, _ := seedDeliveryRun(t, cfg, task, ref, "run-external-local-resume", DeliveryModePR)
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	_, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	var externalErr *codebase.ExternalReviewError
+	if !errors.As(err, &externalErr) {
+		t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+	}
+	if !strings.Contains(err.Error(), "delivery.external_review") || !strings.Contains(err.Error(), "local") {
+		t.Fatalf("mensagem inespecífica: %v", err)
+	}
+	if errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("erro de config não pode ser ErrDeliveryPending: %v", err)
+	}
+}
+
+func TestExternalReviewMergePRFailsForLocalCodebase(t *testing.T) {
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	_ = root
+	cfg.Delivery.Mode = DeliveryModePR
+	cfg.Delivery.ExternalReview = "consume"
+	run, _ := seedDeliveryRun(t, cfg, task, ref, "run-external-local-mergepr", DeliveryModePR)
+	run.PRURL = "https://github.com/owner/repo/pull/42"
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusOpen}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	err := p.MergePR(context.Background(), run.ID)
+	var externalErr *codebase.ExternalReviewError
+	if !errors.As(err, &externalErr) {
+		t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+	}
+	if errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("erro de config não pode ser ErrDeliveryPending: %v", err)
+	}
+}
+
+func TestExternalReviewMergeRunFailsForLocalCodebase(t *testing.T) {
+	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	cfg.Delivery.Mode = DeliveryModeLocal
+	cfg.Delivery.ExternalReview = "consume"
+	run, _ := seedDeliveryRun(t, cfg, task, ref, "run-external-local-mergerun", DeliveryModeLocal)
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	_, err := p.MergeRun(context.Background(), run.ID)
+	var externalErr *codebase.ExternalReviewError
+	if !errors.As(err, &externalErr) {
+		t.Fatalf("err = %v (%T); esperado *ExternalReviewError", err, err)
+	}
+}

@@ -92,6 +92,9 @@ type Pipeline struct {
 	createPRFn createPRFunc
 	// mergePRFn é uma seam de teste do gh pr merge; nil = exec.CommandContext.
 	mergePRFn mergeCommandFunc
+	// reviewerFn é seam de teste do reviewer externo; nil = reviewer do host
+	// do codebase (GitHub).
+	reviewerFn func(*RunState) (source.PullRequestReviewer, error)
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -226,7 +229,9 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
-	p.ensureCodebaseState(ctx, run, dir)
+	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
+		return nil, err
+	}
 	mode, err := p.ensureDeliveryMode(run, dir)
 	if err != nil {
 		return nil, err
@@ -1377,9 +1382,9 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 		timeout = 30 * time.Minute
 	}
 	deadline := time.Now().Add(timeout)
-	reviewer, err := p.externalReviewer(run)
+	reviewer, err := p.externalReviewer(ctx, run)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDeliveryPending, err)
+		return err
 	}
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),
@@ -1639,6 +1644,9 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	if strings.TrimSpace(run.PRURL) == "" {
 		return fmt.Errorf("run %s não tem PR", runID)
 	}
+	if err := p.ensureCodebaseState(ctx, run, p.runDir(run)); err != nil {
+		return err
+	}
 	if p.deliveryMerged(run) {
 		if _, err := p.recordPRMerged(run, prStatus{}); err != nil {
 			return err
@@ -1835,6 +1843,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	p.writeWork(run, "pr.md", run.PRURL+"\n")
 	p.mirror(run)
 	p.save(run, p.runDir(run))
+	p.requestPRReviewers(ctx, run, wt)
 	if opts.OnDelivery != nil {
 		if err := opts.OnDelivery(run); err != nil {
 			return fmt.Errorf("registrando delivery: %w", err)

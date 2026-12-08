@@ -50,8 +50,9 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			for _, warning := range cfg.Warnings {
 				warn("config: %s", warning)
 			}
-			if resolved, err := codebase.Resolve(cmd.Context(), cfg, nil, ""); err != nil {
-				fail("codebase: %v", err)
+			resolved, resolveErr := codebase.Resolve(cmd.Context(), cfg, nil, "")
+			if resolveErr != nil {
+				fail("codebase: %v", resolveErr)
 			} else {
 				remoteLabel := resolved.Remote
 				if remoteLabel == "" {
@@ -69,6 +70,17 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 						warn("delivery delegated: %s", warning)
 					}
 				}
+				if diag := externalReviewDiagnostics(cmd.Context(), cfg, resolved); diag.Applicable {
+					ok("external review: reviewer=%s mode=%s", diag.Reviewer, diag.Mode)
+					for _, warning := range diag.Warnings {
+						warn("external review: %s", warning)
+					}
+				}
+			}
+			if text, isWarn := deliveryReviewersDiagnostic(cmd.Context(), cfg, resolved, resolveErr); isWarn {
+				warn("%s", text)
+			} else {
+				ok("%s", text)
 			}
 			fmt.Fprintln(out, cleanupConfigSummary(cfg))
 			fmt.Fprintln(out, cleanupLastSummary(cfg))

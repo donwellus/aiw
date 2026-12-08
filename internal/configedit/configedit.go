@@ -105,6 +105,7 @@ const (
 	kindDuration
 	kindStringList
 	kindGate
+	kindReviewers
 )
 
 type fieldSpec struct {

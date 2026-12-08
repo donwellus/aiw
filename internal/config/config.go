@@ -126,28 +126,152 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type DeliveryConfig struct {
-	Mode              string   `yaml:"mode"` // auto|pr|local|none
-	PR                *bool    `yaml:"pr"`
-	Merge             string   `yaml:"merge"`
-	Method            string   `yaml:"method"`
-	RequireCI         *bool    `yaml:"require_ci"`
-	RequiredChecks    []string `yaml:"required_checks"`
-	CITimeout         Duration `yaml:"ci_timeout"`
-	CIPollInterval    Duration `yaml:"ci_poll_interval"`
-	MaxFixRounds      int      `yaml:"max_fix_rounds"`
-	CIFix             *bool    `yaml:"ci_fix"`
-	CIFixChecks       []string `yaml:"ci_fix_checks"`
-	CIFixTestFiles    []string `yaml:"ci_fix_test_files"`
-	MaxCIFixRounds    int      `yaml:"max_ci_fix_rounds"`
-	MergeConcurrency  int      `yaml:"merge_concurrency"`
-	ExternalReview    string   `yaml:"external_review"`
-	ExternalReply     string   `yaml:"external_reply"`
-	ResolveConflicts  string   `yaml:"resolve_conflicts"`
-	ConflictMaxRounds int      `yaml:"conflict_max_rounds"`
-	ResumePolicy      string   `yaml:"resume_policy"`
+	Mode              string          `yaml:"mode"` // auto|pr|local|none
+	PR                *bool           `yaml:"pr"`
+	Merge             string          `yaml:"merge"`
+	Method            string          `yaml:"method"`
+	RequireCI         *bool           `yaml:"require_ci"`
+	RequiredChecks    []string        `yaml:"required_checks"`
+	CITimeout         Duration        `yaml:"ci_timeout"`
+	CIPollInterval    Duration        `yaml:"ci_poll_interval"`
+	MaxFixRounds      int             `yaml:"max_fix_rounds"`
+	CIFix             *bool           `yaml:"ci_fix"`
+	CIFixChecks       []string        `yaml:"ci_fix_checks"`
+	CIFixTestFiles    []string        `yaml:"ci_fix_test_files"`
+	MaxCIFixRounds    int             `yaml:"max_ci_fix_rounds"`
+	MergeConcurrency  int             `yaml:"merge_concurrency"`
+	ExternalReview    string          `yaml:"external_review"`
+	ExternalReply     string          `yaml:"external_reply"`
+	ResolveConflicts  string          `yaml:"resolve_conflicts"`
+	ConflictMaxRounds int             `yaml:"conflict_max_rounds"`
+	ResumePolicy      string          `yaml:"resume_policy"`
+	Reviewers         ReviewersConfig `yaml:"reviewers"`
+	ReviewersCount    int             `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery delegated.
 	// nil usa o default de 5m; 0 explícito desliga.
 	PollInterval *Duration `yaml:"poll_interval"`
+}
+
+const (
+	// ReviewersModeList identifica a lista fixa de logins em delivery.reviewers.
+	ReviewersModeList = "list"
+	// ReviewersModeAuto identifica a seleção automática de revisores.
+	ReviewersModeAuto = "auto"
+)
+
+// ReviewersConfig aceita delivery.reviewers como escalar `auto` ou sequência
+// de logins de usuários. O modo e a lista nunca coexistem: Auto tem precedência.
+type ReviewersConfig struct {
+	Auto   bool
+	Logins []string
+}
+
+// Enabled informa se o pedido de review está configurado.
+func (r ReviewersConfig) Enabled() bool {
+	return r.Auto || len(r.Logins) > 0
+}
+
+// Mode devolve o source do pedido para auditoria: list ou auto.
+func (r ReviewersConfig) Mode() string {
+	if r.Auto {
+		return ReviewersModeAuto
+	}
+	return ReviewersModeList
+}
+
+// Validate aplica a normalização da lista. Em auto, logins residuais são
+// ignorados.
+func (r ReviewersConfig) Validate() error {
+	if r.Auto {
+		return nil
+	}
+	if _, err := NormalizeReviewersList(r.Logins); err != nil {
+		return fmt.Errorf("delivery.reviewers: %w", err)
+	}
+	return nil
+}
+
+// UnmarshalYAML aceita escalar (null/vazio/auto) ou sequência de logins.
+func (r *ReviewersConfig) UnmarshalYAML(node *yaml.Node) error {
+	if r == nil {
+		return nil
+	}
+	if node == nil {
+		*r = ReviewersConfig{}
+		return nil
+	}
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if node.Tag == "!!null" {
+			*r = ReviewersConfig{}
+			return nil
+		}
+		parsed, err := ParseReviewersScalar(node.Value)
+		if err != nil {
+			return err
+		}
+		*r = parsed
+		return nil
+	case yaml.SequenceNode:
+		var raw []string
+		if err := node.Decode(&raw); err != nil {
+			return fmt.Errorf("delivery.reviewers: esperado lista de logins: %w", err)
+		}
+		logins, err := NormalizeReviewersList(raw)
+		if err != nil {
+			return fmt.Errorf("delivery.reviewers: %w", err)
+		}
+		*r = ReviewersConfig{Logins: logins}
+		return nil
+	default:
+		return fmt.Errorf("delivery.reviewers: formato inválido (use auto ou lista de logins)")
+	}
+}
+
+// NormalizeReviewersList aplica trim, rejeita entradas vazias e times (`/`) e
+// deduplica case-insensitive preservando a grafia da primeira ocorrência. O
+// erro não inclui o path; os chamadores prefixam com "delivery.reviewers".
+func NormalizeReviewersList(logins []string) ([]string, error) {
+	out := make([]string, 0, len(logins))
+	seen := make(map[string]bool, len(logins))
+	for _, login := range logins {
+		trimmed := strings.TrimSpace(login)
+		if trimmed == "" {
+			return nil, fmt.Errorf("login vazio não é permitido")
+		}
+		if strings.Contains(trimmed, "/") {
+			return nil, fmt.Errorf("time %q não é suportado (use apenas logins de usuários)", trimmed)
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	return out, nil
+}
+
+// ParseReviewersScalar interpreta a forma escalar de delivery.reviewers.
+// Vazio desativa; `auto` (case-insensitive, com trim) liga a seleção
+// automática; qualquer outro escalar é inválido.
+func ParseReviewersScalar(text string) (ReviewersConfig, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ReviewersConfig{}, nil
+	}
+	if strings.EqualFold(trimmed, ReviewersModeAuto) {
+		return ReviewersConfig{Auto: true}, nil
+	}
+	return ReviewersConfig{}, fmt.Errorf("delivery.reviewers inválido %q (use auto ou lista de logins de usuários)", text)
+}
+
+// ReviewersCountValue devolve a contagem efetiva do modo auto: 0/ausente usa 2.
+func (d DeliveryConfig) ReviewersCountValue() int {
+	if d.ReviewersCount <= 0 {
+		return 2
+	}
+	return d.ReviewersCount
 }
 
 // PollIntervalValue devolve o intervalo efetivo da passagem periódica.
@@ -684,6 +808,9 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
 		c.Delivery.ResumePolicy = "refresh"
 	}
+	if c.Delivery.ReviewersCount == 0 {
+		c.Delivery.ReviewersCount = 2
+	}
 
 	// cleanup: preencher somente ponteiros nil para preservar on_success=false
 	// e interval=0 explícitos.
@@ -801,6 +928,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Delivery.PollInterval != nil && c.Delivery.PollInterval.Std() < 0 {
 		return fmt.Errorf("delivery.poll_interval não pode ser negativo")
+	}
+	if err := c.Delivery.Reviewers.Validate(); err != nil {
+		return err
+	}
+	if c.Delivery.ReviewersCount < 0 {
+		return fmt.Errorf("delivery.reviewers_count inválido %d (use >= 0; 0 normaliza para 2)", c.Delivery.ReviewersCount)
 	}
 	if err := validateCheckPatterns(c.Delivery.CIFixChecks); err != nil {
 		return err

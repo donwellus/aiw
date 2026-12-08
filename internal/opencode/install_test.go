@@ -28,6 +28,17 @@ func TestTargetName(t *testing.T) {
 	}
 }
 
+func TestCoordinatorTemplatesMentionReviewers(t *testing.T) {
+	for _, fragment := range []string{"delivery.reviewers", "delivery.reviewers_count", "delivery.reviewers_failed"} {
+		if !strings.Contains(string(coordinatorTemplate), fragment) {
+			t.Fatalf("template do coordinator não menciona %q", fragment)
+		}
+		if !strings.Contains(string(agentsInstructionsTemplate), fragment) {
+			t.Fatalf("template aiw-agents não menciona %q", fragment)
+		}
+	}
+}
+
 func TestInstallCreatesAgentAndConfig(t *testing.T) {
 	root := t.TempDir()
 	result, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "/usr/local/bin/aiw"})
