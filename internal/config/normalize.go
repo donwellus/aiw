@@ -204,6 +204,8 @@ func (c *Config) normalizeDelivery() {
 			))
 		}
 	}
+	c.Delivery.PRMeta = strings.TrimSpace(c.Delivery.PRMeta)
+	c.Delivery.BranchPrefix = strings.TrimSpace(c.Delivery.BranchPrefix)
 }
 
 func (c *Config) mirrorTasks() {

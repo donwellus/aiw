@@ -339,6 +339,14 @@ Regras:
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem. `hold`/`PAUSE` da run impedem a passagem periódica até serem
   removidos (hold) ou até `aiw_resume` (PAUSE).
+- `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
+  `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
+  `aiw_config_preview` → confirmação → `aiw_config_apply`. Com `pr_meta: agent`,
+  os workers geram `.aiw-run/pr.md` e usam o título/corpo no commit e no PR;
+  você não edita esse artefato, não faz commit/push e deve reportar
+  `delivery.pr_meta_fallback` quando a entrega cair no formato fixo.
+- Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
+  `fix/<run-id>`); clean, adopt e merge reconhecem ambas.
 - Em `delivery.status=manual_review` ou `pr_review`, use `aiw_diff` para mostrar
   o diff e só chame `aiw_merge` após confirmação humana.
 - Review externo (`external_review: consume|require`) é lido e respondido no

@@ -12,25 +12,28 @@ import (
 )
 
 var deliveryFields = map[string]fieldKind{
-	"pr":                  kindBool,
-	"merge":               kindString,
-	"method":              kindString,
-	"require_ci":          kindBool,
-	"required_checks":     kindStringList,
-	"ci_timeout":          kindDuration,
-	"ci_poll_interval":    kindDuration,
-	"max_fix_rounds":      kindInt,
-	"ci_fix":              kindBool,
-	"ci_fix_checks":       kindStringList,
-	"max_ci_fix_rounds":   kindInt,
-	"merge_concurrency":   kindInt,
-	"external_review":     kindString,
-	"external_reply":      kindString,
-	"resolve_conflicts":   kindString,
-	"conflict_max_rounds": kindInt,
-	"poll_interval":       kindDuration,
-	"reviewers":           kindReviewers,
-	"reviewers_count":     kindInt,
+	"pr":                   kindBool,
+	"merge":                kindString,
+	"method":               kindString,
+	"pr_meta":              kindString,
+	"branch_prefix":        kindString,
+	"require_ci":           kindBool,
+	"required_checks":      kindStringList,
+	"ci_timeout":           kindDuration,
+	"ci_poll_interval":     kindDuration,
+	"max_fix_rounds":       kindInt,
+	"ci_fix":               kindBool,
+	"ci_fix_checks":        kindStringList,
+	"max_ci_fix_rounds":    kindInt,
+	"merge_concurrency":    kindInt,
+	"external_review":      kindString,
+	"external_reply":       kindString,
+	"external_review_bots": kindLoginList,
+	"resolve_conflicts":    kindString,
+	"conflict_max_rounds":  kindInt,
+	"poll_interval":        kindDuration,
+	"reviewers":            kindReviewers,
+	"reviewers_count":      kindInt,
 }
 
 var defaultsFields = map[string]fieldKind{
@@ -206,6 +209,16 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
 		}
 		return list, nil
+	case kindLoginList:
+		list, err := toStringList(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		normalized, err := config.NormalizeReviewersList(list)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		return normalized, nil
 	case kindGate:
 		return normalizeGate(value)
 	case kindReviewers:

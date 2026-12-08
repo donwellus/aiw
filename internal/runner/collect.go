@@ -53,9 +53,9 @@ func (r *Runner) MarkQueued(candidates []Candidate) error {
 }
 
 func (r *Runner) markPROpen(task *source.Task, pr source.PullRequest) error {
-	runID := strings.TrimPrefix(pr.Branch, "aiw/")
-	if runID == pr.Branch {
-		runID = ""
+	runID := ""
+	if run, ok := pipeline.RunForBranch(r.cfg, pr.Branch); ok && sameRunTask(run, task) {
+		runID = run.ID
 	}
 	return r.store.Put(state.TaskRecord{
 		Key:         task.ClaimKey,
@@ -67,6 +67,24 @@ func (r *Runner) markPROpen(task *source.Task, pr source.PullRequest) error {
 		RunID:       runID,
 		ContentHash: task.ContentHash,
 	})
+}
+
+// sameRunTask confere a identidade da tarefa do run contra a task do record.
+// Campos vazios não restringem a comparação.
+func sameRunTask(run *pipeline.RunState, task *source.Task) bool {
+	if run == nil || task == nil {
+		return false
+	}
+	if task.ExternalID != "" && run.Task.ExternalID != task.ExternalID {
+		return false
+	}
+	if task.Source != "" && run.Task.Source != "" && run.Task.Source != task.Source {
+		return false
+	}
+	if task.Source != "" && run.Source != "" && run.Source != task.Source {
+		return false
+	}
+	return true
 }
 
 func (r *Runner) lookupRecord(task *source.Task) (state.TaskRecord, bool) {
@@ -91,10 +109,8 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			if pr.TaskID != "" {
 				prByTask[pr.TaskID] = pr
 			}
-			if runID := strings.TrimPrefix(pr.Branch, "aiw/"); runID != pr.Branch {
-				if run, loadErr := pipeline.LoadRun(r.cfg, runID); loadErr == nil {
-					prByTask[run.Task.ExternalID] = pr
-				}
+			if run, ok := pipeline.RunForBranch(r.cfg, pr.Branch); ok {
+				prByTask[run.Task.ExternalID] = pr
 			}
 		}
 	}

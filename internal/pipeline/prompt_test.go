@@ -98,6 +98,36 @@ func TestRenderUsesCustomPrompt(t *testing.T) {
 	}
 }
 
+func TestCustomPRPromptIsSelected(t *testing.T) {
+	root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
+	dir := filepath.Join(root, ".aiw", "prompts")
+	const marker = "CUSTOM-PR-MARKER-0a1b"
+	path := filepath.Join(dir, "pr.md")
+	writeTestFile(t, path, marker+"\nTarefa: {{.Task.Title}}\nRun: {{.RunID}}\nBranch: {{.Branch}}\n")
+
+	set, _, err := prompts.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewWithPrompts(cfg, set)
+	run := &RunState{ID: "run-pr-custom", Task: *task, Branch: "fix/run-pr-custom"}
+	run.Worktree = filepath.Join(root, "demo")
+	if err := os.MkdirAll(p.runDir(run), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := p.renderPrompt(run, "pr", p.promptData(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rendered, marker) || !strings.Contains(rendered, "Branch: fix/run-pr-custom") {
+		t.Fatalf("render = %q", rendered)
+	}
+	events := readPromptEvents(t, filepath.Join(p.runDir(run), "events.jsonl"))
+	if len(events) != 1 || events[0]["prompt"] != "pr" || events[0]["source"] != "custom" || events[0]["path"] != path {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
 func TestRenderEmitsPromptSelected(t *testing.T) {
 	t.Run("custom", func(t *testing.T) {
 		root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")

@@ -265,8 +265,12 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 			synced = true
 		}
 	}
-	if strings.TrimSpace(run.PRURL) == "" {
+	if !p.prExists(run) {
 		return nil
+	}
+	p.ensurePRURL(run)
+	if strings.TrimSpace(run.PRURL) == "" {
+		return p.pauseDeliveryAudit(run, "delivery.pr_missing_url", map[string]any{"provider": "github"}, "PR registrado sem URL; reconcilie/adote o PR")
 	}
 	if p.deliveryModeOf(run) != DeliveryModePR {
 		return nil

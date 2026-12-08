@@ -40,7 +40,7 @@ func ParseSetArg(cfg *config.Config, raw string) (string, any, error) {
 	}
 	var value any = text
 	switch spec.kind {
-	case kindStringList:
+	case kindStringList, kindLoginList:
 		var list []string
 		if err := json.Unmarshal([]byte(text), &list); err == nil {
 			value = list
@@ -111,7 +111,7 @@ func canonicalToNode(spec fieldSpec, value any) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
 		}
 		return scalarNode("!!str", time.Duration(n).String()), nil
-	case kindStringList:
+	case kindStringList, kindLoginList:
 		list, err := toStringList(value)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)

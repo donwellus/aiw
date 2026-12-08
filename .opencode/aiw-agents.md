@@ -98,3 +98,8 @@ daemon) e nunca edite o config nem tente “corrigir” chaves desconhecidas.
 
 Workers do daemon **não** são perfil de troca (Tab). Eles rodam no pipeline via
 `opencode run` **sem** `--agent`; não tente executá-los nesta sessão.
+
+A geração de metadados de entrega e a escolha do prefixo de branch são
+responsabilidade dos workers. Plan/Build não alteram `.aiw-run/pr.md`, não
+mudam config de delivery (`delivery.pr_meta`/`delivery.branch_prefix`) nem
+fazem commit/push.

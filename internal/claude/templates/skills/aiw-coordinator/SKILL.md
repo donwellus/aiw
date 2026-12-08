@@ -209,6 +209,14 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   houver poll em voo, a tool pode responder busy — aguarde a operação atual.
 - `delivery_next_poll_at` em `mcp__aiw__situation`/`mcp__aiw__status` mostra a
   próxima passagem; `hold`/`PAUSE` da run a bloqueiam.
+- `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
+  `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
+  `mcp__aiw__config_preview` → confirmação → `mcp__aiw__config_apply`. Com
+  `pr_meta: agent`, os workers geram `.aiw-run/pr.md` e usam o título/corpo no
+  commit e no PR; você não edita esse artefato, não faz commit/push e reporta
+  `delivery.pr_meta_fallback` quando a entrega cair no formato fixo.
+- Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
+  `fix/<run-id>`); clean, adopt e merge reconhecem ambas.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não
   mova para done e tente o merge novamente após corrigir acesso/proteção.
 - Nunca faça merge direto, push ou deploy. Para PR existente, informe `pr_url`

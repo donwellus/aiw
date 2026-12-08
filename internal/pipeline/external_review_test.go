@@ -40,7 +40,8 @@ const externalReviewFeedbackFixture = `{
         },
         "comments": {
           "nodes": [
-            {"id":"IC_external","body":"Comentário geral externo.","createdAt":"2026-01-04T00:00:00Z","url":"u4","author":{"login":"caio"}}
+            {"id":"IC_external","body":"Comentário geral externo.","createdAt":"2026-01-04T00:00:00Z","url":"u4","author":{"login":"caio"}},
+            {"id":"IC_bot","body":"automatic reviews paused","createdAt":"2026-01-04T00:00:00Z","url":"u6","author":{"login":"review-app","__typename":"Bot"}}
           ]
         }
       }
@@ -191,7 +192,7 @@ func externalReviewFixture(t *testing.T, runID, sourceName, reviewJSON string) (
 	cfg.Delivery.RequireCI = boolPtr(false)
 
 	fixer := filepath.Join(t.TempDir(), "fixer.sh")
-	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nDETAILS: ajuste aplicado\\n'\n"
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
 	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -291,14 +292,39 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 			t.Fatalf("feedback %q não processado: %v", want, loaded.ExternalReview.Processed)
 		}
 	}
+	if processed["pr-comment:IC_bot"] {
+		t.Fatalf("feedback de bot não pode entrar em Processed: %v", loaded.ExternalReview.Processed)
+	}
 	if !ghLogContains(t, logPath, "api graphql") {
 		t.Fatalf("leitura do review não chamou gh api graphql:\n%s", readMaybe(logPath))
 	}
-	if !ghLogContains(t, logPath, "thread=THREAD_open") {
-		t.Fatalf("resposta na thread não ocorreu:\n%s", readMaybe(logPath))
+	if !ghLogContains(t, logPath, "thread=THREAD_open") || !ghLogContains(t, logPath, "timeout coberto") {
+		t.Fatalf("resposta na thread com ITEM_REPLY não ocorreu:\n%s", readMaybe(logPath))
 	}
-	if !ghLogContains(t, logPath, "pr comment") {
-		t.Fatalf("comentário geral não ocorreu:\n%s", readMaybe(logPath))
+	log := readMaybe(logPath)
+	if count := strings.Count(log, "pr comment"); count != 1 {
+		t.Fatalf("pr comment chamado %d vez(es); esperado uma única vez por rodada:\n%s", count, log)
+	}
+	for _, want := range []string{"review:R_changes", "pr-comment:IC_external", "parsing corrigido", "comentário geral tratado"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("comentário agregado sem %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "IC_bot") || strings.Contains(log, "automatic reviews paused") {
+		t.Fatalf("feedback de bot não deveria ser respondido:\n%s", log)
+	}
+	feedbackArtifact, err := os.ReadFile(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-feedback-round-1.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactText := string(feedbackArtifact)
+	for _, want := range []string{"review:R_changes", "thread-comment:C_external", "pr-comment:IC_external"} {
+		if !strings.Contains(artifactText, want) {
+			t.Fatalf("artefato da rodada sem %q:\n%s", want, artifactText)
+		}
+	}
+	if strings.Contains(artifactText, "IC_bot") || strings.Contains(artifactText, "automatic reviews paused") {
+		t.Fatalf("artefato da rodada não pode conter o aviso de bot:\n%s", artifactText)
 	}
 	if !ghLogContains(t, logPath, source.ExternalReplyMarker) {
 		t.Fatalf("marcador de resposta ausente:\n%s", readMaybe(logPath))
@@ -332,6 +358,9 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	}
 	if !loaded.Delivery.AutoMergeEnabled || loaded.Delivery.Status != DeliveryStatusAutoMergeEnabled {
 		t.Fatalf("auto-merge não armado: %+v", loaded.Delivery)
+	}
+	if count := strings.Count(readMaybe(logPath), "pr comment"); count != 1 {
+		t.Fatalf("segunda passagem publicou novo comentário de topo (%d):\n%s", count, readMaybe(logPath))
 	}
 	if !ghLogContains(t, logPath, "pr merge https://github.com/owner/repo/pull/42 --auto --squash") {
 		t.Fatalf("auto-merge sem --auto --squash:\n%s", readMaybe(logPath))

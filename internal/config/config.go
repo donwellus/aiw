@@ -126,27 +126,30 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type DeliveryConfig struct {
-	Mode              string          `yaml:"mode"` // auto|pr|local|none
-	PR                *bool           `yaml:"pr"`
-	Merge             string          `yaml:"merge"`
-	Method            string          `yaml:"method"`
-	RequireCI         *bool           `yaml:"require_ci"`
-	RequiredChecks    []string        `yaml:"required_checks"`
-	CITimeout         Duration        `yaml:"ci_timeout"`
-	CIPollInterval    Duration        `yaml:"ci_poll_interval"`
-	MaxFixRounds      int             `yaml:"max_fix_rounds"`
-	CIFix             *bool           `yaml:"ci_fix"`
-	CIFixChecks       []string        `yaml:"ci_fix_checks"`
-	CIFixTestFiles    []string        `yaml:"ci_fix_test_files"`
-	MaxCIFixRounds    int             `yaml:"max_ci_fix_rounds"`
-	MergeConcurrency  int             `yaml:"merge_concurrency"`
-	ExternalReview    string          `yaml:"external_review"`
-	ExternalReply     string          `yaml:"external_reply"`
-	ResolveConflicts  string          `yaml:"resolve_conflicts"`
-	ConflictMaxRounds int             `yaml:"conflict_max_rounds"`
-	ResumePolicy      string          `yaml:"resume_policy"`
-	Reviewers         ReviewersConfig `yaml:"reviewers"`
-	ReviewersCount    int             `yaml:"reviewers_count"`
+	Mode               string          `yaml:"mode"` // auto|pr|local|none
+	PR                 *bool           `yaml:"pr"`
+	Merge              string          `yaml:"merge"`
+	Method             string          `yaml:"method"`
+	PRMeta             string          `yaml:"pr_meta"`       // fixed|agent
+	BranchPrefix       string          `yaml:"branch_prefix"` // aiw|type
+	RequireCI          *bool           `yaml:"require_ci"`
+	RequiredChecks     []string        `yaml:"required_checks"`
+	CITimeout          Duration        `yaml:"ci_timeout"`
+	CIPollInterval     Duration        `yaml:"ci_poll_interval"`
+	MaxFixRounds       int             `yaml:"max_fix_rounds"`
+	CIFix              *bool           `yaml:"ci_fix"`
+	CIFixChecks        []string        `yaml:"ci_fix_checks"`
+	CIFixTestFiles     []string        `yaml:"ci_fix_test_files"`
+	MaxCIFixRounds     int             `yaml:"max_ci_fix_rounds"`
+	MergeConcurrency   int             `yaml:"merge_concurrency"`
+	ExternalReview     string          `yaml:"external_review"`
+	ExternalReply      string          `yaml:"external_reply"`
+	ExternalReviewBots []string        `yaml:"external_review_bots"`
+	ResolveConflicts   string          `yaml:"resolve_conflicts"`
+	ConflictMaxRounds  int             `yaml:"conflict_max_rounds"`
+	ResumePolicy       string          `yaml:"resume_policy"`
+	Reviewers          ReviewersConfig `yaml:"reviewers"`
+	ReviewersCount     int             `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery delegated.
 	// nil usa o default de 5m; 0 explícito desliga.
 	PollInterval *Duration `yaml:"poll_interval"`
@@ -281,6 +284,26 @@ func (d DeliveryConfig) PollIntervalValue() time.Duration {
 		return 5 * time.Minute
 	}
 	return d.PollInterval.Std()
+}
+
+// PRMetaValue normaliza delivery.pr_meta. Somente "agent" (case-insensitive,
+// com trim) habilita o metadado gerado pelo agente; qualquer outro valor cai no
+// default seguro "fixed".
+func (d DeliveryConfig) PRMetaValue() string {
+	if strings.EqualFold(strings.TrimSpace(d.PRMeta), "agent") {
+		return "agent"
+	}
+	return "fixed"
+}
+
+// BranchPrefixValue normaliza delivery.branch_prefix. Somente "type"
+// (case-insensitive, com trim) deriva o prefixo do tipo do título; qualquer
+// outro valor cai no default seguro "aiw".
+func (d DeliveryConfig) BranchPrefixValue() string {
+	if strings.EqualFold(strings.TrimSpace(d.BranchPrefix), "type") {
+		return "type"
+	}
+	return "aiw"
 }
 
 // ResumePolicyValue normaliza delivery.resume_policy. Valores desconhecidos
@@ -808,6 +831,14 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
 		c.Delivery.ResumePolicy = "refresh"
 	}
+	c.Delivery.PRMeta = strings.TrimSpace(c.Delivery.PRMeta)
+	if c.Delivery.PRMeta == "" {
+		c.Delivery.PRMeta = "fixed"
+	}
+	c.Delivery.BranchPrefix = strings.TrimSpace(c.Delivery.BranchPrefix)
+	if c.Delivery.BranchPrefix == "" {
+		c.Delivery.BranchPrefix = "aiw"
+	}
 	if c.Delivery.ReviewersCount == 0 {
 		c.Delivery.ReviewersCount = 2
 	}
@@ -916,6 +947,13 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("delivery.external_reply inválido %q (use auto, auto_unless_conflict ou never)", c.Delivery.ExternalReply)
 	}
+	if len(c.Delivery.ExternalReviewBots) > 0 {
+		bots, err := NormalizeReviewersList(c.Delivery.ExternalReviewBots)
+		if err != nil {
+			return fmt.Errorf("delivery.external_review_bots: %w", err)
+		}
+		c.Delivery.ExternalReviewBots = bots
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.ResolveConflicts)) {
 	case "auto", "off":
 	default:
@@ -925,6 +963,16 @@ func (c *Config) Validate() error {
 	case "off", "wait", "rerun", "refresh":
 	default:
 		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.PRMeta)) {
+	case "", "fixed", "agent":
+	default:
+		return fmt.Errorf("delivery.pr_meta inválido %q (use fixed ou agent)", c.Delivery.PRMeta)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Delivery.BranchPrefix)) {
+	case "", "aiw", "type":
+	default:
+		return fmt.Errorf("delivery.branch_prefix inválido %q (use aiw ou type)", c.Delivery.BranchPrefix)
 	}
 	if c.Delivery.PollInterval != nil && c.Delivery.PollInterval.Std() < 0 {
 		return fmt.Errorf("delivery.poll_interval não pode ser negativo")
@@ -1242,6 +1290,8 @@ delivery:
   mode: local
   merge: manual
   method: squash
+  pr_meta: fixed       # fixed|agent
+  branch_prefix: aiw   # aiw|type
   require_ci: true
   required_checks: []
 

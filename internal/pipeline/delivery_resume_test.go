@@ -194,6 +194,126 @@ func TestEnsureBaseInBranchNoPRSkipsRemote(t *testing.T) {
 	}
 }
 
+func TestEnsureBaseInBranchHydratesDeliveryURL(t *testing.T) {
+	root := t.TempDir()
+	stub := &stubCIProvider{Status: prStatus{State: "MERGED"}}
+	p := newResumePipeline(t, root, stub)
+	run := newResumeRun(root, filepath.Join(root, "missing-worktree"))
+	run.PRURL = ""
+	run.Delivery = &DeliveryState{
+		Provider:   "github",
+		Kind:       "pull_request",
+		URL:        "https://github.com/o/r/pull/9",
+		ExternalID: "9",
+		Branch:     run.Branch,
+	}
+	if err := os.MkdirAll(filepath.Join(p.Cfg.RunsDir(), run.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := &worktree.Worktree{Repo: root, Path: run.Worktree, Branch: run.Branch}
+	if err := p.ensureBaseInBranch(context.Background(), run, wt, nil, Options{}, 0); err != nil {
+		t.Fatalf("ensureBaseInBranch: %v", err)
+	}
+	if run.PRURL != run.Delivery.URL {
+		t.Fatalf("PRURL = %q, esperado URL hidratada %q", run.PRURL, run.Delivery.URL)
+	}
+	if stub.ChecksCalls != 1 {
+		t.Fatalf("Checks = %d, esperado 1 após hidratar a URL", stub.ChecksCalls)
+	}
+}
+
+func TestEnsureBaseInBranchRejectsExternalIDWithoutURL(t *testing.T) {
+	root := t.TempDir()
+	stub := &stubCIProvider{}
+	p := newResumePipeline(t, root, stub)
+	run := newResumeRun(root, filepath.Join(root, "missing-worktree"))
+	run.PRURL = ""
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", ExternalID: "9", Branch: run.Branch}
+	if err := os.MkdirAll(filepath.Join(p.Cfg.RunsDir(), run.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := &worktree.Worktree{Repo: root, Path: run.Worktree, Branch: run.Branch}
+	err := p.ensureBaseInBranch(context.Background(), run, wt, nil, Options{}, 0)
+	if err == nil || !strings.Contains(err.Error(), "PR registrado sem URL; reconcilie/adote o PR") {
+		t.Fatalf("err = %v, esperado erro explícito de URL ausente", err)
+	}
+	if stub.ChecksCalls != 0 {
+		t.Fatalf("provider consultado sem URL: %d", stub.ChecksCalls)
+	}
+	if run.PRURL != "" {
+		t.Fatalf("PRURL = %q, esperado vazio", run.PRURL)
+	}
+}
+
+func TestDeliverPRHydratesDeliveryURLWithoutPRURL(t *testing.T) {
+	_, cfg, ref, task, _ := setupGitHubPRProject(t, "", "", "")
+	cfg.Delivery.Merge = "delegated"
+	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-delivery-url", DeliveryModePR)
+	run.PRURL = ""
+	run.Delivery = &DeliveryState{
+		Provider:   "github",
+		Kind:       "pull_request",
+		URL:        "https://github.com/owner/repo/pull/88",
+		ExternalID: "88",
+		Branch:     run.Branch,
+		Status:     "open",
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubCIProvider{Status: prStatus{State: "OPEN"}}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	p.CheckProvider = stub
+	seam := installPRSeam(p, "https://github.com/owner/repo/pull/999")
+
+	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, nil, prJSONArtifact{})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliverPR = %v, esperado ErrDeliveryPending", err)
+	}
+	if run.PRURL != run.Delivery.URL {
+		t.Fatalf("PRURL = %q, esperado URL hidratada %q", run.PRURL, run.Delivery.URL)
+	}
+	if stub.ChecksCalls != 1 {
+		t.Fatalf("Checks = %d, esperado 1 após hidratar a URL", stub.ChecksCalls)
+	}
+	if seam.Calls != 0 {
+		t.Fatalf("PR existente não pode ser recriado (calls=%d)", seam.Calls)
+	}
+}
+
+func TestDeliverPRRejectsDeliveryExternalIDWithoutURL(t *testing.T) {
+	_, cfg, ref, task, _ := setupGitHubPRProject(t, "", "", "")
+	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-delivery-external-id", DeliveryModePR)
+	run.PRURL = ""
+	run.Delivery = &DeliveryState{
+		Provider:   "github",
+		Kind:       "pull_request",
+		ExternalID: "89",
+		Branch:     run.Branch,
+		Status:     "open",
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubCIProvider{}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	p.CheckProvider = stub
+	seam := installPRSeam(p, "https://github.com/owner/repo/pull/999")
+
+	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, nil, prJSONArtifact{})
+	if err == nil || err.Error() != "PR registrado sem URL; reconcilie/adote o PR" {
+		t.Fatalf("err = %v, esperado mensagem explícita de URL ausente", err)
+	}
+	if stub.ChecksCalls != 0 {
+		t.Fatalf("provider consultado sem URL: %d", stub.ChecksCalls)
+	}
+	if seam.Calls != 0 {
+		t.Fatalf("PR não pode ser criado sem URL reconciliada (calls=%d)", seam.Calls)
+	}
+}
+
 func TestResumeWorktreeMissingPRMerged(t *testing.T) {
 	root := t.TempDir()
 	stub := &stubCIProvider{}

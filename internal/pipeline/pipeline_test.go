@@ -947,8 +947,14 @@ func TestPendingExternalFeedbackDeduplicates(t *testing.T) {
 	}
 }
 
+type fakeReply struct {
+	feedback source.PullRequestFeedback
+	body     string
+}
+
 type fakeReviewer struct {
 	replies []string
+	calls   []fakeReply
 }
 
 func (f *fakeReviewer) ReadPullRequestReview(ctx context.Context, pr source.PullRequest) (*source.PullRequestReview, error) {
@@ -957,6 +963,7 @@ func (f *fakeReviewer) ReadPullRequestReview(ctx context.Context, pr source.Pull
 
 func (f *fakeReviewer) ReplyPullRequestFeedback(ctx context.Context, pr source.PullRequest, feedback source.PullRequestFeedback, body string) error {
 	f.replies = append(f.replies, body)
+	f.calls = append(f.calls, fakeReply{feedback: feedback, body: body})
 	return nil
 }
 

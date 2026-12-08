@@ -515,6 +515,39 @@ func TestDeliverPRJSONNoneModeIgnoresArtifact(t *testing.T) {
 	}
 }
 
+func TestDeliverPRJSONComplementsAgentPRMetadata(t *testing.T) {
+	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-meta-agent", DeliveryModePR, false)
+	p.Cfg.Delivery.PRMeta = "agent"
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "pr.md"), "title: feat(meta): título do pr.md\n\nCorpo do pr.md.\n")
+	writePRJSONArtifact(t, run, `{"title":"fix(json): título do pr.json","labels":["aiw"]}`)
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if seam.Title != "feat(meta): título do pr.md" {
+		t.Fatalf("título do PR = %q; esperado o título do pr.md", seam.Title)
+	}
+	if !strings.Contains(seam.Body, "Corpo do pr.md.") {
+		t.Fatalf("corpo do PR não veio do pr.md: %q", seam.Body)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != "feat(meta): título do pr.md" {
+		t.Fatalf("assunto do commit = %q; esperado o título do pr.md", subject)
+	}
+	lines := readReviewersGHLog(t, ghLog)
+	if len(lines) != 1 {
+		t.Fatalf("chamadas gh = %v; esperado 1 pr edit", lines)
+	}
+	_, args := ghArgs(lines[0])
+	if want := "pr edit " + seam.URL + " --add-label aiw"; args != want {
+		t.Fatalf("pr edit = %q; esperado %q", args, want)
+	}
+	events := prJSONDeliveryEvents(t, cfg, run.ID)
+	if fallback := findPRJSONEvent(events, "delivery.pr_json_fallback"); len(fallback) != 0 {
+		t.Fatalf("artefato válido não deveria emitir fallback: %+v", fallback)
+	}
+}
+
 func TestDeliverPRJSONEmptyLabelsDoNotCallGH(t *testing.T) {
 	cases := []struct {
 		name string

@@ -59,6 +59,40 @@ const reviewerFixture = `{
   }
 }`
 
+const reviewerBotFixture = `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "CHANGES_REQUESTED",
+        "reviews": {
+          "nodes": [
+            {"id":"R_app","state":"CHANGES_REQUESTED","body":"Ajuste do app de review.","submittedAt":"2026-01-02T00:00:00Z","url":"u1","author":{"login":"review-app","__typename":"Bot"},"commit":{"oid":"abc"}},
+            {"id":"R_suffix","state":"CHANGES_REQUESTED","body":"Ajuste do dependabot.","submittedAt":"2026-01-02T00:00:00Z","url":"u2","author":{"login":"dependabot[bot]","__typename":"User"},"commit":{"oid":"abc"}},
+            {"id":"R_human","state":"CHANGES_REQUESTED","body":"Ajuste humano.","submittedAt":"2026-01-02T00:00:00Z","url":"u3","author":{"login":"ana","__typename":"User"},"commit":{"oid":"abc"}}
+          ]
+        },
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id":"THREAD_bot",
+              "isResolved":false,
+              "isOutdated":false,
+              "comments":{"nodes":[
+                {"id":"C_bot","body":"Comentário de bot.","path":"a.go","line":1,"createdAt":"2026-01-02T00:00:00Z","url":"u4","author":{"login":"review-app","__typename":"Bot"}}
+              ]}
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {"id":"IC_bot","body":"Aviso automático.","createdAt":"2026-01-02T00:00:00Z","url":"u5","author":{"login":"ci[bot]","__typename":"User"}}
+          ]
+        }
+      }
+    }
+  }
+}`
+
 type capturedCall struct {
 	args []string
 }
@@ -127,6 +161,52 @@ func TestReviewerReadFiltersIDsAndDecision(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("chamada sem %q: %s", want, got)
 		}
+	}
+}
+
+func TestReviewerReadMarksBotAuthors(t *testing.T) {
+	runner := &fakeRunner{outputs: [][]byte{[]byte(reviewerBotFixture)}}
+	reviewer := NewReviewer("owner/repo", runner.run)
+	review, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]source.PullRequestFeedback{}
+	for _, item := range review.Feedback {
+		byID[item.ID] = item
+	}
+	if len(byID) != 5 {
+		t.Fatalf("feedback = %+v", review.Feedback)
+	}
+	for id, want := range map[string]bool{
+		"review:R_app":         true,
+		"review:R_suffix":      true,
+		"review:R_human":       false,
+		"thread-comment:C_bot": true,
+		"pr-comment:IC_bot":    true,
+	} {
+		item, ok := byID[id]
+		if !ok {
+			t.Fatalf("feedback %q ausente: %+v", id, review.Feedback)
+		}
+		if item.IsBot != want {
+			t.Fatalf("%s IsBot = %v; esperado %v", id, item.IsBot, want)
+		}
+	}
+}
+
+func TestReviewerReadQueryRequestsAuthorTypeName(t *testing.T) {
+	runner := &fakeRunner{outputs: [][]byte{[]byte(reviewerFixture)}}
+	reviewer := NewReviewer("owner/repo", runner.run)
+	if _, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"}); err != nil {
+		t.Fatal(err)
+	}
+	got := joined(runner.calls[0])
+	if count := strings.Count(got, "__typename"); count != 3 {
+		t.Fatalf("__typename aparece %d vez(es); esperado 3:\n%s", count, got)
+	}
+	if count := strings.Count(got, "author { login __typename }"); count != 3 {
+		t.Fatalf("seleção de author com __typename aparece %d vez(es); esperado 3:\n%s", count, got)
 	}
 }
 
