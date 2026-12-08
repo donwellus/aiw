@@ -126,29 +126,30 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type DeliveryConfig struct {
-	Mode              string          `yaml:"mode"` // auto|pr|local|none
-	PR                *bool           `yaml:"pr"`
-	Merge             string          `yaml:"merge"`
-	Method            string          `yaml:"method"`
-	PRMeta            string          `yaml:"pr_meta"`       // fixed|agent
-	BranchPrefix      string          `yaml:"branch_prefix"` // aiw|type
-	RequireCI         *bool           `yaml:"require_ci"`
-	RequiredChecks    []string        `yaml:"required_checks"`
-	CITimeout         Duration        `yaml:"ci_timeout"`
-	CIPollInterval    Duration        `yaml:"ci_poll_interval"`
-	MaxFixRounds      int             `yaml:"max_fix_rounds"`
-	CIFix             *bool           `yaml:"ci_fix"`
-	CIFixChecks       []string        `yaml:"ci_fix_checks"`
-	CIFixTestFiles    []string        `yaml:"ci_fix_test_files"`
-	MaxCIFixRounds    int             `yaml:"max_ci_fix_rounds"`
-	MergeConcurrency  int             `yaml:"merge_concurrency"`
-	ExternalReview    string          `yaml:"external_review"`
-	ExternalReply     string          `yaml:"external_reply"`
-	ResolveConflicts  string          `yaml:"resolve_conflicts"`
-	ConflictMaxRounds int             `yaml:"conflict_max_rounds"`
-	ResumePolicy      string          `yaml:"resume_policy"`
-	Reviewers         ReviewersConfig `yaml:"reviewers"`
-	ReviewersCount    int             `yaml:"reviewers_count"`
+	Mode               string          `yaml:"mode"` // auto|pr|local|none
+	PR                 *bool           `yaml:"pr"`
+	Merge              string          `yaml:"merge"`
+	Method             string          `yaml:"method"`
+	PRMeta             string          `yaml:"pr_meta"`       // fixed|agent
+	BranchPrefix       string          `yaml:"branch_prefix"` // aiw|type
+	RequireCI          *bool           `yaml:"require_ci"`
+	RequiredChecks     []string        `yaml:"required_checks"`
+	CITimeout          Duration        `yaml:"ci_timeout"`
+	CIPollInterval     Duration        `yaml:"ci_poll_interval"`
+	MaxFixRounds       int             `yaml:"max_fix_rounds"`
+	CIFix              *bool           `yaml:"ci_fix"`
+	CIFixChecks        []string        `yaml:"ci_fix_checks"`
+	CIFixTestFiles     []string        `yaml:"ci_fix_test_files"`
+	MaxCIFixRounds     int             `yaml:"max_ci_fix_rounds"`
+	MergeConcurrency   int             `yaml:"merge_concurrency"`
+	ExternalReview     string          `yaml:"external_review"`
+	ExternalReply      string          `yaml:"external_reply"`
+	ExternalReviewBots []string        `yaml:"external_review_bots"`
+	ResolveConflicts   string          `yaml:"resolve_conflicts"`
+	ConflictMaxRounds  int             `yaml:"conflict_max_rounds"`
+	ResumePolicy       string          `yaml:"resume_policy"`
+	Reviewers          ReviewersConfig `yaml:"reviewers"`
+	ReviewersCount     int             `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery delegated.
 	// nil usa o default de 5m; 0 explícito desliga.
 	PollInterval *Duration `yaml:"poll_interval"`
@@ -945,6 +946,13 @@ func (c *Config) Validate() error {
 	case "auto", "auto_unless_conflict", "never":
 	default:
 		return fmt.Errorf("delivery.external_reply inválido %q (use auto, auto_unless_conflict ou never)", c.Delivery.ExternalReply)
+	}
+	if len(c.Delivery.ExternalReviewBots) > 0 {
+		bots, err := NormalizeReviewersList(c.Delivery.ExternalReviewBots)
+		if err != nil {
+			return fmt.Errorf("delivery.external_review_bots: %w", err)
+		}
+		c.Delivery.ExternalReviewBots = bots
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.ResolveConflicts)) {
 	case "auto", "off":

@@ -35,7 +35,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       reviews(first: 100) {
         nodes {
           id state body submittedAt url
-          author { login }
+          author { login __typename }
           commit { oid }
         }
       }
@@ -47,7 +47,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
           comments(first: 100) {
             nodes {
               id body path line createdAt url
-              author { login }
+              author { login __typename }
             }
           }
         }
@@ -55,7 +55,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       comments(first: 100) {
         nodes {
           id body createdAt url
-          author { login }
+          author { login __typename }
         }
       }
     }
@@ -70,7 +70,8 @@ mutation($thread: ID!, $body: String!) {
 }`
 
 type gqlActor struct {
-	Login string `json:"login"`
+	Login    string `json:"login"`
+	TypeName string `json:"__typename"`
 }
 
 type gqlReview struct {
@@ -172,6 +173,7 @@ func (r *Reviewer) ReadPullRequestReview(ctx context.Context, pr source.PullRequ
 			ID:        "review:" + entry.ID,
 			Kind:      "review",
 			Author:    entry.Author.Login,
+			IsBot:     isBotActor(entry.Author),
 			Body:      strings.TrimSpace(entry.Body),
 			State:     state,
 			URL:       entry.URL,
@@ -192,6 +194,7 @@ func (r *Reviewer) ReadPullRequestReview(ctx context.Context, pr source.PullRequ
 				ThreadID:  thread.ID,
 				Kind:      "review_thread",
 				Author:    entry.Author.Login,
+				IsBot:     isBotActor(entry.Author),
 				Body:      strings.TrimSpace(entry.Body),
 				Path:      entry.Path,
 				Line:      entry.Line,
@@ -208,6 +211,7 @@ func (r *Reviewer) ReadPullRequestReview(ctx context.Context, pr source.PullRequ
 			ID:        "pr-comment:" + entry.ID,
 			Kind:      "comment",
 			Author:    entry.Author.Login,
+			IsBot:     isBotActor(entry.Author),
 			Body:      strings.TrimSpace(entry.Body),
 			URL:       entry.URL,
 			CreatedAt: parseGitHubTime(entry.CreatedAt),
@@ -258,6 +262,19 @@ func (r *Reviewer) ownerRepo(pr source.PullRequest) (string, string, error) {
 func actionableBody(body string) bool {
 	body = strings.TrimSpace(body)
 	return body != "" && !strings.Contains(body, source.ExternalReplyMarker)
+}
+
+// isBotActor identifica autores bot pelo tipo GraphQL ou pelo sufixo `[bot]`,
+// que aparece no login de Apps do GitHub. Fixtures antigas sem `__typename`
+// continuam válidas: TypeName vazio só é bot pelo sufixo.
+func isBotActor(author gqlActor) bool {
+	return strings.EqualFold(strings.TrimSpace(author.TypeName), "Bot") ||
+		isBotLogin(author.Login)
+}
+
+func isBotLogin(login string) bool {
+	login = strings.ToLower(strings.TrimSpace(login))
+	return strings.HasSuffix(login, "[bot]")
 }
 
 func pullRequestNumber(pr source.PullRequest) (int, error) {
