@@ -546,6 +546,30 @@ func LockRepo(ctx context.Context, repo string) (func(), error) {
 	}, nil
 }
 
+// FetchBranch executa git fetch <remote> <branch> no top-level do repositório
+// que contém repo. O fetch roda sob os mesmos locks da criação de worktree
+// (lockRepo + lockWorktreeFS), na mesma ordem, e não cria lock novo.
+func FetchBranch(ctx context.Context, repo, remote, branch string) error {
+	remote = NormalizeRemote(remote)
+	branch = strings.TrimSpace(branch)
+	if remote == "" || branch == "" {
+		return errors.New("fetch da base: remote e branch obrigatórios")
+	}
+	top, err := TopLevel(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("repositório %s não é um repo git válido: %w", repo, err)
+	}
+	unlock, err := LockRepo(ctx, top)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := git(ctx, top, "fetch", remote, branch); err != nil {
+		return fmt.Errorf("fetch da base %s/%s: %w", remote, branch, err)
+	}
+	return nil
+}
+
 func FastForward(ctx context.Context, repo, branch, target string) error {
 	if strings.TrimSpace(branch) == "" || strings.TrimSpace(target) == "" {
 		return errors.New("branch ou target vazio")

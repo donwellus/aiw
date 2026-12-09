@@ -159,7 +159,7 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	if task == nil {
 		return nil, errors.New("tarefa vazia")
 	}
-	resolved, err := codebase.Resolve(ctx, p.Cfg, task, repo)
+	resolved, baseFetch, err := codebase.ResolveForRun(ctx, p.Cfg, task, repo)
 	if err != nil {
 		return nil, fmt.Errorf("resolvendo codebase: %w", err)
 	}
@@ -190,6 +190,7 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	run.DeliveryMode = mode
 	run.CreatePR = mode == DeliveryModePR
 	run.BaseBranch = resolved.Branch
+	run.BaseCommit = resolved.BaseCommit // commit de partida; vale também se a worktree falhar
 	run.CodebaseRemote = resolved.Remote
 	run.CodebaseProvider = resolved.Provider
 	run.CodebaseWarnings = append([]string(nil), resolved.Warnings...)
@@ -200,8 +201,9 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	if err := writeJSON(filepath.Join(dir, "task.json"), task); err != nil {
 		return nil, err
 	}
+	p.emitBaseFetch(dir, baseFetch)
 
-	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, resolved.BaseRef,
+	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, resolved.BaseCommit,
 		worktree.BranchForRun(p.Cfg.Delivery.BranchPrefixValue(), runID, task.Title))
 	if err != nil {
 		run.Status = "failed"

@@ -70,6 +70,31 @@ func (p *Pipeline) emitCodebaseWarnings(dir string, warnings []string) {
 	}
 }
 
+// emitBaseFetch registra no log e no events.jsonl o resultado da tentativa
+// best-effort de atualizar a base no remoto durante a criação de run nova.
+func (p *Pipeline) emitBaseFetch(dir string, fetch codebase.BaseFetch) {
+	if !fetch.Attempted {
+		return
+	}
+	if fetch.Err != nil {
+		p.Log.Warn("fetch da base falhou; usando base local",
+			"remote", fetch.Remote, "branch", fetch.Branch, "error", fetch.Err)
+		appendEvent(dir, "base.fetch.failed", map[string]any{
+			"remote":   fetch.Remote,
+			"branch":   fetch.Branch,
+			"base_ref": fetch.BaseRef,
+			"error":    fetch.Err.Error(),
+			"commit":   fetch.After,
+		})
+		return
+	}
+	appendEvent(dir, "base.fetched", map[string]any{
+		"base_ref": fetch.BaseRef,
+		"from":     fetch.Before,
+		"to":       fetch.After,
+	})
+}
+
 // ensureCodebaseState faz o backfill best-effort dos campos de codebase em runs
 // antigas. Runs com provider e base já persistidos não são re-resolvidas.
 //

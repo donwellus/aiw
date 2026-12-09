@@ -62,6 +62,8 @@ type Task struct {
 	Stage          string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
 	Delivery       string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
 	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	BaseCommit     string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
+	BaseBranch     string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
 	Network        *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
 	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
 	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
@@ -342,6 +344,8 @@ func applyRun(row *Task, run *pipeline.RunState) {
 		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}
 	row.BaseSync = run.BaseSync
+	row.BaseCommit = run.BaseCommit
+	row.BaseBranch = run.BaseBranch
 	row.Network = run.Network
 	if row.Title == "" {
 		row.Title = run.Task.Title
