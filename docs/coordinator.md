@@ -229,7 +229,7 @@ Controle:
 | `aiw_pause` | pausa global ou por run |
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
-| `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência); `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
+| `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência) enquanto o daemon processa review/CI periodicamente sem mergear; `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
@@ -597,16 +597,20 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   tracker (`folder`, `linear`, `jira`) não bloqueia PR; `folder` não é regra de
   entrega. `delivery.pr` é legado de config e não controla runs existentes.
   `push_failed` mantém a task fora de done e pode ser tentado novamente.
+- `delivery.merge: manual` não faz merge: o daemon faz uma passagem leve a cada
+  `delivery.poll_interval` (default `5m`; `0` desliga) para processar feedback
+  externo e CI, mantendo a task em `manual_review`; o merge continua humano no
+  host. `resume` força uma passagem imediata e `aiw_merge` só reconcilia PR já
+  `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`).
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
   fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
   cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
   auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
   são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
   responder busy e o coordinator deve aguardar a operação atual.
-  `aiw_merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
-  claro e nunca chama `gh pr merge`.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
-  passagem; `aiw:hold` e `PAUSE` da run impedem a passagem periódica.
+  passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
+  passagem periódica.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos

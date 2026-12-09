@@ -219,9 +219,9 @@ func rulesetRequiredReviews(detail rulesetDetail) bool {
 func deliveryPollSummary(cfg *config.Config) string {
 	poll := cfg.Delivery.PollIntervalValue()
 	if poll <= 0 {
-		return "delivery.poll_interval: 0 (desligado)"
+		return "delivery.poll_interval: 0 (desligado) para manual e delegated"
 	}
-	return fmt.Sprintf("delivery.poll_interval: %s", poll)
+	return fmt.Sprintf("delivery.poll_interval: %s (manual e delegated)", poll)
 }
 
 // externalReviewDiagnostic descreve a origem do reviewer externo e as

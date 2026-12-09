@@ -71,9 +71,52 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 			run.DeliveryMode = ""
 			run.Delivery.Kind = "pull_request"
 		}},
+		{name: "manual_review_manual", eligible: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "manual_review_manual_upper", eligible: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = " MANUAL "
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "merged_recovery_manual", eligible: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.PRMerged = true
+			run.Delivery.Status = pipeline.DeliveryStatusMerged
+		}},
+		{name: "legacy_mode_manual", eligible: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.DeliveryMode = ""
+			run.Delivery.Kind = "pull_request"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "pr_review_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+		}},
+		{name: "manual_review_delegated", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "manual_review_auto", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "auto"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "manual_review_bogus", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "bogus"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "local_manual_review_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.DeliveryMode = pipeline.DeliveryModeLocal
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
 		{name: "merge_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "manual" }},
 		{name: "merge_auto", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "auto" }},
 		{name: "needs_input", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) { run.Status = "needs_input" }},
+		{name: "needs_input_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+			run.Status = "needs_input"
+		}},
 		{name: "succeeded", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) { run.Status = "succeeded" }},
 		{name: "failed", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) { run.Status = "failed" }},
 		{name: "canceled", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) { run.Status = "canceled" }},
@@ -94,7 +137,23 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "pause_marker_manual", mutate: func(t *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+			dir := filepath.Join(f.cfg.RunsDir(), run.ID)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, pipeline.PauseMarker), []byte("pause\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "hold_cache", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.Task.Labels = append(run.Task.Labels, source.HoldLabel)
+		}},
+		{name: "hold_cache_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "manual"
+			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 			run.Task.Labels = append(run.Task.Labels, source.HoldLabel)
 		}},
 	}
@@ -266,4 +325,120 @@ func TestEnqueueDeliveryPollsDoesNotOverwriteCompletedRun(t *testing.T) {
 	if !loaded.Delivery.NextPollAt.IsZero() {
 		t.Fatalf("next_poll_at regravado: %v", loaded.Delivery.NextPollAt)
 	}
+}
+
+func seedManualPollRun(t *testing.T, f *controlDeliveryFixture, runID string) *pipeline.RunState {
+	t.Helper()
+	task, ref := f.loadTask(t)
+	now := time.Now().UTC()
+	run := &pipeline.RunState{
+		ID:               runID,
+		Task:             *task,
+		Source:           task.Source,
+		Ref:              ref,
+		Repo:             f.repo,
+		Branch:           "aiw/" + runID,
+		Status:           "paused",
+		Stage:            "deliver",
+		DeliveryMode:     pipeline.DeliveryModePR,
+		CodebaseRemote:   "origin",
+		CodebaseProvider: "github",
+		PRURL:            "https://github.com/owner/repo/pull/10",
+		Delivery: &pipeline.DeliveryState{
+			Provider: "github",
+			Kind:     "pull_request",
+			URL:      "https://github.com/owner/repo/pull/10",
+			Branch:   "aiw/" + runID,
+			Status:   pipeline.DeliveryStatusManualReview,
+		},
+		Gates:     map[string]string{"spec": "approved", "plan": "approved"},
+		Artifacts: map[string]string{},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := pipeline.SaveRun(f.cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	f.saveStoreRecord(t, task, ref, runID)
+	return run
+}
+
+func TestEnqueueDeliveryPollsManualGates(t *testing.T) {
+	t.Run("global_pause", func(t *testing.T) {
+		f := newControlDeliveryFixture(t, "pr", "manual")
+		seedManualPollRun(t, f, "run-poll-manual-global-pause")
+		if err := pause.Set(f.cfg.DataDir(), "teste"); err != nil {
+			t.Fatal(err)
+		}
+		if enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || enqueued != 0 {
+			t.Fatalf("enqueued=%d err=%v", enqueued, err)
+		}
+	})
+	t.Run("drain", func(t *testing.T) {
+		f := newControlDeliveryFixture(t, "pr", "manual")
+		seedManualPollRun(t, f, "run-poll-manual-drain")
+		if err := draining.Write(f.cfg.DataDir(), draining.State{RequestedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		if enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || enqueued != 0 {
+			t.Fatalf("enqueued=%d err=%v", enqueued, err)
+		}
+	})
+	for _, mode := range []string{"manual", "delegated"} {
+		t.Run("interval_zero_"+mode, func(t *testing.T) {
+			f := newControlDeliveryFixture(t, "pr", mode)
+			if mode == "manual" {
+				seedManualPollRun(t, f, "run-poll-"+mode+"-interval-zero")
+			} else {
+				f.seedPollRun(t, "run-poll-"+mode+"-interval-zero", nil)
+			}
+			zero := config.Duration(0)
+			f.cfg.Delivery.PollInterval = &zero
+			if enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || enqueued != 0 {
+				t.Fatalf("enqueued=%d err=%v", enqueued, err)
+			}
+		})
+	}
+	for _, mode := range []string{"manual", "delegated"} {
+		t.Run("deduplicates_"+mode, func(t *testing.T) {
+			f := newControlDeliveryFixture(t, "pr", mode)
+			if mode == "manual" {
+				seedManualPollRun(t, f, "run-poll-"+mode+"-dedupe")
+			} else {
+				f.seedPollRun(t, "run-poll-"+mode+"-dedupe", nil)
+			}
+			now := time.Now().UTC()
+			if enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || enqueued != 1 {
+				t.Fatalf("primeiro tick: %d %v", enqueued, err)
+			}
+			if enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(time.Minute)); err != nil || enqueued != 0 {
+				t.Fatalf("segundo tick: %d %v", enqueued, err)
+			}
+			operations, err := f.ops.List(0)
+			if err != nil || len(operations) != 1 {
+				t.Fatalf("operações = %+v %v", operations, err)
+			}
+		})
+	}
+	t.Run("live_hold_manual", func(t *testing.T) {
+		f := newControlDeliveryFixture(t, "pr", "manual")
+		seedManualPollRun(t, f, "run-poll-manual-live-hold")
+		writeControlFile(t, filepath.Join(f.root, "tasks", "001.md"), `---
+id: 001
+title: Tarefa de controle
+repo: ./demo
+labels: ["aiw", "aiw:hold"]
+acceptance:
+  - O pipeline executa de ponta a ponta.
+---
+Implemente algo simples para validar o pipeline.
+`)
+		enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("EnqueueDeliveryPolls: %v", err)
+		}
+		if enqueued != 0 {
+			t.Fatalf("hold ao vivo deveria pular; enqueued=%d", enqueued)
+		}
+	})
 }

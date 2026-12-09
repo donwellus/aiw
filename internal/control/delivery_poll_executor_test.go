@@ -31,6 +31,21 @@ func TestControlDeliveryPollDispatch(t *testing.T) {
 			wantResult: pipeline.DeliveryPollWaitingApproval,
 		},
 		{
+			name: "ready_to_merge_manual",
+			poll: func(run *pipeline.RunState) *pipeline.DeliveryPollResult {
+				return &pipeline.DeliveryPollResult{
+					TaskID:         run.Task.ExternalID,
+					Result:         pipeline.DeliveryPollReadyToMerge,
+					Reason:         "PR pronto para merge humano",
+					RunStatus:      "paused",
+					DeliveryStatus: pipeline.DeliveryStatusManualReview,
+					PRURL:          run.PRURL,
+				}
+			},
+			wantStatus: "paused",
+			wantResult: pipeline.DeliveryPollReadyToMerge,
+		},
+		{
 			name: "merged",
 			poll: func(run *pipeline.RunState) *pipeline.DeliveryPollResult {
 				return &pipeline.DeliveryPollResult{
@@ -105,6 +120,9 @@ func TestControlDeliveryPollDispatch(t *testing.T) {
 			}
 			if finished.Result["result"] != tc.wantResult {
 				t.Fatalf("result = %v, esperado %s", finished.Result["result"], tc.wantResult)
+			}
+			if finished.Result["auto_merge_enabled"] != false {
+				t.Fatalf("auto_merge_enabled = %v, esperado false", finished.Result["auto_merge_enabled"])
 			}
 			if finished.Result["run_id"] != run.ID {
 				t.Fatalf("run_id = %v", finished.Result["run_id"])

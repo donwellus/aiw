@@ -663,8 +663,8 @@ func (e *Executor) completeTaskRecord(run *pipeline.RunState) error {
 	return nil
 }
 
-// runDeliveryPoll executa a passagem leve periódica de uma run delegated. A
-// operação é succeeded mesmo quando a run segue paused; apenas erros reais
+// runDeliveryPoll executa a passagem leve periódica de uma run manual/delegated.
+// A operação é succeeded mesmo quando a run segue paused; apenas erros reais
 // finalizam a operação como failed.
 func (e *Executor) runDeliveryPoll(ctx context.Context, operation *Operation) (map[string]any, error) {
 	if err := ValidateRunID(operation.RunID); err != nil {
