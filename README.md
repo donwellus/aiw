@@ -179,7 +179,7 @@ aiw resume <run-id>
 | `aiw work --workers N [--auto]` | processa tarefas elegíveis em paralelo |
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
-| `aiw daemon stop [--force] [--timeout <duração>]` | encerra o daemon drenando até a fronteira de estágio; `--timeout` > `defaults.drain_timeout` > 5m (timeout sem `--force` mantém o daemon vivo) |
+| `aiw daemon stop [--force] [--timeout <duração>] [--json\|--quiet]` | encerra o daemon drenando até a fronteira de estágio e lista as runs ativas antes de aguardar; `--timeout` > `defaults.drain_timeout` > 5m (timeout sem `--force` mantém o daemon vivo; `--json`/`--quiet` para automação) |
 | `aiw daemon restart [--force] [--timeout <duração>]` | reinicia drenando; `--timeout` > `defaults.drain_timeout` > 15m no drain; `--force` encerra o antigo imediatamente |
 | `aiw daemon pause` | pausa global: daemon fica **idle** (processo vivo) |
 | `aiw daemon unpause` | remove a pausa global sem retomar runs |
@@ -486,6 +486,11 @@ implement → test → review
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
 - Falha ao pedir review nunca bloqueia a entrega: fica como aviso no log e evento `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`; o PR permanece aberto e a run segue o fluxo normal. No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa correspondência exata de diretório dos arquivos alterados, conta cada revisor uma vez por PR, exclui autor/bots (`is_bot` ou sufixo `[bot]`) e desempata por login ascendente.
 - `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou `auto count=N exemplos=...`; seleção inconclusiva (sem `gh`, remote não GitHub, erro de consulta) vira aviso, nunca falha.
+- A implementação pode gravar `.aiw-run/pr.json` (JSON puro, não commitado; `.aiw-run/` é excluído do git) com `{"title": "...", "labels": ["label-existente"]}`. No modo `pr` e na criação de um PR novo, um artefato válido faz o assunto do commit e o título do PR serem exatamente `title` — sem o prefixo `aiw:` e sem `(<run-id>)` — e os labels serem aplicados com `gh pr edit --add-label` (um flag por label). É opt-in e vale só para PR novo; `local`, `none` e PR existente/adotado/retomado mantêm o formato atual e não releem o arquivo. Com `delivery.pr_meta: agent` e `.aiw-run/pr.md` válido, o título/corpo do `pr.md` têm precedência; o `pr.json` complementa com labels e serve de título de fallback quando o `pr.md` não é usado.
+- Limites do artefato: `title` de uma linha com até 256 runas; até 50 labels únicos de até 100 runas cada (deduplicados sem diferenciar maiúsculas). `labels` ausente, `null` ou `[]` é lista vazia e não chama `gh`.
+- Artefato ausente, vazio, JSON inválido ou título/labels inválidos cai no formato atual (`aiw: <título>` no PR e `aiw: <título> (<run-id>)` no commit), sem aplicar labels, e registra `delivery.pr_json_fallback` com `path` e `reason` (`missing`, `read_error`, `empty_file`, `invalid_json`, `title_invalid`, `labels_invalid`, podendo incluir `detail`).
+- Falha ao aplicar labels nunca bloqueia a entrega: fica como aviso no log e evento `delivery.pr_labels_failed` com `pr_url`, `labels` e `error`; o AIW não cria labels ausentes nem valida a lista contra o GitHub.
+- O artefato deve ser gravado durante a implementação, antes do primeiro `deliver`; se surgir depois do commit, o assunto do commit não é reescrito, mas uma criação de PR posterior ainda pode usar o título. Prompts customizados de `implement` precisam incluir a instrução para gerar o arquivo.
 
 Limitações desta versão:
 
@@ -531,6 +536,8 @@ aiw daemon restart --force                    # encerra o antigo sem drenar
 aiw daemon stop                               # drena até a fronteira de estágio e encerra
 aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
 aiw daemon stop --timeout 30s                 # limita a espera do drain; sem force mantém o daemon vivo
+aiw daemon stop --json                        # snapshot das runs + resultado em um único objeto JSON
+aiw daemon stop --quiet                       # emite somente a linha final
 aiw daemon pause                              # pausa global; daemon fica idle
 aiw daemon unpause                            # remove a pausa global sem retomar runs
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
@@ -540,6 +547,10 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - `aiw daemon restart` reconstrói as flags gerenciadas (`--workers`, `--interval`, `--source`, `--engine`, `--budget`, `--max-tasks`) com precedência `override > config > default`, preservando as demais flags do processo antigo (`--repo`, `--auto`, `--no-write-back`, `--status-addr`, `--webhook-addr`, `--drain-timeout`, `--pause-poll`). `--engine` só é emitido quando informado como override; sem ele, o pipeline resolve `defaults.engine`/`stages.<stage>.engine`. `--force` significa bypass do drain: encerra o antigo imediatamente e não é repassado ao novo daemon (não altera deduplicação).
 - A saída do restart e `.aiw/control/restarts/<id>.log` mostram `old_args`, `new_args` e `workers`; o mesmo estado fica em `latest.json` e em `aiw_daemon_status`/`aiw_daemon_restart`.
 - `aiw daemon stop` e `aiw daemon restart` drenam de forma graciosa por padrão: registram `.aiw/control/draining.json`, param a coleta e o claim de controle, e aguardam runs até a fronteira de estágio e operações de controle em voo. `--force` encerra imediatamente (carência de 5s antes do `SIGKILL`).
+- Antes de aguardar, `aiw daemon stop` lê o estado local (`.aiw/state/tasks` e `.aiw/runs/<id>/run.json`) — não o endpoint HTTP `/status` — e imprime `drenando daemon pid=<pid> timeout=<duração>` seguido da tabela `TAREFA  RUN  ESTÁGIO  STATUS  ELAPSED  DELIVERY`. Sem runs ativas, imprime `nenhuma run ativa`. Tarefas `queued` sem run aparecem em `queued_tasks` apenas no JSON e no MCP.
+- Durante o drain, mudanças de estágio aparecem como linhas `run <run_id>: <from> -> <to>`. Heartbeat a cada ~15s aparece apenas em TTY; sem TTY não há `\r`, códigos ANSI, animação ou barra de progresso, e a tabela é impressa uma única vez.
+- `--json` emite um único objeto com `active_runs`, `queued_tasks`, `transitions` e o resultado final; em timeout sem `--force`, o objeto é emitido antes do erro não-zero. `--quiet` emite somente a linha final. Warnings continuam em stderr.
+- `run.json` ausente, parcial ou inválido não derruba o stop: a run aparece com os dados do store e campos desconhecidos como `-`. `--force` mostra o snapshot com o cabeçalho `parando daemon pid=<pid> (--force)` e não emite transições nem heartbeat.
 - `--timeout` limita o drain com precedência `flag > defaults.drain_timeout > default do caminho` (5m no stop, 15m no restart). Sem `--force`, um timeout **não** derruba o daemon: o estado de draining é removido, `daemon.json` é preservado e o processo volta a coletar/claimar. O drain é reversível e nunca cria/remove `.aiw/PAUSE`.
 - `defaults.drain_timeout` (duração > 0 e <= 1h) define o prazo padrão do drain. No `restart` ele afeta apenas o drain; a espera de heartbeat do novo daemon continua em 15m quando não há `--timeout` explícito. Um `--drain-timeout` explícito do processo antigo é preservado pelo restart; sem ele, o novo daemon lê `defaults.drain_timeout`.
 - Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada). `daemon.draining` publica `timeout` e `timeout_origin` (`flag`/`config`/`default`), derivando o prazo de `deadline_at - requested_at` para estados antigos.
@@ -706,7 +717,9 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 
 - `delivery.pr_meta: fixed` (default) mantém o comportamento histórico: commit
   `aiw: <título> (<run-id>)`, título `aiw: <título>` e corpo gerado pelo AIW.
-  `fixed` continua gravando a URL do PR em `.aiw-run/pr.md`.
+  `fixed` continua gravando a URL do PR em `.aiw-run/pr.md`. Um
+  `.aiw-run/pr.json` válido ainda pode fornecer título e labels (ver entrega
+  abaixo); `pr_meta: agent` com `pr.md` válido tem precedência sobre esse título.
 - `delivery.pr_meta: agent` (somente com `delivery.mode: pr`) roda o prompt `pr`
   dentro do estágio `deliver`, depois do diff e antes do commit. O agente lê
   `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md`, procura o template de PR do
@@ -1061,7 +1074,9 @@ aiw daemon --source linear --interval 60s
 - O mapeamento também pode ser ajustado pelo coordinator via
   `config_preview` → confirmação humana → `config_apply` → `daemon_restart`.
 - `aiw doctor` valida a API key, o viewer e o time.
-- O time é obrigatório; `states` filtra o que entra na fila; `repo_path` mapeia para o checkout local.
+- O time é obrigatório; `states` filtra o que entra na fila e define o estado inicial da
+  criação (a issue criada por `create_issue` nasce no primeiro item); sem `states`, vale o
+  estado inicial do time; `repo_path` mapeia para o checkout local.
 - **Alerta de recoleta**: `Runner.Check` não ignora registros `failed`/`canceled`. Se o estado resultante de `failed_state`, `pending_state` ou `canceled_state` também estiver listado em `states`, a issue pode ser recolhida no ciclo seguinte. Mantenha os estados de saída fora de `states`; com `failed_state: none`, o estado atual da issue precisa estar fora de `states` para não haver recoleta.
 - `assignee` (opcional) filtra a coleta **no servidor**, antes da página de
   `limit`. Aceita `me` (dono da API key), e-mail ou ID de usuário do Linear;
@@ -1078,7 +1093,8 @@ aiw daemon --source linear --interval 60s
   resolvido pelo nome dentro do time (match exato e, só se não houver, fallback
   case-insensitive); labels são nomes (ausentes são criados no time via
   `issueLabelCreate`); `assignee` aceita e-mail (preferencial) ou nome e precisa
-  resolver para exatamente um membro.
+  resolver para exatamente um membro; `states` define o estado inicial da issue
+  criada (o primeiro item não vazio, na ordem do YAML).
 - Exemplo de draft criado pelo coordinator:
 
   ```json

@@ -331,8 +331,10 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 	return delegatedOutcome{AutoMergeEnabled: true, Result: DeliveryPollAutoMerge, Reason: "auto-merge armado"}, nil
 }
 
-// deliverPR é o dispatch de entrega por modo para delivery.mode: pr.
-func (p *Pipeline) deliverPR(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, wt *worktree.Worktree, meta *prMetadata) error {
+// deliverPR é o dispatch de entrega por modo para delivery.mode: pr. meta vem
+// de delivery.pr_meta (título/corpo) e artifact de .aiw-run/pr.json (título de
+// fallback e labels); meta válido tem precedência sobre o título/corpo.
+func (p *Pipeline) deliverPR(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, wt *worktree.Worktree, meta *prMetadata, artifact prJSONArtifact) error {
 	if p.deliveryMerged(run) {
 		_, err := p.recordPRMerged(run, prStatus{})
 		return err
@@ -345,7 +347,7 @@ func (p *Pipeline) deliverPR(ctx context.Context, run *RunState, trace telemetry
 		}
 	}
 	if !prExisted {
-		if err := p.createPR(ctx, run, wt, opts, meta); err != nil {
+		if err := p.createPR(ctx, run, wt, opts, meta, artifact); err != nil {
 			return err
 		}
 	}

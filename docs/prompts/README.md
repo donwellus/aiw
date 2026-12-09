@@ -83,6 +83,7 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.PlanPath |
 | prompts.Data.PlanReviewPath |
 | prompts.Data.ImplementPath |
+| prompts.Data.PRJSONPath |
 | prompts.Data.ReviewPath |
 | prompts.Data.CorrectionPath |
 | prompts.Data.DiffPath |
@@ -135,6 +136,7 @@ Campos de prompts.Data não valem para eval-judge e vice-versa.
     Repositório: {{.Repo}}
     Especificação: {{.SpecPath}}
     Plano: {{.PlanPath}}
+    Metadados do PR: {{.PRJSONPath}}
 
 ## Exemplo de eval-judge.md
 

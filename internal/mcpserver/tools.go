@@ -172,7 +172,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_stop",
 			"title":       "Parar daemon",
-			"description": "Encerra o daemon drenando por padrão, após confirmação. O drain aguarda runs até a fronteira de estágio e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 5m.",
+			"description": "Encerra o daemon drenando por padrão, após confirmação. Retorna o snapshot `active_runs` (tarefa, run, estágio, status, elapsed e delivery), as `queued_tasks` e as `transitions` de estágio observadas durante o drain, além de pid/drained/forced/timed_out/elapsed/removed_state. O drain aguarda runs até a fronteira de estágio e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 5m.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
 				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},

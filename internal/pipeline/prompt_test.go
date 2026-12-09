@@ -39,6 +39,30 @@ func readPromptEvents(t *testing.T, path string) []map[string]any {
 	return events
 }
 
+func TestRenderImplementPromptIncludesPRJSONArtifact(t *testing.T) {
+	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
+	p := New(cfg)
+	run := &RunState{
+		ID:       "run-prjson-prompt",
+		Task:     *task,
+		Repo:     cfg.Root,
+		Worktree: filepath.Join(cfg.Root, "demo"),
+	}
+	rendered, err := p.renderPrompt(run, "implement", p.promptData(run))
+	if err != nil {
+		t.Fatalf("renderPrompt: %v", err)
+	}
+	path := filepath.Join(run.Worktree, ".aiw-run", "pr.json")
+	if !strings.Contains(rendered, path) {
+		t.Fatalf("prompt de implement não contém %q:\n%s", path, rendered)
+	}
+	for _, want := range []string{"labels", "256", "não faça commit", "sobrescreva"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("prompt de implement não contém %q:\n%s", want, rendered)
+		}
+	}
+}
+
 func TestRenderUsesCustomPrompt(t *testing.T) {
 	root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	dir := filepath.Join(root, ".aiw", "prompts")
