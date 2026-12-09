@@ -16,10 +16,16 @@ import (
 // caminho do lease.
 var ErrInvalidRunID = errors.New("run_id inválido")
 
+// errGlobalLeaseRequired indica que o caminho interno de fan-out do resume_all
+// foi chamado por uma instância que não detém o lease global.
+var errGlobalLeaseRequired = errors.New("lease global não está em posse deste processo")
+
 const defaultLeaseTTL = 2 * time.Hour
 
 // runLeases coordena leases em filesystem por run (e um lease global para
-// resume_all). A exclusão mútua intra-processo é garantida pelo mutex.
+// resume_all). O lease global cobre apenas o enfileiramento das filhas de
+// resume_all; cada filha executa sob o lease da própria run. A exclusão mútua
+// intra-processo é garantida pelo mutex.
 type runLeases struct {
 	mu    sync.Mutex
 	base  string
@@ -70,7 +76,29 @@ func (l *runLeases) Acquire(runID string) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pruneLocked()
+	return l.acquireLocked(runID, true)
+}
 
+// acquireRunUnderGlobal adquire apenas o lease da run filha de resume_all.
+// Exige que esta instância já detenha o lease global; não consulta
+// global.lock, pois o próprio pai o detém. Uso restrito a runResumeAll.
+func (l *runLeases) acquireRunUnderGlobal(runID string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.held[""] {
+		return false, errGlobalLeaseRequired
+	}
+	if runID == "" {
+		return false, ErrInvalidRunID
+	}
+	l.pruneLocked()
+	return l.acquireLocked(runID, false)
+}
+
+// acquireLocked cria o arquivo de lease em O_CREATE|O_EXCL. Pressupõe l.mu
+// travado. checkGlobal controla a checagem cruzada com global.lock; o caminho
+// de fan-out do resume_all passa false porque o chamador é o dono do global.
+func (l *runLeases) acquireLocked(runID string, checkGlobal bool) (bool, error) {
 	path, err := l.path(runID)
 	if err != nil {
 		return false, err
@@ -84,7 +112,7 @@ func (l *runLeases) Acquire(runID string) (bool, error) {
 		if busy {
 			return false, nil
 		}
-	} else {
+	} else if checkGlobal {
 		if _, err := os.Stat(filepath.Join(l.base, "global.lock")); err == nil {
 			return false, nil
 		} else if !errors.Is(err, os.ErrNotExist) {

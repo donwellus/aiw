@@ -1000,6 +1000,41 @@ PYOP
   sleep 0.1
 done
 assert_eq "$STATUS" "succeeded" "operação resume all"
+
+CHILDREN=$(python3 - "$DIR" "$OP_ID" <<'PYCHILD'
+import json
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1]) / ".aiw/control/operations" / (sys.argv[2] + ".json")
+parent = json.loads(path.read_text())
+result = parent.get("result", {})
+runs = result.get("runs", [])
+assert result.get("count") == 2, result
+assert len(runs) == 2, runs
+for entry in runs:
+    assert entry.get("status") == "enqueued", entry
+    assert entry.get("operation_id"), entry
+    print(entry["operation_id"])
+PYCHILD
+) || fail "resultado do resume all sem filhas enfileiradas"
+[ -n "$CHILDREN" ] || fail "resume all não enfileirou filhas"
+for CHILD_ID in $CHILDREN; do
+  CHILD_STATUS=""
+  for i in $(seq 1 100); do
+    CHILD_STATUS=$(python3 - "$DIR" "$CHILD_ID" <<'PYCHILD'
+import json
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1]) / ".aiw/control/operations" / (sys.argv[2] + ".json")
+if path.exists():
+    print(json.loads(path.read_text()).get("status", ""))
+PYCHILD
+)
+    [ "$CHILD_STATUS" = "succeeded" ] || [ "$CHILD_STATUS" = "failed" ] || [ "$CHILD_STATUS" = "canceled" ] && break
+    sleep 0.1
+  done
+  assert_eq "$CHILD_STATUS" "succeeded" "operação filha do resume all"
+done
 DONE=$(find "$DIR/tasks/done" -name '*.md' | wc -l | tr -d ' ')
 assert_eq "$DONE" 2 "tarefas concluídas via resume all"
 kill -INT "$DAEMON_PID"

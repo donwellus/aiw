@@ -68,7 +68,9 @@ O daemon:
 - o executor de controle não processa a fila de controle enquanto a pausa global estiver ativa;
 - executa até `control_workers` operações de controle em paralelo
   (`defaults.control_workers`, default `1`; ajustável por `--control-workers`);
-- serializa operações da mesma run por lease e `resume_all` com todas as runs;
+- serializa operações da mesma run por lease; `resume_all` serializa apenas
+  durante o enfileiramento, e cada filha roda sob o lease da própria run, em
+  paralelo até `control_workers`;
 - é obrigatório para `resume` assíncrono.
 
 Para aplicar mudanças de config sem reiniciar manualmente:
@@ -330,6 +332,32 @@ aiw_operation_show {operation_id: "op-..."}
 → status: succeeded
 → result.status: succeeded
 ```
+
+`resume` com `all=true` é fan-out: enfileira uma operação `resume` por run
+candidata (`paused`, `todo`, `waiting_network`) e retorna sem esperar a
+execução; as filhas rodam em paralelo até `control_workers`:
+
+```text
+aiw_resume {all: true}
+→ operation_id: op-pai
+→ status: succeeded
+→ result.count: 3
+→ result.runs: [
+    {run_id: "run-a", status: "enqueued", operation_id: "op-filha-a"},
+    {run_id: "run-b", status: "busy", reason: "busy: já existe operação ativa para a run run-b"},
+    {run_id: "run-c", status: "enqueued", operation_id: "op-filha-c"}
+  ]
+
+aiw_operation_show {operation_id: "op-filha-a"}
+→ action: resume
+→ run_id: run-a
+→ status: running | succeeded | ...
+```
+
+O `operation_show` do pai é um retrato do enfileiramento, não um agregador vivo
+das filhas: acompanhe cada `operation_id` de `result.runs[]`. `busy`/`ignored`
+não falham o pai. Não confundir com `aiw resume --all` do CLI, que continua
+síncrono e não usa a fila de controle.
 
 `sync_branch` também é assíncrono e não mergeia. Ele só deixa a run pronta
 para `resume`/`merge`:
@@ -671,7 +699,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `run_id`) e `control_summary` (`active_control_operations`,
   `queued_control_operations`, `control_workers`).
 - Operações da mesma run nunca rodam ao mesmo tempo; `resume_all` bloqueia
-  operações por run enquanto detém o lease global.
+  operações por run apenas durante o enfileiramento das filhas; depois cada
+  filha tem o lease da própria run.
 - `aiw_runs` esconde tentativas superadas por padrão; use `all=true` apenas para
   histórico.
 

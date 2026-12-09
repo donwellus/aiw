@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/donwellus/aiw/internal/state"
 )
 
 func TestExecutorCleanupHookAfterSuccess(t *testing.T) {
@@ -25,25 +27,46 @@ func TestExecutorCleanupHookAfterSuccess(t *testing.T) {
 
 func TestExecutorCleanupHookResumeAll(t *testing.T) {
 	executor, _, ops, _ := newTestExecutor(t)
+	executor.runner = nil
+	if err := executor.store.Put(state.TaskRecord{Source: "folder", ID: "a", Status: "paused", RunID: "run-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.store.Put(state.TaskRecord{Source: "folder", ID: "b", Status: "todo", RunID: "run-2"}); err != nil {
+		t.Fatal(err)
+	}
 	op, err := ops.Enqueue(ActionResumeAll, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	executor.operationRunner = func(ctx context.Context, operation *Operation) (map[string]any, error) {
-		return map[string]any{
-			"count": 3,
-			"runs": []map[string]any{
-				{"run_id": "run-1", "status": "succeeded"},
-				{"run_id": "run-2", "status": "failed"},
-				{"run_id": "run-3", "status": "succeeded"},
-			},
-		}, nil
+	claimed, err := ops.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != op.ID {
+		t.Fatalf("claim = %+v %v", claimed, err)
 	}
 	var hooked []string
 	executor.SetCleanupHook(func(runID string) { hooked = append(hooked, runID) })
-	executor.execute(context.Background(), op)
-	if len(hooked) != 2 || hooked[0] != "run-1" || hooked[1] != "run-3" {
-		t.Fatalf("hook = %v", hooked)
+	executor.execute(context.Background(), claimed)
+	if len(hooked) != 0 {
+		t.Fatalf("o pai do fan-out não deveria disparar cleanup: %v", hooked)
+	}
+	stored, err := ops.Get(op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != StatusSucceeded {
+		t.Fatalf("pai = %s", stored.Status)
+	}
+	if count, _ := stored.Result["count"].(float64); count != 2 {
+		t.Fatalf("count = %v, esperado 2", stored.Result["count"])
+	}
+	runs, ok := stored.Result["runs"].([]any)
+	if !ok || len(runs) != 2 {
+		t.Fatalf("runs = %#v", stored.Result["runs"])
+	}
+	for _, raw := range runs {
+		entry := raw.(map[string]any)
+		if entry["status"] != resumeAllStatusEnqueued {
+			t.Fatalf("status do pai deveria ser de enfileiramento: %+v", entry)
+		}
 	}
 }
 
@@ -95,5 +118,15 @@ func TestSuccessfulRunIDsShapes(t *testing.T) {
 	})
 	if len(got) != 1 || got[0] != "run-a" {
 		t.Fatalf("[]any = %v", got)
+	}
+	parent := successfulRunIDs(map[string]any{
+		"runs": []map[string]any{
+			{"run_id": "run-a", "status": "enqueued"},
+			{"run_id": "run-b", "status": "busy"},
+			{"run_id": "run-c", "status": "ignored"},
+		},
+	})
+	if len(parent) != 0 {
+		t.Fatalf("resultado do pai não deveria produzir run IDs: %v", parent)
 	}
 }

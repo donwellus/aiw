@@ -191,6 +191,15 @@ Regras:
   workers, intervalo, endereço de status e webhook se aplicável. O modo de
   entrega é definido por `delivery.mode` no config, não por argumento do daemon. Nunca inicie daemon
   por shell.
+- `aiw_resume` com `all=true` é **fan-out assíncrono**: enfileira uma operação
+  `resume` por run candidata (`paused`, `todo`, `waiting_network`) e retorna sem
+  esperar a execução. As filhas rodam em paralelo até `control_workers`. O
+  `aiw_operation_show` do pai traz `result.runs[]` com `run_id`, `status`
+  (`enqueued`/`busy`/`ignored`) e `operation_id`; acompanhe cada filha pelo
+  próprio `operation_id`, pois o `operation_show` do pai é um retrato do
+  enfileiramento, não um agregador vivo. `busy` de uma run não impede o resume
+  de outra e não falha o pai. Não confunda com `aiw resume --all` do CLI, que
+  continua síncrono.
 - Leia o bloco `update` de `aiw_situation`, `aiw_daemon_status` e
   `aiw_update_status` para avisar o humano sobre o AIW/config. Apenas
   informe/recomende: build/install do AIW é sempre manual e humano-triggered

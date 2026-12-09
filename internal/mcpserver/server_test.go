@@ -1437,6 +1437,95 @@ func TestResumeToolEnqueuesDuringGlobalPause(t *testing.T) {
 	}
 }
 
+func TestResumeBusyOnlySameRun(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{PID: os.Getpid(), Workers: 1, Interval: "1m", StartedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Enqueue(control.ActionResume, "run-1", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	responses := serve(t, server, strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resume","arguments":{"run_id":"run-1"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"resume","arguments":{"run_id":"run-2"}}}`,
+	}, "\n")+"\n")
+	var busy struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(responses[0].Result, &busy); err != nil {
+		t.Fatal(err)
+	}
+	if !busy.IsError || len(busy.Content) == 0 || busy.Content[0].Text != busyRunMessage("run-1") {
+		t.Fatalf("resume da run ocupada = %+v", busy)
+	}
+	accepted := toolStructured(t, responses[1])
+	operation, ok := accepted["operation"].(map[string]any)
+	if !ok || operation["status"] != control.StatusQueued || operation["run_id"] != "run-2" {
+		t.Fatalf("resume de outra run = %+v", accepted["operation"])
+	}
+}
+
+func TestOperationShowResumeAllChildren(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	ops, err := control.OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := ops.Enqueue(control.ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := ops.Enqueue(control.ActionResumeAll, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.Finish(parent.ID, control.StatusSucceeded, map[string]any{
+		"count": 1,
+		"runs": []map[string]any{
+			{"run_id": "run-1", "status": "enqueued", "operation_id": child.ID},
+		},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"operation_show","arguments":{"operation_id":"` + parent.ID + `"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"operation_show","arguments":{"operation_id":"` + child.ID + `"}}}`,
+	}, "\n") + "\n"
+	responses := serve(t, server, input)
+
+	parentResult := toolStructured(t, responses[0])
+	if parentResult["action"] != control.ActionResumeAll || parentResult["status"] != control.StatusSucceeded {
+		t.Fatalf("operation_show do pai = %+v", parentResult)
+	}
+	result, ok := parentResult["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("result do pai ausente: %+v", parentResult)
+	}
+	runs, ok := result["runs"].([]any)
+	if !ok || len(runs) != 1 {
+		t.Fatalf("result.runs = %#v", result["runs"])
+	}
+	entry := runs[0].(map[string]any)
+	if entry["run_id"] != "run-1" || entry["status"] != "enqueued" || entry["operation_id"] != child.ID {
+		t.Fatalf("result.runs[0] = %+v", entry)
+	}
+
+	childResult := toolStructured(t, responses[1])
+	if childResult["action"] != control.ActionResume || childResult["run_id"] != "run-1" {
+		t.Fatalf("operation_show da filha = %+v", childResult)
+	}
+}
+
 func TestStatusIncludesControlOperations(t *testing.T) {
 	server, cfg, _ := newTestServer(t)
 	ops, err := control.OpenOperationStore(cfg)
