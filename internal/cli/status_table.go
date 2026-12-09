@@ -17,23 +17,49 @@ import (
 )
 
 type statusRow struct {
-	ID             string
-	Status         string
-	Stage          string
-	Delivery       string
-	DependsOn      string
-	RunID          string
-	CostUSD        float64
-	Source         string
-	PR             string
-	Author         string
-	ApprovalReason string
-	Error          string
-	UpdatedAt      time.Time
-	Title          string
+	ID                       string
+	Status                   string
+	Stage                    string
+	Delivery                 string
+	DependsOn                string
+	RunID                    string
+	CostUSD                  float64
+	Source                   string
+	PR                       string
+	Author                   string
+	ApprovalReason           string
+	Error                    string
+	UpdatedAt                time.Time
+	Title                    string
+	ControlQueued            bool
+	ControlQueuedPosition    int
+	ControlQueuedAction      string
+	ControlQueuedOperationID string
 }
 
 type statusColumn = table.Column[statusRow]
+
+var statusQueueSuperscripts = [...]rune{'¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'}
+
+const statusQueueLegend = "¹²³ = posição na fila de controle; * = enfileirada (posição indisponível)"
+
+// statusQueueSuffix devolve o sufixo visual do CLI: ¹–⁹ para posições 1–9 e
+// "*" para posições ≥10 ou sem posição válida (defensivo).
+func statusQueueSuffix(position int) string {
+	if position >= 1 && position <= len(statusQueueSuperscripts) {
+		return string(statusQueueSuperscripts[position-1])
+	}
+	return "*"
+}
+
+// statusCellValue renderiza a célula STATUS sem alterar a semântica de
+// row.Status.
+func statusCellValue(row statusRow) string {
+	if !row.ControlQueued {
+		return row.Status
+	}
+	return row.Status + statusQueueSuffix(row.ControlQueuedPosition)
+}
 
 func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.RunState) []statusRow {
 	rows := make([]statusRow, 0, len(records))
@@ -122,7 +148,7 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	columns := []statusColumn{
 		{Header: "TAREFA", Width: 6, Value: func(row statusRow) string { return row.ID }},
-		{Header: "STATUS", Width: 8, Value: func(row statusRow) string { return row.Status }},
+		{Header: "STATUS", Width: 8, Value: func(row statusRow) string { return statusCellValue(row) }},
 		{Header: "ESTÁGIO", Width: 9, Value: func(row statusRow) string { return formatStatusStage(row) }},
 		{Header: "CUSTO", Width: 10, Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
 	}

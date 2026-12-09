@@ -1767,16 +1767,30 @@ func (s *Server) toolOperationCancel(raw json.RawMessage) (any, *rpcError) {
 	return value, nil
 }
 
+type statusActiveTask struct {
+	report.Task
+	ControlQueuedPosition    int    `json:"control_queued_position,omitempty"`
+	ControlQueuedAction      string `json:"control_queued_action,omitempty"`
+	ControlQueuedOperationID string `json:"control_queued_operation_id,omitempty"`
+}
+
 func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 	built, err := report.Build(s.cfg, s.store, report.Options{})
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
-	active := make([]report.Task, 0)
+	queuedControl := s.queuedControlByRun()
+	active := make([]statusActiveTask, 0)
 	for _, task := range built.Tasks {
 		switch task.Status {
 		case "running", "queued", "waiting_network", "pr_open", "paused", "needs_approval", "needs_input", "failed", "blocked":
-			active = append(active, task)
+			item := statusActiveTask{Task: task}
+			if info, ok := queuedControl[task.RunID]; ok {
+				item.ControlQueuedPosition = info.Position
+				item.ControlQueuedAction = info.Action
+				item.ControlQueuedOperationID = info.OperationID
+			}
+			active = append(active, item)
 		}
 	}
 	operations, activeOps, queuedOps := s.situationOperations()
