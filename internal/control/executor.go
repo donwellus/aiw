@@ -19,6 +19,7 @@ import (
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/telemetry"
+	"github.com/donwellus/aiw/prompts"
 )
 
 type Executor struct {
@@ -28,6 +29,7 @@ type Executor struct {
 	runner     *runner.Runner
 	log        *slog.Logger
 	tel        telemetry.Client
+	promptSet  *prompts.Set
 	poll       time.Duration
 	cancelPoll time.Duration
 
@@ -46,7 +48,7 @@ type Executor struct {
 	operationRunner func(context.Context, *Operation) (map[string]any, error)
 
 	// deliveryPoller é uma seam de teste do PollDelivery; em produção permanece
-	// nil e usa pipeline.New(cfg).PollDelivery.
+	// nil e usa o pipeline do executor (newPipeline).PollDelivery.
 	deliveryPoller func(context.Context, string) (*pipeline.DeliveryPollResult, error)
 
 	// cleanupHook recebe os run IDs que terminaram succeeded. O daemon liga a
@@ -54,14 +56,20 @@ type Executor struct {
 	cleanupHook func(runID string)
 }
 
-func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, tel telemetry.Client) *Executor {
+func NewExecutor(cfg *config.Config, store *state.Store, ops *OperationStore, run *runner.Runner, log *slog.Logger, tel telemetry.Client, set *prompts.Set) *Executor {
 	if log == nil {
 		log = slog.Default()
 	}
 	if tel == nil {
 		tel = telemetry.Noop{}
 	}
-	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, tel: tel, poll: time.Second, cancelPoll: 500 * time.Millisecond}
+	return &Executor{cfg: cfg, store: store, ops: ops, runner: run, log: log, tel: tel, promptSet: set, poll: time.Second, cancelPoll: 500 * time.Millisecond}
+}
+
+// newPipeline cria um pipeline com o conjunto de prompts carregado no processo.
+// set nil equivale ao conjunto embedded.
+func (e *Executor) newPipeline() *pipeline.Pipeline {
+	return pipeline.NewWithPrompts(e.cfg, e.promptSet)
 }
 
 func (e *Executor) options(args map[string]any) pipeline.Options {
@@ -557,7 +565,7 @@ func (e *Executor) runSyncBranch(ctx context.Context, operation *Operation) (map
 	defer stopHeartbeat()
 
 	trace := e.tel.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
-	res, runErr := pipeline.New(e.cfg).SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
+	res, runErr := e.newPipeline().SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
 		Strategy:  strategy,
 		Force:     force,
 		BudgetUSD: operationBudget(operation.Args),
@@ -642,7 +650,7 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 	if err := ValidateRunID(operation.RunID); err != nil {
 		return map[string]any{"run_id": operation.RunID}, err
 	}
-	p := pipeline.New(e.cfg)
+	p := e.newPipeline()
 	prURL, _ := operation.Args["pr_url"].(string)
 	if strings.TrimSpace(prURL) != "" {
 		if _, err := p.AdoptPR(ctx, operation.RunID, prURL); err != nil {
@@ -718,7 +726,7 @@ func (e *Executor) runDeliveryPoll(ctx context.Context, operation *Operation) (m
 	}
 	poller := e.deliveryPoller
 	if poller == nil {
-		p := pipeline.New(e.cfg)
+		p := e.newPipeline()
 		poller = p.PollDelivery
 	}
 	poll, err := poller(ctx, operation.RunID)

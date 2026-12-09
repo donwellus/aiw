@@ -274,7 +274,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry)
+			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry, set)
 			executor.SetCleanupHook(cleanupRT.HandleRunID)
 			execCtx, cancelExec := context.WithCancel(ctx)
 			var execWG sync.WaitGroup

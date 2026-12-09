@@ -137,7 +137,7 @@ func NewWithPrompts(cfg *config.Config, set *prompts.Set) *Pipeline {
 }
 
 // Prompts retorna o conjunto de prompts do pipeline. Pipelines montados sem o
-// set (ex.: control/resume) caem no conjunto embedded.
+// set caem no conjunto embedded.
 func (p *Pipeline) Prompts() *prompts.Set {
 	if p == nil || p.promptSet == nil {
 		return prompts.Embedded()

@@ -57,7 +57,7 @@ func newDrainFixture(t *testing.T) *drainFixture {
 			return &clean.Result{}, nil
 		},
 	})
-	exec := control.NewExecutor(cfg, store, ops, nil, logger, nil)
+	exec := control.NewExecutor(cfg, store, ops, nil, logger, nil, nil)
 	fixture := &drainFixture{
 		cfg:     cfg,
 		dataDir: cfg.DataDir(),

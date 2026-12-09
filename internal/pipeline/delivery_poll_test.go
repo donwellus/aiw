@@ -15,6 +15,7 @@ import (
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/telemetry"
+	"github.com/donwellus/aiw/prompts"
 )
 
 // pollWriteBackSource implementa source.Source e source.StatusWriter para
@@ -960,6 +961,82 @@ func TestDeliveryPollManualExternalReview(t *testing.T) {
 		t.Fatalf("delivery.poll = %+v", polls)
 	}
 	assertManualPending(t, f, DeliveryPollWaitingApproval)
+}
+
+// usePrompts reconstrói o pipeline da fixture com o conjunto informado,
+// preservando Telemetry, CheckProvider, Sources e seam de merge.
+func (f *deliveryPollFixture) usePrompts(t *testing.T, set *prompts.Set) {
+	t.Helper()
+	p := NewWithPrompts(f.cfg, set)
+	p.Telemetry = telemetry.NewRecorder()
+	p.CheckProvider = f.stub
+	p.Sources = netTestOpener{src: f.source}
+	f.seam = installMergeSeam(p)
+	f.pipeline = p
+}
+
+func setupExternalReviewPoll(t *testing.T, f *deliveryPollFixture) {
+	t.Helper()
+	reviewer := &reviewTestSource{review: source.PullRequestReview{
+		Decision: "CHANGES_REQUESTED",
+		Feedback: []source.PullRequestFeedback{
+			{ID: "review:prompt-1", Kind: "review", Body: "ajuste o erro", Author: "reviewer"},
+		},
+	}}
+	f.pipeline.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
+	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "CHANGES_REQUESTED"}
+}
+
+func assertPromptSelected(t *testing.T, f *deliveryPollFixture, prompt, wantSource, wantPath, wantSHA string) {
+	t.Helper()
+	events := readPromptEvents(t, filepath.Join(f.cfg.RunsDir(), f.run.ID, "events.jsonl"))
+	for _, event := range events {
+		if event["prompt"] != prompt {
+			continue
+		}
+		if event["source"] != wantSource || event["path"] != wantPath || event["sha256"] != wantSHA {
+			t.Fatalf("prompt.selected inesperado: %+v", event)
+		}
+		return
+	}
+	t.Fatalf("prompt.selected de %q ausente: %+v", prompt, events)
+}
+
+func TestDeliveryPollExternalPromptSelection(t *testing.T) {
+	t.Run("custom", func(t *testing.T) {
+		f := newManualDeliveryPollFixture(t, "run-poll-external-custom")
+		f.cfg.Delivery.ExternalReview = "require"
+		dir := filepath.Join(f.cfg.Root, "demo", ".aiw", "prompts")
+		body := "CUSTOM-EXTERNAL-CORRECT-MARKER\n\n{{ .ExternalFeedback }}\n"
+		path := filepath.Join(dir, "external-correct.md")
+		writeTestFile(t, path, body)
+
+		set, _, err := prompts.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.usePrompts(t, set)
+		setupExternalReviewPoll(t, f)
+
+		if _, err := f.pipeline.PollDelivery(context.Background(), f.run.ID); err != nil {
+			t.Fatalf("PollDelivery: %v", err)
+		}
+		assertPromptSelected(t, f, "external-correct", "custom", path, sha256Hex(body))
+	})
+
+	t.Run("embedded", func(t *testing.T) {
+		f := newManualDeliveryPollFixture(t, "run-poll-external-embedded")
+		f.cfg.Delivery.ExternalReview = "require"
+		setupExternalReviewPoll(t, f)
+		embedded, _ := prompts.Embedded().Selected("external-correct")
+
+		if _, err := f.pipeline.PollDelivery(context.Background(), f.run.ID); err != nil {
+			t.Fatalf("PollDelivery: %v", err)
+		}
+		assertPromptSelected(t, f, "external-correct", "embedded", "embedded:external-correct.md", embedded.SHA256)
+	})
 }
 
 func TestDeliveryPollManualDoesNotSyncBase(t *testing.T) {
