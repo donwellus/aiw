@@ -119,7 +119,7 @@ Implemente algo simples para validar o pipeline.
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	executor := NewExecutor(cfg, store, ops, runner.New(cfg, store, pipeline.New(cfg)), logger, telemetry.NewRecorder())
+	executor := NewExecutor(cfg, store, ops, runner.New(cfg, store, pipeline.New(cfg)), logger, telemetry.NewRecorder(), nil)
 	return &controlDeliveryFixture{executor: executor, cfg: cfg, store: store, ops: ops, root: root, repo: repo}
 }
 

@@ -22,7 +22,11 @@ func newPRCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p := pipeline.New(cfg)
+			set, err := loadPromptSet(cmd, cfg, "")
+			if err != nil {
+				return err
+			}
+			p := pipeline.NewWithPrompts(cfg, set)
 			defer closeTelemetry(p)
 			run, err := p.AdoptPR(cmd.Context(), args[0], args[1])
 			if err != nil {
