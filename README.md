@@ -179,8 +179,8 @@ aiw resume <run-id>
 | `aiw work --workers N [--auto]` | processa tarefas elegíveis em paralelo |
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
-| `aiw daemon stop [--force] [--timeout 5m] [--json\|--quiet]` | encerra o daemon drenando até a fronteira de estágio e lista as runs ativas antes de aguardar (timeout sem `--force` mantém o daemon vivo; `--json`/`--quiet` para automação) |
-| `aiw daemon restart [--force] [--timeout 15m]` | reinicia drenando; `--force` encerra o antigo imediatamente |
+| `aiw daemon stop [--force] [--timeout <duração>] [--json\|--quiet]` | encerra o daemon drenando até a fronteira de estágio e lista as runs ativas antes de aguardar; `--timeout` > `defaults.drain_timeout` > 5m (timeout sem `--force` mantém o daemon vivo; `--json`/`--quiet` para automação) |
+| `aiw daemon restart [--force] [--timeout <duração>]` | reinicia drenando; `--timeout` > `defaults.drain_timeout` > 15m no drain; `--force` encerra o antigo imediatamente |
 | `aiw daemon pause` | pausa global: daemon fica **idle** (processo vivo) |
 | `aiw daemon unpause` | remove a pausa global sem retomar runs |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
@@ -551,8 +551,9 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - Durante o drain, mudanças de estágio aparecem como linhas `run <run_id>: <from> -> <to>`. Heartbeat a cada ~15s aparece apenas em TTY; sem TTY não há `\r`, códigos ANSI, animação ou barra de progresso, e a tabela é impressa uma única vez.
 - `--json` emite um único objeto com `active_runs`, `queued_tasks`, `transitions` e o resultado final; em timeout sem `--force`, o objeto é emitido antes do erro não-zero. `--quiet` emite somente a linha final. Warnings continuam em stderr.
 - `run.json` ausente, parcial ou inválido não derruba o stop: a run aparece com os dados do store e campos desconhecidos como `-`. `--force` mostra o snapshot com o cabeçalho `parando daemon pid=<pid> (--force)` e não emite transições nem heartbeat.
-- `--timeout` limita o drain. Sem `--force`, um timeout **não** derruba o daemon: o estado de draining é removido, `daemon.json` é preservado e o processo volta a coletar/claimar. O drain é reversível e nunca cria/remove `.aiw/PAUSE`.
-- Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada).
+- `--timeout` limita o drain com precedência `flag > defaults.drain_timeout > default do caminho` (5m no stop, 15m no restart). Sem `--force`, um timeout **não** derruba o daemon: o estado de draining é removido, `daemon.json` é preservado e o processo volta a coletar/claimar. O drain é reversível e nunca cria/remove `.aiw/PAUSE`.
+- `defaults.drain_timeout` (duração > 0 e <= 1h) define o prazo padrão do drain. No `restart` ele afeta apenas o drain; a espera de heartbeat do novo daemon continua em 15m quando não há `--timeout` explícito. Um `--drain-timeout` explícito do processo antigo é preservado pelo restart; sem ele, o novo daemon lê `defaults.drain_timeout`.
+- Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada). `daemon.draining` publica `timeout` e `timeout_origin` (`flag`/`config`/`default`), derivando o prazo de `deadline_at - requested_at` para estados antigos.
 - `--drain-poll` (default `1s`) controla a latência de detecção do drain; o menor passo atômico continua sendo o estágio.
 - `aiw daemon pause` apenas deixa o daemon idle; `aiw daemon stop` encerra o processo. Para aplicar uma nova configuração, use `aiw daemon restart` (aplica o config atual) ou `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`).
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
@@ -563,7 +564,7 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - Nunca abre prompt; gates humanos pausam a tarefa e liberam o slot.
 - `aiw daemon pause` ativa o **modo idle**: o daemon para de coletar, mantém `/status`, `/healthz` e webhooks vivos e volta sozinho quando `aiw daemon unpause` (ou `aiw resume --all`) remove `.aiw/PAUSE`. `aiw daemon pause` não encerra o processo; para encerrar use `aiw daemon stop`.
 - Tarefas `paused`/`needs_input` ficam fora da fila até `resume` ou mudança de conteúdo. Exceção: runs `delivery.merge: delegated` em `pr_review`/`auto_merge_enabled` avançam pela passagem periódica do daemon (respeitando pausa global, drain, `PAUSE` da run e `aiw:hold`).
-- SIGINT para de coletar e pausa cada run no próximo boundary de estágio; o run fica `paused`, o claim é liberado e o daemon encerra. `--drain-timeout` limita estágios longos e o segundo SIGINT força o cancelamento. SIGTERM é cancelamento imediato (usado por `--force`).
+- SIGINT para de coletar e pausa cada run no próximo boundary de estágio; o run fica `paused`, o claim é liberado e o daemon encerra. `--drain-timeout` limita estágios longos com precedência `flag > defaults.drain_timeout > 5m`; um valor `0` explícito cancela imediatamente. `aiw daemon start` não expõe a flag e o processo filho lê `defaults.drain_timeout`. O segundo SIGINT força o cancelamento; SIGTERM é cancelamento imediato (usado por `--force`).
 - `--pause-poll` (default 10s) controla a checagem da pausa global no `work` e no idle do daemon.
 - **Webhooks GitHub** (`--webhook-addr`): o endpoint `/webhooks/github` valida HMAC (`X-Hub-Signature-256`), deduplica por `X-GitHub-Delivery`, responde 202 e acorda o ciclo do daemon. O payload não vira task direto: o daemon reconsulta a issue via `gh`. Use HTTPS/reverse proxy ou túnel em dev; o polling continua como fallback. Requer `webhook_secret_env` (default `GITHUB_WEBHOOK_SECRET`).
 
@@ -640,7 +641,7 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
   - CLI `aiw resume <run-id>` continua bloqueado e síncrono: use `aiw daemon unpause` (ou `aiw resume --all`, que é síncrono e explícito);
   - `aiw resume --all` remove a pausa global e retoma no CLI; a operação assíncrona `resume_all` não limpa mais a pausa.
 - `aiw daemon pause` → processo vivo, idle; `aiw daemon stop` → encerra o processo com drain. São comandos diferentes (o `stop` foi introduzido pela issue #23/#29).
-- Em `work`/`daemon`, o **primeiro SIGINT** drena: para de enfileirar, termina o estágio atual e pausa a run antes do próximo; `--drain-timeout` (default 5m) limita estágios longos.
+- Em `work`/`daemon`, o **primeiro SIGINT** drena: para de enfileirar, termina o estágio atual e pausa a run antes do próximo; `--drain-timeout` (`defaults.drain_timeout`; 5m sem o campo) limita estágios longos.
 - **Segundo SIGINT** ou timeout força o cancelamento; runs canceladas podem ser retomadas com `aiw resume`.
 - Tarefas ainda não iniciadas permanecem no inbox/fila.
 
@@ -788,6 +789,7 @@ defaults:
   workers: 2
   control_workers: 1
   claim_ttl: 2h
+  # drain_timeout: 10m   # >0 e <=1h; stop/SIGINT 5m, restart 15m sem o campo
 
 stages:
   intake:       {engine: claude}
@@ -929,7 +931,7 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
   incluindo `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count` e `delivery.external_review_bots` (lista de logins),
-  `defaults.workers/budget_usd/timeout/max_*`/`claim_ttl`,
+  `defaults.workers/budget_usd/timeout/drain_timeout/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` e
   `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`,

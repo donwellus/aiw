@@ -24,12 +24,14 @@ var ErrInProgress = errors.New("já existe stop/restart em andamento")
 
 // State é o conteúdo de draining.json.
 type State struct {
-	RequestID    string    `json:"request_id,omitempty"`
-	PID          int       `json:"pid,omitempty"`
-	RequesterPID int       `json:"requester_pid,omitempty"`
-	RequestedAt  time.Time `json:"requested_at"`
-	DeadlineAt   time.Time `json:"deadline_at,omitempty"`
-	Reason       string    `json:"reason,omitempty"`
+	RequestID     string    `json:"request_id,omitempty"`
+	PID           int       `json:"pid,omitempty"`
+	RequesterPID  int       `json:"requester_pid,omitempty"`
+	RequestedAt   time.Time `json:"requested_at"`
+	DeadlineAt    time.Time `json:"deadline_at,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	Timeout       string    `json:"timeout,omitempty"`
+	TimeoutOrigin string    `json:"timeout_origin,omitempty"`
 }
 
 func controlDir(dataDir string) string {

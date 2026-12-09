@@ -60,6 +60,8 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			resolvedDrainTimeout, _ := resolveDrainTimeout(
+				cmd.Flags().Changed("drain-timeout"), drainTimeout, cfg)
 			sourceName, err = cfg.SourceAlias(sourceName)
 			if err != nil {
 				return err
@@ -91,7 +93,7 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 			}
 			run := runner.New(cfg, store, p)
 
-			drain, ctx := newDrainState(drainTimeout)
+			drain, ctx := newDrainState(resolvedDrainTimeout)
 			defer drain.Close()
 			stopWatch := pause.Watch(ctx, cfg.DataDir(), pausePoll, drain.Pause)
 			defer stopWatch()
@@ -199,7 +201,7 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().IntVar(&maxTasks, "max-tasks", 0, "máximo de tarefas a processar nesta execução")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "saída JSONL por tarefa")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "apenas lista as tarefas elegíveis")
-	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 5*time.Minute, "tempo máximo para drenar runs em andamento após SIGINT")
+	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 0, "tempo máximo para drenar runs após SIGINT (default: defaults.drain_timeout; 5m sem o campo)")
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global")
 	return cmd
 }

@@ -7,6 +7,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/daemonstop"
+	"github.com/donwellus/aiw/internal/draining"
 )
 
 type drainState struct {
@@ -74,4 +78,33 @@ func (d *drainState) Close() {
 		signal.Stop(d.term)
 		d.cancel()
 	})
+}
+
+// resolveDrainTimeout resolve --drain-timeout: flag informada (inclusive 0)
+// > defaults.drain_timeout > 5m.
+func resolveDrainTimeout(changed bool, flagValue time.Duration, cfg *config.Config) (time.Duration, string) {
+	if cfg == nil {
+		return draining.ResolveTimeout(flagValue, changed, 0, false, daemonstop.DefaultTimeout)
+	}
+	configured, configuredSet := cfg.Defaults.DrainTimeoutValue()
+	return draining.ResolveTimeout(flagValue, changed, configured, configuredSet, daemonstop.DefaultTimeout)
+}
+
+// drainEventMeta mantém reason/requester_pid e acrescenta timeout/origem.
+// Estado antigo sem Timeout deriva o prazo de DeadlineAt - RequestedAt.
+func drainEventMeta(state draining.State) map[string]any {
+	meta := map[string]any{
+		"reason":        state.Reason,
+		"requester_pid": state.RequesterPID,
+	}
+	switch {
+	case state.Timeout != "":
+		meta["timeout"] = state.Timeout
+	case !state.DeadlineAt.IsZero() && !state.RequestedAt.IsZero():
+		meta["timeout"] = state.DeadlineAt.Sub(state.RequestedAt).String()
+	}
+	if state.TimeoutOrigin != "" {
+		meta["timeout_origin"] = state.TimeoutOrigin
+	}
+	return meta
 }

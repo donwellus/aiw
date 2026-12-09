@@ -263,3 +263,126 @@ func runGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v: %s", args, err, stderr.String())
 	}
 }
+
+func setDrainTimeout(cfg *config.Config, value time.Duration) {
+	duration := config.Duration(value)
+	cfg.Defaults.DrainTimeout = &duration
+}
+
+func TestResolveTimeoutPrecedence(t *testing.T) {
+	cases := []struct {
+		name       string
+		explicit   time.Duration
+		configured time.Duration
+		configSet  bool
+		want       time.Duration
+		wantOrigin string
+	}{
+		{name: "default", want: DefaultTimeout, wantOrigin: draining.OriginDefault},
+		{name: "config", configured: 10 * time.Minute, configSet: true, want: 10 * time.Minute, wantOrigin: draining.OriginConfig},
+		{name: "flag vence config", explicit: 2 * time.Minute, configured: 10 * time.Minute, configSet: true, want: 2 * time.Minute, wantOrigin: draining.OriginFlag},
+		{name: "zero cai em config", configured: 10 * time.Minute, configSet: true, want: 10 * time.Minute, wantOrigin: draining.OriginConfig},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			if tc.configSet {
+				setDrainTimeout(cfg, tc.configured)
+			}
+			got, origin := resolveTimeout(cfg, Options{Timeout: tc.explicit})
+			if got != tc.want || origin != tc.wantOrigin {
+				t.Fatalf("(%s, %s), quer (%s, %s)", got, origin, tc.want, tc.wantOrigin)
+			}
+		})
+	}
+}
+
+func waitDrainState(t *testing.T, cfg *config.Config) draining.State {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if state, ok := draining.Read(cfg.DataDir()); ok {
+			return state
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("draining.json não foi criado")
+	return draining.State{}
+}
+
+type stopOutcome struct {
+	result *Result
+	err    error
+}
+
+func TestStopUsesConfigTimeout(t *testing.T) {
+	cfg := testConfig(t)
+	setDrainTimeout(cfg, 300*time.Millisecond)
+	proc := startProcess(t, "sleep", "60")
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	done := make(chan stopOutcome, 1)
+	go func() {
+		result, err := Stop(context.Background(), cfg, Options{})
+		done <- stopOutcome{result: result, err: err}
+	}()
+
+	state := waitDrainState(t, cfg)
+	if state.Timeout != "300ms" || state.TimeoutOrigin != draining.OriginConfig {
+		t.Fatalf("timeout = %q origin = %q", state.Timeout, state.TimeoutOrigin)
+	}
+
+	select {
+	case got := <-done:
+		if got.err == nil || !strings.Contains(got.err.Error(), "300ms") {
+			t.Fatalf("erro = %v", got.err)
+		}
+		if got.result == nil || !got.result.TimedOut {
+			t.Fatalf("result = %+v", got.result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop não retornou")
+	}
+	if !processAlive(proc.Process.Pid) {
+		t.Fatal("processo deveria continuar vivo após timeout")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining deveria ser removido no timeout")
+	}
+}
+
+func TestStopFlagBeatsConfig(t *testing.T) {
+	cfg := testConfig(t)
+	setDrainTimeout(cfg, 10*time.Minute)
+	proc := startProcess(t, "sleep", "60")
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	done := make(chan stopOutcome, 1)
+	go func() {
+		result, err := Stop(context.Background(), cfg, Options{Timeout: 200 * time.Millisecond})
+		done <- stopOutcome{result: result, err: err}
+	}()
+
+	state := waitDrainState(t, cfg)
+	if state.Timeout != "200ms" || state.TimeoutOrigin != draining.OriginFlag {
+		t.Fatalf("timeout = %q origin = %q", state.Timeout, state.TimeoutOrigin)
+	}
+
+	select {
+	case got := <-done:
+		if got.err == nil || !strings.Contains(got.err.Error(), "200ms") || strings.Contains(got.err.Error(), "10m0s") {
+			t.Fatalf("erro = %v", got.err)
+		}
+		if got.result == nil || !got.result.TimedOut {
+			t.Fatalf("result = %+v", got.result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop não retornou")
+	}
+	if !processAlive(proc.Process.Pid) {
+		t.Fatal("processo deveria continuar vivo após timeout")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining deveria ser removido no timeout")
+	}
+}
