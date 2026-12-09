@@ -150,10 +150,44 @@ RISK: LOW
 		if strings.Contains(req.Prompt, "force-conflict") {
 			return Result{Output: "DECISION: CONFLICT\nREPLY: conflito de escopo\nDETAILS: o pedido muda a spec\n"}, nil
 		}
-		return Result{Output: "DECISION: NO_ACTION\nREPLY: feedback já atendido\nDETAILS: sem mudança necessária\n"}, nil
+		ids := externalPromptFeedbackIDs(req.Prompt)
+		if len(ids) == 0 {
+			return Result{Output: "DECISION: NO_ACTION\nREPLY: feedback já atendido\nDETAILS: sem mudança necessária\n"}, nil
+		}
+		var builder strings.Builder
+		builder.WriteString("DECISION: NO_ACTION\nREPLY: feedback já atendido\n")
+		for _, id := range ids {
+			fmt.Fprintf(&builder, "ITEM_REPLY: %s | DEFENDED | já atendido; sem mudança necessária\n", id)
+		}
+		builder.WriteString("DETAILS: sem mudança necessária\n")
+		return Result{Output: builder.String()}, nil
 	default:
 		return Result{Output: "ok (fake)\n"}, nil
 	}
+}
+
+// externalPromptFeedbackIDs extrai os IDs dos cabeçalhos
+// `### <id> — ...` do feedback externo enviado ao corretor.
+func externalPromptFeedbackIDs(prompt string) []string {
+	seen := map[string]bool{}
+	ids := make([]string, 0)
+	for _, raw := range strings.Split(prompt, "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "### ") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimPrefix(line, "### "))
+		if len(fields) == 0 {
+			continue
+		}
+		id := strings.TrimSpace(fields[0])
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func writeFakePRArtifact(workdir, raw string) error {

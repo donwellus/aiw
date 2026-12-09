@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -185,23 +186,30 @@ func (r *Reviewer) ReadPullRequestReview(ctx context.Context, pr source.PullRequ
 		if thread.IsResolved || thread.IsOutdated {
 			continue
 		}
-		for _, entry := range thread.Comments.Nodes {
-			if !actionableBody(entry.Body) {
-				continue
-			}
-			review.Feedback = append(review.Feedback, source.PullRequestFeedback{
-				ID:        "thread-comment:" + entry.ID,
-				ThreadID:  thread.ID,
-				Kind:      "review_thread",
-				Author:    entry.Author.Login,
-				IsBot:     isBotActor(entry.Author),
-				Body:      strings.TrimSpace(entry.Body),
-				Path:      entry.Path,
-				Line:      entry.Line,
-				URL:       entry.URL,
-				CreatedAt: parseGitHubTime(entry.CreatedAt),
-			})
+		comments := append([]gqlComment(nil), thread.Comments.Nodes...)
+		sort.SliceStable(comments, func(i, j int) bool {
+			return parseGitHubTime(comments[i].CreatedAt).Before(parseGitHubTime(comments[j].CreatedAt))
+		})
+		if len(comments) == 0 {
+			continue
 		}
+		last := comments[len(comments)-1]
+		if !actionableBody(last.Body) {
+			continue
+		}
+		path, line := threadPathLine(comments, last)
+		review.Feedback = append(review.Feedback, source.PullRequestFeedback{
+			ID:        "thread-comment:" + last.ID,
+			ThreadID:  thread.ID,
+			Kind:      "review_thread",
+			Author:    last.Author.Login,
+			IsBot:     isBotActor(last.Author),
+			Body:      threadConversation(comments),
+			Path:      path,
+			Line:      line,
+			URL:       last.URL,
+			CreatedAt: parseGitHubTime(last.CreatedAt),
+		})
 	}
 	for _, entry := range item.Comments.Nodes {
 		if !actionableBody(entry.Body) {
@@ -262,6 +270,43 @@ func (r *Reviewer) ownerRepo(pr source.PullRequest) (string, string, error) {
 func actionableBody(body string) bool {
 	body = strings.TrimSpace(body)
 	return body != "" && !strings.Contains(body, source.ExternalReplyMarker)
+}
+
+// threadConversation formata a conversa inteira da thread, em ordem
+// cronológica, com o login do autor e um rótulo explícito para respostas do
+// aiw. O marcador HTML de resposta não aparece no texto entregue ao corretor.
+func threadConversation(comments []gqlComment) string {
+	entries := make([]string, 0, len(comments))
+	for _, comment := range comments {
+		body := strings.TrimSpace(strings.ReplaceAll(comment.Body, source.ExternalReplyMarker, ""))
+		if body == "" {
+			continue
+		}
+		login := strings.TrimSpace(comment.Author.Login)
+		if login == "" {
+			login = "desconhecido"
+		}
+		prefix := login + ":"
+		if strings.Contains(comment.Body, source.ExternalReplyMarker) {
+			prefix = "[resposta do aiw] " + login + ":"
+		}
+		entries = append(entries, prefix+"\n"+body)
+	}
+	return strings.Join(entries, "\n\n")
+}
+
+// threadPathLine usa o path/line do comentário que dispara a pendência e, se
+// ele não os tiver, herda do primeiro comentário da thread que tenha ambos.
+func threadPathLine(comments []gqlComment, last gqlComment) (string, int) {
+	if last.Path != "" && last.Line > 0 {
+		return last.Path, last.Line
+	}
+	for _, comment := range comments {
+		if comment.Path != "" && comment.Line > 0 {
+			return comment.Path, comment.Line
+		}
+	}
+	return last.Path, last.Line
 }
 
 // isBotActor identifica autores bot pelo tipo GraphQL ou pelo sufixo `[bot]`,

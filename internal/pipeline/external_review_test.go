@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,7 +193,7 @@ func externalReviewFixture(t *testing.T, runID, sourceName, reviewJSON string) (
 	cfg.Delivery.RequireCI = boolPtr(false)
 
 	fixer := filepath.Join(t.TempDir(), "fixer.sh")
-	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
 	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +348,17 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	if strings.TrimSpace(remoteSHA) != localHead {
 		t.Fatalf("head remoto = %q, esperado %q", strings.TrimSpace(remoteSHA), localHead)
 	}
+	if !ghLogContains(t, logPath, "Corrigido em "+localHead+".") {
+		t.Fatalf("resposta FIXED sem o SHA da rodada:\n%s", readMaybe(logPath))
+	}
+	for _, login := range []string{"bia", "ana", "caio"} {
+		if !ghLogContains(t, logPath, "--add-reviewer "+login) {
+			t.Fatalf("pedido de nova revisão ausente para %q:\n%s", login, readMaybe(logPath))
+		}
+	}
+	if count := strings.Count(readMaybe(logPath), "pr edit"); count != 1 {
+		t.Fatalf("gh pr edit chamado %d vez(es); esperado um lote por rodada:\n%s", count, readMaybe(logPath))
+	}
 
 	if err := os.WriteFile(reviewFile, []byte(externalReviewApprovedFixture), 0o644); err != nil {
 		t.Fatal(err)
@@ -454,6 +466,67 @@ func TestExternalReviewConflictResumesNextRound(t *testing.T) {
 		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
 	}
 	assertIDs(t, loaded.ExternalReview.PendingDecision, wantPending)
+}
+
+func TestExternalReviewFixedFailsWhenSHAUnavailable(t *testing.T) {
+	p, cfg, run, _, logPath, _ := externalReviewFixture(t, "run-external-sha-fail", "linear", externalReviewFeedbackFixture)
+	sentinel := filepath.Join(t.TempDir(), "sha-fail")
+	t.Setenv("AIW_SHA_FAIL_SENTINEL", sentinel)
+
+	fixer := filepath.Join(t.TempDir(), "sha-fixer.sh")
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\ntouch \"$AIW_SHA_FAIL_SENTINEL\"\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
+	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["sha-fixer"] = config.EngineConfig{Driver: "exec", Command: []string{fixer}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "sha-fixer"}}
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapperDir := t.TempDir()
+	wrapper := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"rev-parse\" ] && [ \"$2\" = \"HEAD\" ] && [ -e \"$AIW_SHA_FAIL_SENTINEL\" ]; then\n  echo 'falha simulada de SHA' >&2\n  exit 1\nfi\nexec %q \"$@\"\n", realGit)
+	if err := os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	originalHead := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+	remoteBefore, err := worktreeRemoteSHA(t, filepath.Join(cfg.Root, "demo"), "origin", run.Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume = %v; esperado ErrDeliveryPending", err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("falha de SHA não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
+	}
+	log := readMaybe(logPath)
+	for _, unwanted := range []string{"addPullRequestReviewThreadReply", "pr comment", "pr edit"} {
+		if strings.Contains(log, unwanted) {
+			t.Fatalf("falha de SHA não pode publicar (%q):\n%s", unwanted, log)
+		}
+	}
+	if err := os.Remove(sentinel); err != nil {
+		t.Fatal(err)
+	}
+	remoteSHA, remoteErr := worktreeRemoteSHA(t, filepath.Join(cfg.Root, "demo"), "origin", loaded.Branch)
+	if remoteErr != nil {
+		t.Fatal(remoteErr)
+	}
+	if strings.TrimSpace(remoteSHA) != strings.TrimSpace(remoteBefore) {
+		t.Fatalf("head remoto = %q; esperado inalterado %q", strings.TrimSpace(remoteSHA), strings.TrimSpace(remoteBefore))
+	}
+	// O commit local da correção existe, mas não foi empurrado.
+	if head := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD")); head == originalHead {
+		t.Fatalf("commit da correção deveria existir localmente antes da falha de SHA")
+	}
 }
 
 func TestExternalReviewRequireLinearBlocksUntilApproved(t *testing.T) {

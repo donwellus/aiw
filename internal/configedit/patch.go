@@ -71,6 +71,15 @@ func ParseSetArg(cfg *config.Config, raw string) (string, any, error) {
 		} else {
 			value = list
 		}
+	case kindStringMap:
+		var mapping map[string]string
+		if err := json.Unmarshal([]byte(text), &mapping); err == nil {
+			value = mapping
+		} else if err := yaml.Unmarshal([]byte(text), &mapping); err != nil {
+			return "", nil, fmt.Errorf("%s: esperado mapa login→comando", path)
+		} else {
+			value = mapping
+		}
 	}
 	normalized, err := normalizeValue(spec, value)
 	if err != nil {
@@ -152,6 +161,12 @@ func canonicalToNode(spec fieldSpec, value any) (*yaml.Node, error) {
 		default:
 			return nil, fmt.Errorf("%s: esperado auto ou lista de logins", spec.path)
 		}
+	case kindStringMap:
+		mapping, err := toStringMap(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		return stringMapNode(mapping), nil
 	}
 	return nil, fmt.Errorf("%s: tipo desconhecido", spec.path)
 }
@@ -164,6 +179,41 @@ func reviewersSequenceNode(logins []string) *yaml.Node {
 	node := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 	for _, login := range logins {
 		node.Content = append(node.Content, scalarNode("!!str", login))
+	}
+	return node
+}
+
+func toStringMap(value any) (map[string]string, error) {
+	switch v := value.(type) {
+	case map[string]string:
+		return v, nil
+	case map[string]any:
+		out := make(map[string]string, len(v))
+		for key, item := range v {
+			text, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("esperado mapa login→comando")
+			}
+			out[key] = text
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("esperado mapa login→comando")
+	}
+}
+
+func stringMapNode(mapping map[string]string) *yaml.Node {
+	keys := make([]string, 0, len(mapping))
+	for key := range mapping {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	node := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, key := range keys {
+		node.Content = append(node.Content,
+			scalarNode("!!str", key),
+			scalarNode("!!str", mapping[key]),
+		)
 	}
 	return node
 }
