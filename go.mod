@@ -3,6 +3,7 @@ module github.com/donwellus/aiw
 go 1.26.11
 
 require (
+	github.com/rivo/uniseg v0.4.7
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
 	go.opentelemetry.io/otel v1.48.0

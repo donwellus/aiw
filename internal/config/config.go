@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -129,30 +130,31 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type DeliveryConfig struct {
-	Mode               string          `yaml:"mode"` // auto|pr|local|none
-	PR                 *bool           `yaml:"pr"`
-	Merge              string          `yaml:"merge"`
-	Method             string          `yaml:"method"`
-	PRMeta             string          `yaml:"pr_meta"`       // fixed|agent
-	BranchPrefix       string          `yaml:"branch_prefix"` // aiw|type
-	RequireCI          *bool           `yaml:"require_ci"`
-	RequiredChecks     []string        `yaml:"required_checks"`
-	CITimeout          Duration        `yaml:"ci_timeout"`
-	CIPollInterval     Duration        `yaml:"ci_poll_interval"`
-	MaxFixRounds       int             `yaml:"max_fix_rounds"`
-	CIFix              *bool           `yaml:"ci_fix"`
-	CIFixChecks        []string        `yaml:"ci_fix_checks"`
-	CIFixTestFiles     []string        `yaml:"ci_fix_test_files"`
-	MaxCIFixRounds     int             `yaml:"max_ci_fix_rounds"`
-	MergeConcurrency   int             `yaml:"merge_concurrency"`
-	ExternalReview     string          `yaml:"external_review"`
-	ExternalReply      string          `yaml:"external_reply"`
-	ExternalReviewBots []string        `yaml:"external_review_bots"`
-	ResolveConflicts   string          `yaml:"resolve_conflicts"`
-	ConflictMaxRounds  int             `yaml:"conflict_max_rounds"`
-	ResumePolicy       string          `yaml:"resume_policy"`
-	Reviewers          ReviewersConfig `yaml:"reviewers"`
-	ReviewersCount     int             `yaml:"reviewers_count"`
+	Mode                      string            `yaml:"mode"` // auto|pr|local|none
+	PR                        *bool             `yaml:"pr"`
+	Merge                     string            `yaml:"merge"`
+	Method                    string            `yaml:"method"`
+	PRMeta                    string            `yaml:"pr_meta"`       // fixed|agent
+	BranchPrefix              string            `yaml:"branch_prefix"` // aiw|type
+	RequireCI                 *bool             `yaml:"require_ci"`
+	RequiredChecks            []string          `yaml:"required_checks"`
+	CITimeout                 Duration          `yaml:"ci_timeout"`
+	CIPollInterval            Duration          `yaml:"ci_poll_interval"`
+	MaxFixRounds              int               `yaml:"max_fix_rounds"`
+	CIFix                     *bool             `yaml:"ci_fix"`
+	CIFixChecks               []string          `yaml:"ci_fix_checks"`
+	CIFixTestFiles            []string          `yaml:"ci_fix_test_files"`
+	MaxCIFixRounds            int               `yaml:"max_ci_fix_rounds"`
+	MergeConcurrency          int               `yaml:"merge_concurrency"`
+	ExternalReview            string            `yaml:"external_review"`
+	ExternalReply             string            `yaml:"external_reply"`
+	ExternalReviewBots        []string          `yaml:"external_review_bots"`
+	ExternalReviewBotCommands map[string]string `yaml:"external_review_bot_commands"`
+	ResolveConflicts          string            `yaml:"resolve_conflicts"`
+	ConflictMaxRounds         int               `yaml:"conflict_max_rounds"`
+	ResumePolicy              string            `yaml:"resume_policy"`
+	Reviewers                 ReviewersConfig   `yaml:"reviewers"`
+	ReviewersCount            int               `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery manual e
 	// delegated. nil usa o default de 5m; 0 explícito desliga os dois.
 	PollInterval *Duration `yaml:"poll_interval"`
@@ -256,6 +258,80 @@ func NormalizeReviewersList(logins []string) ([]string, error) {
 		out = append(out, trimmed)
 	}
 	return out, nil
+}
+
+// NormalizeExternalReviewBotCommands valida e normaliza o mapa login -> comando
+// de re-review. O erro não inclui o path; o chamador prefixa com
+// "delivery.external_review_bot_commands".
+//
+// Mapas Go não preservam ordem. Para que o dedupe case-insensitive seja
+// determinístico, as chaves aparadas são ordenadas byte a byte antes do dedupe;
+// a grafia escolhida é a da chave que ordena primeiro, não necessariamente a
+// primeira ocorrência textual do YAML.
+func NormalizeExternalReviewBotCommands(commands map[string]string) (map[string]string, error) {
+	out := make(map[string]string, len(commands))
+	if len(commands) == 0 {
+		return out, nil
+	}
+	type entry struct {
+		login   string
+		command string
+	}
+	entries := make([]entry, 0, len(commands))
+	for login, command := range commands {
+		entries = append(entries, entry{
+			login:   strings.TrimSpace(login),
+			command: strings.TrimSpace(command),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].login != entries[j].login {
+			return entries[i].login < entries[j].login
+		}
+		return entries[i].command < entries[j].command
+	})
+	seen := make(map[string]bool, len(entries))
+	for _, item := range entries {
+		if item.login == "" {
+			return nil, fmt.Errorf("login vazio não é permitido")
+		}
+		if item.command == "" {
+			return nil, fmt.Errorf("comando vazio não é permitido para %q", item.login)
+		}
+		if strings.Contains(item.login, "/") {
+			return nil, fmt.Errorf("time %q não é suportado (use apenas logins de usuários)", item.login)
+		}
+		key := strings.ToLower(item.login)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out[item.login] = item.command
+	}
+	return out, nil
+}
+
+// ExternalReviewBotCommand resolve o comando por login de forma
+// case-insensitive e com trim. Retorna false para login sem comando configurado
+// ou comando vazio. Funciona também para mapas montados programaticamente sem
+// passar por Normalize.
+func ExternalReviewBotCommand(commands map[string]string, login string) (string, bool) {
+	login = strings.TrimSpace(login)
+	if len(commands) == 0 || login == "" {
+		return "", false
+	}
+	if command, ok := commands[login]; ok {
+		command = strings.TrimSpace(command)
+		return command, command != ""
+	}
+	for key, command := range commands {
+		if !strings.EqualFold(strings.TrimSpace(key), login) {
+			continue
+		}
+		command = strings.TrimSpace(command)
+		return command, command != ""
+	}
+	return "", false
 }
 
 // ParseReviewersScalar interpreta a forma escalar de delivery.reviewers.
@@ -974,6 +1050,13 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("delivery.external_review_bots: %w", err)
 		}
 		c.Delivery.ExternalReviewBots = bots
+	}
+	if len(c.Delivery.ExternalReviewBotCommands) > 0 {
+		commands, err := NormalizeExternalReviewBotCommands(c.Delivery.ExternalReviewBotCommands)
+		if err != nil {
+			return fmt.Errorf("delivery.external_review_bot_commands: %w", err)
+		}
+		c.Delivery.ExternalReviewBotCommands = commands
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.ResolveConflicts)) {
 	case "auto", "off":

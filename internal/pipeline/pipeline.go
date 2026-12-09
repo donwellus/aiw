@@ -1087,7 +1087,10 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 	for !ok && attempts < p.Cfg.Defaults.MaxTestRetries {
 		attempts++
 		st.Rounds = attempts
-		appendEvent(p.runDir(run), "tests.retry", map[string]any{"attempt": attempts})
+		appendEvent(p.runDir(run), "tests.retry", map[string]any{
+			"attempt": attempts,
+			"stage":   "implement",
+		})
 		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
 		if err := p.implement(ctx, run, trace, feedback, budget); err != nil {
 			return false, err
@@ -1147,6 +1150,46 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 	return ok, log, nil
 }
 
+// testFailureFeedback monta o bloco de feedback com o log da última execução
+// vermelha, truncado no mesmo limite usado por ensureTests.
+func testFailureFeedback(log string) string {
+	return "Os testes falharam após a correção. Corrija os problemas:\n\n" +
+		truncateForPrompt(log, 30000)
+}
+
+// runTestsWithRetry executa os testes e, enquanto falharem e ainda houver
+// tentativa de teste para a rodada de correção, emite tests.retry e chama retry
+// com o log da falha. Retorna o último resultado; ok=false significa tentativas
+// esgotadas. Erros de runTests ou do callback são propagados sem conversão.
+func (p *Pipeline) runTestsWithRetry(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	stage string,
+	round int,
+	retry func(failedLog string) error,
+) (bool, string, error) {
+	attempts := 0
+	for {
+		ok, log, err := p.runTests(ctx, run, trace)
+		if err != nil {
+			return false, "", err
+		}
+		if ok || attempts >= p.Cfg.Defaults.MaxTestRetries {
+			return ok, log, nil
+		}
+		attempts++
+		appendEvent(p.runDir(run), "tests.retry", map[string]any{
+			"attempt": attempts,
+			"stage":   stage,
+			"round":   round,
+		})
+		if err := retry(log); err != nil {
+			return false, log, err
+		}
+	}
+}
+
 func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetry.Trace, st *StageState, budget float64) error {
 	testLog := p.readWork(run, "test.log")
 	if _, err := p.snapshotDiff(run); err != nil {
@@ -1166,7 +1209,10 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 		if err := p.correct(ctx, run, trace, blocking, rounds, budget); err != nil {
 			return err
 		}
-		ok, log, err := p.runTests(ctx, run, trace)
+		ok, log, err := p.runTestsWithRetry(ctx, run, trace, "correct", rounds, func(failedLog string) error {
+			feedback := strings.Join(blocking, "\n") + "\n\n" + testFailureFeedback(failedLog)
+			return p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), rounds, budget)
+		})
 		if err != nil {
 			return err
 		}
@@ -1200,8 +1246,12 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 }
 
 func (p *Pipeline) correct(ctx context.Context, run *RunState, trace telemetry.Trace, blocking []string, round int, budget float64) error {
+	return p.correctWithFeedback(ctx, run, trace, strings.Join(blocking, "\n"), len(blocking), round, budget)
+}
+
+func (p *Pipeline) correctWithFeedback(ctx context.Context, run *RunState, trace telemetry.Trace, feedback string, blockingCount, round int, budget float64) error {
 	data := p.promptData(run)
-	data.Feedback = strings.Join(blocking, "\n")
+	data.Feedback = feedback
 	data.ReviewRound = round
 	data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
 	prompt, err := p.renderPrompt(run, "correct", data)
@@ -1225,7 +1275,7 @@ func (p *Pipeline) correct(ctx context.Context, run *RunState, trace telemetry.T
 		p.writeWork(run, fmt.Sprintf("correction-round-%d.md", round), res.Output+"\n")
 	}
 	p.mirror(run)
-	appendEvent(p.runDir(run), "correction.done", map[string]any{"round": round, "blocking": len(blocking)})
+	appendEvent(p.runDir(run), "correction.done", map[string]any{"round": round, "blocking": blockingCount})
 	return nil
 }
 
