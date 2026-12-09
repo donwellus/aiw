@@ -309,6 +309,21 @@ func TestBuildSpecControlWorkersValidates(t *testing.T) {
 	}
 }
 
+func TestBuildSpecDoesNotEmitDrainTimeout(t *testing.T) {
+	cfg := testConfig()
+	spec, err := buildSpec(cfg, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(spec.Args, " ")
+	if strings.Contains(joined, "--drain-timeout") {
+		t.Fatalf("BuildArgs não deveria emitir --drain-timeout: %v", spec.Args)
+	}
+	if !strings.Contains(joined, "--config") {
+		t.Fatalf("args deveriam preservar --config: %v", spec.Args)
+	}
+}
+
 func TestStartRejectsInvalidCustomPrompt(t *testing.T) {
 	root := t.TempDir()
 	cfg := &config.Config{

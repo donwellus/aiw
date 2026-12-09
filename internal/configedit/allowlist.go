@@ -44,6 +44,7 @@ var defaultsFields = map[string]fieldKind{
 	"max_review_rounds": kindInt,
 	"max_gate_rounds":   kindInt,
 	"claim_ttl":         kindDuration,
+	"drain_timeout":     kindDuration,
 }
 
 var cleanupFields = map[string]fieldKind{

@@ -45,13 +45,10 @@ type Result struct {
 
 func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, error) {
 	started := time.Now()
-	timeout := options.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
 	if err := validateRoot(ctx, cfg); err != nil {
 		return nil, err
 	}
+	timeout, timeoutOrigin := resolveTimeout(cfg, options)
 	lock, err := draining.AcquireLock(cfg.DataDir())
 	if err != nil {
 		return nil, err
@@ -93,12 +90,15 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 		return finishStop(cfg, result, targetPID, nil)
 	}
 
+	requestedAt := time.Now().UTC()
 	state := draining.State{
-		PID:          targetPID,
-		RequesterPID: os.Getpid(),
-		RequestedAt:  time.Now().UTC(),
-		DeadlineAt:   time.Now().UTC().Add(timeout),
-		Reason:       "stop",
+		PID:           targetPID,
+		RequesterPID:  os.Getpid(),
+		RequestedAt:   requestedAt,
+		DeadlineAt:    requestedAt.Add(timeout),
+		Reason:        "stop",
+		Timeout:       timeout.String(),
+		TimeoutOrigin: timeoutOrigin,
 	}
 	if err := draining.Write(cfg.DataDir(), state); err != nil {
 		result.Elapsed = time.Since(started)
@@ -121,7 +121,7 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 	_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
 		Name: daemonevents.EventDrainTimeout,
 		PID:  targetPID,
-		Meta: map[string]any{"timeout": timeout.String(), "reason": "stop"},
+		Meta: map[string]any{"timeout": timeout.String(), "timeout_origin": timeoutOrigin, "reason": "stop"},
 	})
 	result.TimedOut = true
 	result.Elapsed = time.Since(started)
@@ -142,6 +142,13 @@ func finishStop(cfg *config.Config, result *Result, targetPID int, stopErr error
 		return result, rmErr
 	}
 	return result, stopErr
+}
+
+// resolveTimeout aplica flag/override > defaults.drain_timeout > 5m.
+// Options.Timeout <= 0 significa "não informado" nesse caminho.
+func resolveTimeout(cfg *config.Config, options Options) (time.Duration, string) {
+	configured, configuredSet := cfg.Defaults.DrainTimeoutValue()
+	return draining.ResolveTimeout(options.Timeout, options.Timeout > 0, configured, configuredSet, DefaultTimeout)
 }
 
 func validateRoot(ctx context.Context, cfg *config.Config) error {

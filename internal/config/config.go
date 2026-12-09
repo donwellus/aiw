@@ -77,6 +77,9 @@ type Defaults struct {
 	Interval        Duration `yaml:"interval"`
 	ControlWorkers  int      `yaml:"control_workers"`
 	ClaimTTL        Duration `yaml:"claim_ttl"`
+	// DrainTimeout é o prazo do drain do daemon. nil preserva os defaults
+	// distintos por caminho (stop/SIGINT 5m, restart 15m).
+	DrainTimeout *Duration `yaml:"drain_timeout"`
 }
 
 type GateMode string
@@ -284,6 +287,15 @@ func (d DeliveryConfig) PollIntervalValue() time.Duration {
 		return 5 * time.Minute
 	}
 	return d.PollInterval.Std()
+}
+
+// DrainTimeoutValue devolve o prazo de drain configurado e se o campo existe.
+// Ausente preserva o default de cada caminho (stop/SIGINT 5m, restart 15m).
+func (d Defaults) DrainTimeoutValue() (time.Duration, bool) {
+	if d.DrainTimeout == nil {
+		return 0, false
+	}
+	return d.DrainTimeout.Std(), true
 }
 
 // PRMetaValue normaliza delivery.pr_meta. Somente "agent" (case-insensitive,
@@ -902,6 +914,15 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	if c.Defaults.DrainTimeout != nil {
+		value := c.Defaults.DrainTimeout.Std()
+		if value <= 0 {
+			return fmt.Errorf("defaults.drain_timeout precisa ser > 0 (recebido %s)", value)
+		}
+		if value > time.Hour {
+			return fmt.Errorf("defaults.drain_timeout não pode exceder 1h (recebido %s)", value)
+		}
+	}
 	if len(c.Sources) != 1 {
 		return fmt.Errorf("config inválida: esperava exatamente 1 source, encontrados %d", len(c.Sources))
 	}
@@ -1184,6 +1205,7 @@ defaults:
   workers: 2
   interval: 1m
   claim_ttl: 2h
+  # drain_timeout: 10m   # >0 e <=1h; stop/SIGINT 5m, restart 15m sem o campo
 
 stages:
   intake:

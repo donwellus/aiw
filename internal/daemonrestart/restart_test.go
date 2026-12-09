@@ -14,6 +14,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
@@ -605,6 +606,151 @@ func TestRestartTimeoutKeepsOldDaemon(t *testing.T) {
 	}
 	if _, statErr := os.Stat(control.DaemonPath(cfg)); statErr != nil {
 		t.Fatalf("daemon.json deveria ser preservado: %v", statErr)
+	}
+}
+
+func setRestartDrainTimeout(cfg *config.Config, value time.Duration) {
+	duration := config.Duration(value)
+	cfg.Defaults.DrainTimeout = &duration
+}
+
+func TestResolveTimeouts(t *testing.T) {
+	cases := []struct {
+		name          string
+		explicit      time.Duration
+		configured    time.Duration
+		configSet     bool
+		wantDrain     time.Duration
+		wantOrigin    string
+		wantHeartbeat time.Duration
+	}{
+		{
+			name:          "sem flag e sem config",
+			wantDrain:     DefaultTimeout,
+			wantOrigin:    draining.OriginDefault,
+			wantHeartbeat: DefaultTimeout,
+		},
+		{
+			name:          "config afeta só o drain",
+			configured:    10 * time.Minute,
+			configSet:     true,
+			wantDrain:     10 * time.Minute,
+			wantOrigin:    draining.OriginConfig,
+			wantHeartbeat: DefaultTimeout,
+		},
+		{
+			name:          "flag governa drain e heartbeat",
+			explicit:      2 * time.Minute,
+			configured:    10 * time.Minute,
+			configSet:     true,
+			wantDrain:     2 * time.Minute,
+			wantOrigin:    draining.OriginFlag,
+			wantHeartbeat: 2 * time.Minute,
+		},
+		{
+			name:          "flag zero cai em config/default",
+			configured:    10 * time.Minute,
+			configSet:     true,
+			wantDrain:     10 * time.Minute,
+			wantOrigin:    draining.OriginConfig,
+			wantHeartbeat: DefaultTimeout,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := restartTestConfig(t)
+			if tc.configSet {
+				setRestartDrainTimeout(cfg, tc.configured)
+			}
+			drain, origin, heartbeat := resolveTimeouts(cfg, tc.explicit)
+			if drain != tc.wantDrain || origin != tc.wantOrigin || heartbeat != tc.wantHeartbeat {
+				t.Fatalf("drain=(%s,%s) heartbeat=%s, quer (%s,%s) %s",
+					drain, origin, heartbeat, tc.wantDrain, tc.wantOrigin, tc.wantHeartbeat)
+			}
+		})
+	}
+}
+
+func TestBuildRestartPlanDoesNotEmitDrainTimeout(t *testing.T) {
+	cfg := restartTestConfig(t)
+	info := testDaemonInfo("daemon", "--workers", "1")
+
+	plan, err := BuildRestartPlan(cfg, info, daemonstart.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(plan.NewArgs, " "), "--drain-timeout") {
+		t.Fatalf("new_args não deveria conter --drain-timeout: %v", plan.NewArgs)
+	}
+}
+
+func TestRestartUsesConfigDrain(t *testing.T) {
+	cfg := restartTestConfig(t)
+	setRestartDrainTimeout(cfg, 300*time.Millisecond)
+	proc := exec.Command("sleep", "60")
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = proc.Process.Kill()
+		_, _ = proc.Process.Wait()
+	}()
+	info := control.DaemonInfo{
+		PID:       proc.Process.Pid,
+		StartedAt: time.Now().UTC(),
+		Workers:   1,
+		Binary:    "/usr/local/bin/aiw",
+		Args:      []string{"daemon", "--workers", "1"},
+		WorkDir:   cfg.Root,
+	}
+	if err := control.WriteDaemonInfo(cfg, info); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithOptions(cfg, RunOptions{RequestID: "config-drain"})
+	}()
+
+	var drainState draining.State
+	var drainOK bool
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if drainState, drainOK = draining.Read(cfg.DataDir()); drainOK {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !drainOK {
+		t.Fatal("draining.json não foi criado")
+	}
+	if drainState.Timeout != "300ms" || drainState.TimeoutOrigin != draining.OriginConfig {
+		t.Fatalf("timeout = %q origin = %q", drainState.Timeout, drainState.TimeoutOrigin)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "300ms") {
+			t.Fatalf("erro = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunWithOptions não retornou")
+	}
+	if !processAlive(proc.Process.Pid) {
+		t.Fatal("daemon antigo deveria continuar vivo")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining deveria ser removido no timeout")
+	}
+	if state, ok := Latest(cfg); !ok || state.Status != "failed" {
+		t.Fatalf("state = %+v ok=%v", state, ok)
+	}
+	events, err := os.ReadFile(daemonevents.Path(cfg))
+	if err != nil {
+		t.Fatalf("lendo eventos: %v", err)
+	}
+	if !strings.Contains(string(events), `"timeout_origin":"config"`) {
+		t.Fatalf("evento sem origem config: %s", events)
 	}
 }
 

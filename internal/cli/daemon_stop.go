@@ -33,6 +33,6 @@ func newDaemonStopCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "encerra imediatamente sem aguardar o drain (SIGTERM e SIGKILL após carência)")
-	cmd.Flags().DurationVar(&timeout, "timeout", daemonstop.DefaultTimeout, "tempo máximo para drenar; sem --force o timeout mantém o daemon vivo")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "tempo máximo para drenar; sem a flag usa defaults.drain_timeout e, sem o campo, 5m; sem --force o timeout mantém o daemon vivo")
 	return cmd
 }
