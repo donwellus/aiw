@@ -101,8 +101,36 @@ func TestReportCommandWidth(t *testing.T) {
 			t.Fatalf("width %d: esperava header + tarefa, obtive %d:\n%s", width, len(lines), out)
 		}
 		for _, line := range lines {
-			if got := runeLen(line); got != width {
-				t.Fatalf("width %d: linha com %d runas: %q", width, got, line)
+			if got := displayWidth(line); got != width {
+				t.Fatalf("width %d: linha com %d células: %q", width, got, line)
+			}
+		}
+	}
+}
+
+func TestReportCommandEmojiWidth(t *testing.T) {
+	root := seedReportRoot(t)
+	store, err := state.Open(filepath.Join(root, ".aiw", "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{
+		ID:        "140",
+		Source:    "github",
+		Title:     "Proposta: aprovação de comentários não confiáveis por reações 👍👇 👨‍👩‍👧 漢字",
+		Status:    "running",
+		UpdatedAt: time.Date(2026, 12, 9, 15, 9, 51, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{80, 120} {
+		out, err := executeRoot(t, "--root", root, "report", "--width", strconv.Itoa(width))
+		if err != nil {
+			t.Fatalf("report --width %d falhou: %v\n%s", width, err, out)
+		}
+		for _, line := range reportTaskLines(t, out) {
+			if got := displayWidth(line); got != width {
+				t.Fatalf("width %d: linha com %d células: %q", width, got, line)
 			}
 		}
 	}
@@ -116,8 +144,8 @@ func TestReportCommandWidthFromColumns(t *testing.T) {
 		t.Fatalf("report falhou: %v\n%s", err, out)
 	}
 	for _, line := range reportTaskLines(t, out) {
-		if got := runeLen(line); got != 137 {
-			t.Fatalf("COLUMNS=137: linha com %d runas: %q", got, line)
+		if got := displayWidth(line); got != 137 {
+			t.Fatalf("COLUMNS=137: linha com %d células: %q", got, line)
 		}
 	}
 
@@ -127,8 +155,8 @@ func TestReportCommandWidthFromColumns(t *testing.T) {
 		t.Fatalf("report falhou: %v\n%s", err, out)
 	}
 	for _, line := range reportTaskLines(t, out) {
-		if got := runeLen(line); got != 120 {
-			t.Fatalf("fallback: linha com %d runas: %q", got, line)
+		if got := displayWidth(line); got != 120 {
+			t.Fatalf("fallback: linha com %d células: %q", got, line)
 		}
 	}
 }

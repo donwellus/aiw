@@ -295,8 +295,9 @@ aiw_daemon_restart {confirm: true}
   ainda pode exibir o aviso persistido.
 - Allowlist: `delivery.*` operacional (exceto `delivery.mode`), incluindo
   `delivery.reviewers` (escalar `auto` ou lista de logins),
-  `delivery.reviewers_count` e `delivery.external_review_bots` (lista de logins
-  de bots de review),
+  `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
+  de bots de review) e `delivery.external_review_bot_commands` (mapa
+  login→comando de re-review),
   `defaults.workers/budget_usd/timeout/drain_timeout/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
@@ -653,10 +654,34 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   review externo. Com codebase GitHub, `aiw doctor` mostra
   `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa sobre `gh`
   ausente/desautenticado/sem permissão.
-- Uma rodada de review externo responde cada item em thread na própria thread e
-  agrupa os itens sem thread em **um único** comentário de topo, citando os IDs.
-  O corretor pode responder por item com `ITEM_REPLY: <id> | <texto>`; o `REPLY`
-  global é o fallback e a `DECISION` continua única.
+- Uma rodada de review externo trata a thread como conversa: cada thread aberta e
+  não desatualizada vira **um único** item com todos os comentários em ordem,
+  incluindo respostas anteriores do aiw com o rótulo `[resposta do aiw]`. Resposta
+  do aiw por último encerra a pendência; réplica externa posterior reabre com o ID
+  do último comentário.
+- O corretor responde por item com
+  `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED`
+  publicam; `SKIP` fica em silêncio e marca o item como processado; item sem
+  `ITEM_REPLY` não recebe resposta e continua pendente. `FIXED` recebe
+  `Corrigido em <sha>` após o push; `DEFENDED` não recebe SHA. O `REPLY` global
+  deixou de ser fallback e, quando usado, é apenas cabeçalho do comentário
+  agregado de itens sem thread publicáveis. A `DECISION` continua única e governa
+  testes/commit/push/conflito.
+- Depois de `FIXED` com push, o aiw pede nova revisão aos autores de itens `FIXED`
+  desta rodada: humanos via `gh pr edit --add-reviewer` em lote; bots via comando
+  configurado em `delivery.external_review_bot_commands` como comentário de topo.
+  Bot sem comando gera aviso e evento `external_review.rereview` (`status=skipped`),
+  nunca bloqueando a entrega. O coordenador configura o mapa pelo fluxo
+  `config_preview`/`config_apply`.
+- Com `external_reply: auto`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de
+  `max_fix_rounds` também respondem no PR, deixando explícito que o ponto
+  aguarda decisão humana; `auto_unless_conflict` (padrão) e `never` não publicam
+  nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
+  reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
+  conflito/limite **não** marcam: os itens voltam no próximo `resume`. Os itens
+  pendentes de decisão humana ficam em `run.external_review.pending_decision`
+  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
+  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em
@@ -674,10 +699,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   uma vez por PR, exclui autor/bots e desempata por login ascendente.
 - `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou
   `auto count=N exemplos=...`; seleção inconclusiva é aviso, nunca falha.
-  `delivery.reviewers`, `delivery.reviewers_count` e
-  `delivery.external_review_bots` são editáveis pelo fluxo
-  `config_preview`/`config_apply`, inclusive o escalar `auto` e as listas de
-  logins.
+  `delivery.reviewers`, `delivery.reviewers_count`,
+  `delivery.external_review_bots` e `delivery.external_review_bot_commands` são
+  editáveis pelo fluxo `config_preview`/`config_apply`, inclusive o escalar
+  `auto`, as listas de logins e o mapa login→comando de re-review de bots.
 - `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `aiw_config_preview` → confirmação humana → `aiw_config_apply` (com o

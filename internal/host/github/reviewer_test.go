@@ -141,6 +141,11 @@ func TestReviewerReadFiltersIDsAndDecision(t *testing.T) {
 	if review.Feedback[1].ID != "thread-comment:C_external" || review.Feedback[1].ThreadID != "THREAD_open" || review.Feedback[1].Path != "a.go" || review.Feedback[1].Line != 10 {
 		t.Fatalf("thread inesperada: %+v", review.Feedback[1])
 	}
+	if body := review.Feedback[1].Body; !strings.Contains(body, "[resposta do aiw] bot:") ||
+		!strings.Contains(body, "ana:") || !strings.Contains(body, "Cubra o caso de timeout.") ||
+		strings.Contains(body, source.ExternalReplyMarker) {
+		t.Fatalf("conversa da thread inesperada:\n%s", body)
+	}
 	if review.Feedback[2].ID != "pr-comment:IC_external" || review.Feedback[2].Author != "caio" {
 		t.Fatalf("comentário geral inesperado: %+v", review.Feedback[2])
 	}
@@ -321,6 +326,160 @@ func TestReviewerPropagatesRunnerError(t *testing.T) {
 	_, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
 	if err == nil || !strings.Contains(err.Error(), "api fora") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReviewerThreadIsSingleConversationItem(t *testing.T) {
+	fixture := `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "CHANGES_REQUESTED",
+        "reviews": {"nodes": []},
+        "reviewThreads": {
+          "nodes": [{
+            "id":"THREAD_conv",
+            "isResolved":false,
+            "isOutdated":false,
+            "comments":{"nodes":[
+              {"id":"C_reviewer","body":"Cubra o timeout.","path":"a.go","line":10,"createdAt":"2026-01-02T00:00:00Z","url":"u1","author":{"login":"review-app","__typename":"Bot"}},
+              {"id":"C_aiw","body":"` + source.ExternalReplyMarker + ` feito","path":"a.go","line":10,"createdAt":"2026-01-03T00:00:00Z","url":"u2","author":{"login":"bot"}},
+              {"id":"C_author","body":"Corrigido em abc123.","path":"a.go","line":10,"createdAt":"2026-01-04T00:00:00Z","url":"u3","author":{"login":"ana"}}
+            ]}
+          }]
+        },
+        "comments": {"nodes": []}
+      }
+    }
+  }
+}`
+	runner := &fakeRunner{outputs: [][]byte{[]byte(fixture)}}
+	reviewer := NewReviewer("owner/repo", runner.run)
+	review, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Feedback) != 1 {
+		t.Fatalf("feedback = %+v; esperado um único item da thread", review.Feedback)
+	}
+	item := review.Feedback[0]
+	if item.ID != "thread-comment:C_author" || item.ThreadID != "THREAD_conv" || item.Author != "ana" || item.IsBot {
+		t.Fatalf("item = %+v", item)
+	}
+	body := item.Body
+	if strings.Contains(body, source.ExternalReplyMarker) {
+		t.Fatalf("marcador HTML não deveria aparecer:\n%s", body)
+	}
+	for _, want := range []string{"review-app:", "Cubra o timeout.", "[resposta do aiw] bot:", "feito", "ana:", "Corrigido em abc123."} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("conversa sem %q:\n%s", want, body)
+		}
+	}
+	if strings.Index(body, "Cubra o timeout.") > strings.Index(body, "Corrigido em abc123.") {
+		t.Fatalf("conversa fora de ordem:\n%s", body)
+	}
+}
+
+func TestReviewerThreadWithAIWLastIsNotFeedback(t *testing.T) {
+	fixture := `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "CHANGES_REQUESTED",
+        "reviews": {"nodes": []},
+        "reviewThreads": {
+          "nodes": [{
+            "id":"THREAD_closed",
+            "isResolved":false,
+            "isOutdated":false,
+            "comments":{"nodes":[
+              {"id":"C_author","body":"Cubra o timeout.","path":"a.go","line":10,"createdAt":"2026-01-02T00:00:00Z","url":"u1","author":{"login":"ana"}},
+              {"id":"C_aiw","body":"` + source.ExternalReplyMarker + ` corrigido","path":"a.go","line":10,"createdAt":"2026-01-03T00:00:00Z","url":"u2","author":{"login":"bot"}}
+            ]}
+          }]
+        },
+        "comments": {"nodes": []}
+      }
+    }
+  }
+}`
+	runner := &fakeRunner{outputs: [][]byte{[]byte(fixture)}}
+	reviewer := NewReviewer("owner/repo", runner.run)
+	review, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Feedback) != 0 {
+		t.Fatalf("resposta do aiw por último não gera item: %+v", review.Feedback)
+	}
+}
+
+func TestReviewerThreadReopenedByExternalReply(t *testing.T) {
+	fixture := `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "CHANGES_REQUESTED",
+        "reviews": {"nodes": []},
+        "reviewThreads": {
+          "nodes": [{
+            "id":"THREAD_reopen",
+            "isResolved":false,
+            "isOutdated":false,
+            "comments":{"nodes":[
+              {"id":"C_reviewer","body":"Primeiro pedido.","path":"a.go","line":10,"createdAt":"2026-01-02T00:00:00Z","url":"u1","author":{"login":"bia"}},
+              {"id":"C_author","body":"Corrigido.","path":"a.go","line":10,"createdAt":"2026-01-03T00:00:00Z","url":"u2","author":{"login":"ana"}},
+              {"id":"C_reviewer2","body":"Ainda falta o timeout.","path":"a.go","line":10,"createdAt":"2026-01-04T00:00:00Z","url":"u3","author":{"login":"bia"}}
+            ]}
+          }]
+        },
+        "comments": {"nodes": []}
+      }
+    }
+  }
+}`
+	runner := &fakeRunner{outputs: [][]byte{[]byte(fixture)}}
+	reviewer := NewReviewer("owner/repo", runner.run)
+	review, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Feedback) != 1 || review.Feedback[0].ID != "thread-comment:C_reviewer2" {
+		t.Fatalf("réplica externa deveria reabrir com o último ID: %+v", review.Feedback)
+	}
+}
+
+func TestReviewerThreadInheritsPathLine(t *testing.T) {
+	fixture := `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewDecision": "CHANGES_REQUESTED",
+        "reviews": {"nodes": []},
+        "reviewThreads": {
+          "nodes": [{
+            "id":"THREAD_path",
+            "isResolved":false,
+            "isOutdated":false,
+            "comments":{"nodes":[
+              {"id":"C_first","body":"Pedido na linha.","path":"b.go","line":7,"createdAt":"2026-01-02T00:00:00Z","url":"u1","author":{"login":"bia"}},
+              {"id":"C_last","body":"Réplica sem path.","createdAt":"2026-01-03T00:00:00Z","url":"u2","author":{"login":"ana"}}
+            ]}
+          }]
+        },
+        "comments": {"nodes": []}
+      }
+    }
+  }
+}`
+	runner := &fakeRunner{outputs: [][]byte{[]byte(fixture)}}
+	reviewer := NewReviewer("owner/repo", runner.run)
+	review, err := reviewer.ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Feedback) != 1 || review.Feedback[0].Path != "b.go" || review.Feedback[0].Line != 7 {
+		t.Fatalf("item deveria herdar path/line: %+v", review.Feedback)
 	}
 }
 

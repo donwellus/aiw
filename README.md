@@ -466,13 +466,16 @@ implement → test → review
   - `consume`: processa `CHANGES_REQUESTED`/threads/comentários e espera o revisor liberar quando houver pedido de mudança;
   - `require`: além de processar, só mergeia com `reviewDecision: APPROVED`.
   - `consume`/`require` exige codebase GitHub, independentemente da source da tarefa; codebase `local`/`unsupported` é erro de configuração.
-- O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana.
-- `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. Respostas do aiw levam um marcador oculto e não são reinjetadas.
-- Itens sem thread da mesma rodada são citados em **um único** comentário de topo (ID e, quando disponíveis, autor/URL e resposta específica); itens em thread recebem a resposta na própria thread.
-- `ITEM_REPLY: <id> | <texto>` é opcional e repetível no arquivo do corretor; sem ele, o `REPLY` global é o fallback. A `DECISION` continua única e governa testes/commit/push.
+- O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana. Com `external_reply: auto`, a pausa também publica no PR que o ponto aguarda decisão humana; `auto_unless_conflict` e `never` não publicam nesse caminho.
+- `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. `auto` responde `FIXED`/`NO_ACTION`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de `max_fix_rounds`, sempre deixando explícito quando o ponto aguarda decisão humana. Respostas do aiw levam um marcador oculto e não são reinjetadas.
+- A thread é a unidade de conversa: cada thread aberta e não desatualizada vira **um único** item com todos os comentários em ordem cronológica, incluindo respostas anteriores do aiw identificadas com `[resposta do aiw]`. Resposta do aiw por último encerra a pendência sem estado extra; réplica externa posterior reabre com o ID do último comentário.
+- O corretor responde por item com `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED` publicam; `SKIP` não publica e marca o item como processado; item sem `ITEM_REPLY` não recebe resposta e continua pendente. `FIXED` recebe `Corrigido em <sha>` do commit da rodada depois do push; `DEFENDED` não recebe SHA. O `REPLY` global deixou de ser fallback: quando usado, é apenas cabeçalho opcional do agregado.
+- Itens sem thread publicáveis da mesma rodada são citados em **um único** comentário de topo (ID e, quando disponíveis, autor/URL e texto); `SKIP`, itens sem desfecho e itens com thread nunca entram. Sem item sem thread publicável, nenhum comentário de topo é emitido.
+- Depois de `FIXED` com push, o aiw pede nova revisão aos autores de itens `FIXED` nesta rodada: humanos via `gh pr edit --add-reviewer` em lote; bots via comando configurado em `delivery.external_review_bot_commands` como comentário de topo. Bot sem comando gera aviso e evento `external_review.rereview` (`status=skipped`), sem bloquear a entrega.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado como processado. `delivery.external_review_bots` lista os logins completos (trim, case-insensitive) de bots de review cujo feedback continua válido; `dependabot` não libera `dependabot[bot]`. Lista vazia ignora todo feedback de bot, então bots legítimos precisam ser listados.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
-- Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL) e marca o feedback como processado.
+- Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL). `FIXED`/`NO_ACTION` marcam apenas itens com desfecho reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e `CONFLICT`/`NEEDS_CLARIFICATION`/limite **não** marcam, então voltam na primeira passagem após `resume`.
+- Os itens de feedback aguardando decisão humana da run ficam em `run.external_review.pending_decision` (visível em `run_show`) e em `external_review_pending` (visível em `situation`); a contagem é `len(...)`. O valor é o retrato da última passagem do pipeline, atualizado no próximo `resume`/poll — `situation` não consulta o GitHub.
 - No resume/MergePR, o CI é classificado por freshness (`fresh`, `in_progress`, `stale`, `transient`, `real_failure`) usando o SHA efetivamente testado por check e a base da branch. `delivery.resume_policy` (`off`, `wait`, `rerun`, `refresh`; default `refresh`) decide a ação: `rerun` reexecuta falhas transitórias e `refresh` empurra a branch ou usa `gh pr update-branch`; ambos no máximo uma vez por SHA. `real_failure` nunca dispara refresh/rerun. A entrega inicial ignora a matriz.
 - Head do PR que muda por push externo ou `update-branch` é reconciliado (`ci.head.external`) e reavaliado, sem esperar até o timeout; pushes do próprio AIW são tratados como lag até o PR convergir.
 - PR já `MERGED` conclui o resume mesmo sem worktree (`reason=worktree_missing_pr_merged`), com write-back; PR `OPEN`/`CLOSED` sem worktree retorna erro claro, sem tentar merge.
@@ -480,7 +483,7 @@ implement → test → review
 
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
 - A passagem periódica é leve: não faz o sync preventivo de base (`syncBaseIfNeeded`/`ensureBaseInBranch`) nem o push decorrente dele. Ela mantém a mesma `resume_policy` do `resume` e pode resolver conflito real, aplicar `update-branch`/rerun e corrigir CI/review externo — ações que podem dar push como resposta observada, não como sync preventivo.
-- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`) e `delivery.merged`/`pr.merged` na reconciliação do merge.
+- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`).
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
 - Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
@@ -852,6 +855,7 @@ delivery:
   external_review: ignore      # ignore | consume | require (grupo)
   external_reply: auto_unless_conflict
   external_review_bots: []     # logins de bots de review aceitos; [] ignora todo bot
+  external_review_bot_commands: {}  # mapa login -> comando de re-review (opt-in)
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
@@ -944,7 +948,8 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   em execução ainda usa o hash antigo.
 - Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
   incluindo `delivery.reviewers` (escalar `auto` ou lista de logins),
-  `delivery.reviewers_count` e `delivery.external_review_bots` (lista de logins),
+  `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins) e
+  `delivery.external_review_bot_commands` (mapa login→comando),
   `defaults.workers/budget_usd/timeout/drain_timeout/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` e

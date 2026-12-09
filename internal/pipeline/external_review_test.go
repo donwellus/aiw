@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,7 +193,7 @@ func externalReviewFixture(t *testing.T, runID, sourceName, reviewJSON string) (
 	cfg.Delivery.RequireCI = boolPtr(false)
 
 	fixer := filepath.Join(t.TempDir(), "fixer.sh")
-	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
 	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +275,10 @@ func ghLogContains(t *testing.T, path, fragment string) bool {
 func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	t.Helper()
 	p, cfg, run, stub, logPath, reviewFile := externalReviewFixture(t, "run-external-review-"+sourceName, sourceName, externalReviewFeedbackFixture)
+	run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"thread-comment:C_external"}}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
 	if !errors.Is(err, ErrDeliveryPending) {
@@ -282,6 +287,9 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	loaded, loadErr := LoadRun(cfg, run.ID)
 	if loadErr != nil {
 		t.Fatal(loadErr)
+	}
+	if len(loaded.ExternalReview.PendingDecision) != 0 {
+		t.Fatalf("FIXED deveria limpar PendingDecision: %+v", loaded.ExternalReview.PendingDecision)
 	}
 	processed := map[string]bool{}
 	for _, id := range loaded.ExternalReview.Processed {
@@ -340,6 +348,17 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	if strings.TrimSpace(remoteSHA) != localHead {
 		t.Fatalf("head remoto = %q, esperado %q", strings.TrimSpace(remoteSHA), localHead)
 	}
+	if !ghLogContains(t, logPath, "Corrigido em "+localHead+".") {
+		t.Fatalf("resposta FIXED sem o SHA da rodada:\n%s", readMaybe(logPath))
+	}
+	for _, login := range []string{"bia", "ana", "caio"} {
+		if !ghLogContains(t, logPath, "--add-reviewer "+login) {
+			t.Fatalf("pedido de nova revisão ausente para %q:\n%s", login, readMaybe(logPath))
+		}
+	}
+	if count := strings.Count(readMaybe(logPath), "pr edit"); count != 1 {
+		t.Fatalf("gh pr edit chamado %d vez(es); esperado um lote por rodada:\n%s", count, readMaybe(logPath))
+	}
 
 	if err := os.WriteFile(reviewFile, []byte(externalReviewApprovedFixture), 0o644); err != nil {
 		t.Fatal(err)
@@ -384,6 +403,130 @@ func TestExternalReviewLinearSourceFixedAndAdvances(t *testing.T) {
 
 func TestExternalReviewGitHubSourceRegression(t *testing.T) {
 	assertExternalReviewFlow(t, "github")
+}
+
+func TestExternalReviewConflictResumesNextRound(t *testing.T) {
+	p, cfg, run, _, logPath, _ := externalReviewFixture(t, "run-external-conflict-resume", "linear", externalReviewFeedbackFixture)
+
+	conflictFixer := filepath.Join(t.TempDir(), "conflict-fixer.sh")
+	script := "#!/bin/sh\nprintf 'DECISION: CONFLICT\\nREPLY: conflito de escopo\\nITEM_REPLY: thread-comment:C_external | precisa decidir\\nDETAILS: o pedido muda a spec\\n'\n"
+	if err := os.WriteFile(conflictFixer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["conflict-fixer"] = config.EngineConfig{Driver: "exec", Command: []string{conflictFixer}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "conflict-fixer"}}
+	cfg.Delivery.ExternalReply = "auto"
+	p.Cfg.Delivery.ExternalReply = "auto"
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("primeira passagem = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
+	}
+	wantPending := []string{"review:R_changes", "thread-comment:C_external", "pr-comment:IC_external"}
+	assertIDs(t, loaded.ExternalReview.PendingDecision, wantPending)
+	if loaded.ExternalReview.ConflictPath == "" {
+		t.Fatalf("ConflictPath vazio: %+v", loaded.ExternalReview)
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-conflict.md")); err != nil {
+		t.Fatalf("artefato de conflito ausente: %v", err)
+	}
+	log := readMaybe(logPath)
+	if !strings.Contains(log, "addPullRequestReviewThreadReply") {
+		t.Fatalf("resposta na thread ausente:\n%s", log)
+	}
+	if count := strings.Count(log, "pr comment"); count != 1 {
+		t.Fatalf("pr comment chamado %d vez(es); esperado exatamente um agregado:\n%s", count, log)
+	}
+	if strings.Contains(log, "pr merge") {
+		t.Fatalf("conflito não deveria chamar merge:\n%s", log)
+	}
+
+	res, err = p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err = LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ExternalReview.Rounds != 2 {
+		t.Fatalf("Rounds = %d; esperado 2 (a fila não pode ser ignorada)", loaded.ExternalReview.Rounds)
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); err != nil {
+		t.Fatalf("nova rodada não foi gerada: %v", err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
+	}
+	assertIDs(t, loaded.ExternalReview.PendingDecision, wantPending)
+}
+
+func TestExternalReviewFixedFailsWhenSHAUnavailable(t *testing.T) {
+	p, cfg, run, _, logPath, _ := externalReviewFixture(t, "run-external-sha-fail", "linear", externalReviewFeedbackFixture)
+	sentinel := filepath.Join(t.TempDir(), "sha-fail")
+	t.Setenv("AIW_SHA_FAIL_SENTINEL", sentinel)
+
+	fixer := filepath.Join(t.TempDir(), "sha-fixer.sh")
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\ntouch \"$AIW_SHA_FAIL_SENTINEL\"\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
+	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["sha-fixer"] = config.EngineConfig{Driver: "exec", Command: []string{fixer}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "sha-fixer"}}
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapperDir := t.TempDir()
+	wrapper := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"rev-parse\" ] && [ \"$2\" = \"HEAD\" ] && [ -e \"$AIW_SHA_FAIL_SENTINEL\" ]; then\n  echo 'falha simulada de SHA' >&2\n  exit 1\nfi\nexec %q \"$@\"\n", realGit)
+	if err := os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	originalHead := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+	remoteBefore, err := worktreeRemoteSHA(t, filepath.Join(cfg.Root, "demo"), "origin", run.Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume = %v; esperado ErrDeliveryPending", err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("falha de SHA não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
+	}
+	log := readMaybe(logPath)
+	for _, unwanted := range []string{"addPullRequestReviewThreadReply", "pr comment", "pr edit"} {
+		if strings.Contains(log, unwanted) {
+			t.Fatalf("falha de SHA não pode publicar (%q):\n%s", unwanted, log)
+		}
+	}
+	if err := os.Remove(sentinel); err != nil {
+		t.Fatal(err)
+	}
+	remoteSHA, remoteErr := worktreeRemoteSHA(t, filepath.Join(cfg.Root, "demo"), "origin", loaded.Branch)
+	if remoteErr != nil {
+		t.Fatal(remoteErr)
+	}
+	if strings.TrimSpace(remoteSHA) != strings.TrimSpace(remoteBefore) {
+		t.Fatalf("head remoto = %q; esperado inalterado %q", strings.TrimSpace(remoteSHA), strings.TrimSpace(remoteBefore))
+	}
+	// O commit local da correção existe, mas não foi empurrado.
+	if head := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD")); head == originalHead {
+		t.Fatalf("commit da correção deveria existir localmente antes da falha de SHA")
+	}
 }
 
 func TestExternalReviewRequireLinearBlocksUntilApproved(t *testing.T) {

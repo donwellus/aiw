@@ -26,8 +26,8 @@ const (
 
 // RenderOptions controls optional formatting details of a report render.
 type RenderOptions struct {
-	// Width is the target table width in runes. It only applies to the text
-	// (table) format; widths <= 0 fall back to 120.
+	// Width is the target table width in display cells. It only applies to the
+	// text (table) format; widths <= 0 fall back to 120.
 	Width int
 }
 
@@ -117,7 +117,7 @@ func renderTable(w io.Writer, report *Report, width int) error {
 }
 
 // renderTaskTable prints the task table using the full width, padding the last
-// cell so every line has exactly width runes.
+// cell so every line has exactly width display cells.
 func renderTaskTable(out io.Writer, tasks []Task, width int) {
 	columns, titleWidth := taskLayout(tasks, width)
 
@@ -127,7 +127,7 @@ func renderTaskTable(out io.Writer, tasks []Task, width int) {
 		widths[i] = column.Width
 		headers[i] = column.Header
 	}
-	if table.RuneLen(headers[len(headers)-1]) > titleWidth {
+	if table.DisplayWidth(headers[len(headers)-1]) > titleWidth {
 		headers[len(headers)-1] = table.Truncate(headers[len(headers)-1], titleWidth)
 	}
 	table.PrintLine(out, headers, widths, true)
@@ -143,8 +143,8 @@ func renderTaskTable(out io.Writer, tasks []Task, width int) {
 }
 
 // taskLayout selects the columns that fit in width. Essential columns are ID
-// and STATUS; optional columns are added in order while at least 20 runes
-// remain for the title. The title is always the last column.
+// and STATUS; optional columns are added in order while at least 20 display
+// cells remain for the title. The title is always the last column.
 func taskLayout(tasks []Task, width int) ([]table.Column[Task], int) {
 	essential := []table.Column[Task]{
 		{Header: "ID", Value: func(task Task) string { return task.ID }},

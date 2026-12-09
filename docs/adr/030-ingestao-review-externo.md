@@ -101,3 +101,102 @@ paused") eram tratados como feedback acionável e recebiam resposta.
 - Comentários duplicados já publicados por versões anteriores não são apagados
   ou editados, e IDs de bots já gravados em `Processed` não são migrados nem
   reprocessados.
+
+## Atualização #132 — conflito/limite respondem e ficam pendentes
+
+### Contexto
+
+Rodadas que terminavam em `CONFLICT`/`NEEDS_CLARIFICATION` ou no limite de
+`max_fix_rounds` gravavam o artefato de pausa e marcavam o feedback como
+processado sem publicar nada no PR. Como `pendingExternalFeedback` filtra por
+`Processed`, o próximo `resume`/poll considerava o feedback já tratado e não
+voltava a ele. Além disso, a política `auto` de `external_reply` não tinha efeito
+nesses dois caminhos, e o estado da run não expunha quais itens aguardavam
+decisão humana.
+
+### Decisão
+
+1. `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de rodadas passam a chamar
+   `replyExternalReview` com `conflict=true`: `auto` responde threads e o
+   agregado de itens sem thread com o `DETAILS`/mensagem de limite e a indicação
+   de decisão humana; `auto_unless_conflict` e `never` não publicam.
+2. Esses dois vereditos deixam de chamar `markExternalProcessed`. `Processed`
+   continua sendo a única fonte de verdade da fila: os itens voltam na primeira
+   passagem após `resume`, e o limite continua bloqueio duro sem reset de
+   `Rounds`.
+3. `ExternalReviewState` ganha `pending_decision` (aditivo, `omitempty`) com os
+   IDs reais do feedback nos ramos de conflito/limite. A lista é hint de
+   observabilidade: não filtra a fila e é limpa em `FIXED`/`NO_ACTION` e quando
+   não há mais feedback pendente.
+4. `situation` expõe `external_review_pending` e `run_show` já serializa
+   `run.external_review.pending_decision`; a contagem é `len(...)`, sem leitura
+   ao vivo do GitHub.
+
+### Consequências
+
+- O PR recebe a informação de que o ponto aguarda decisão humana quando a
+  política permite, em vez de a pausa ficar só no estado local.
+- Feedback de conflito/limite não é mais descartado implicitamente; ele volta na
+  próxima passagem.
+- Com `auto`, cada `resume` após o limite pode repetir a resposta nas mesmas
+  threads; é consequência aceita do bloqueio duro, sem deduplicação nova.
+- Runs antigas que já gravaram esses IDs em `Processed` nas versões afetadas não
+  são reparadas retroativamente e exigem intervenção humana no host.
+
+## Atualização #137 — thread como conversa e desfecho por item
+
+### Contexto
+
+A leitura do host tratava cada comentário de thread como item isolado, removia
+qualquer corpo com o marcador de resposta do aiw e o pipeline publicava o `REPLY`
+global em todo item sem `ITEM_REPLY`. Na prática, respostas do autor do PR
+reportando correção/decisão voltavam como feedback novo, o corretor não via a
+conversa da thread e um pedido de nova revisão no topo era respondido como se
+fosse um pedido técnico novo.
+
+### Decisão
+
+1. A thread aberta/não desatualizada passa a ser **um único item** de leitura com
+   todos os comentários em ordem cronológica, de qualquer autor, inclusive
+   respostas do aiw identificadas com `[resposta do aiw]`. O marcador HTML não
+   aparece no texto entregue. O ID é `thread-comment:<último comentário>`: resposta
+   do aiw por último encerra a pendência sem estado extra e réplica externa gera
+   ID novo.
+2. O host não filtra por autor do PR nem por “dono da conta”; entrega a conversa
+   e o corretor decide. Review formal e comentário de topo continuam itens
+   próprios e ainda filtram respostas do aiw.
+3. `ITEM_REPLY` ganha desfecho local em três partes:
+   `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. O formato antigo de duas
+   partes, desfecho desconhecido e `FIXED`/`DEFENDED` sem texto são ausência de
+   desfecho. `SKIP` aceita texto vazio.
+4. Só `FIXED` e `DEFENDED` publicam. `SKIP` marca o item como processado e fica em
+   silêncio. Item sem desfecho não publica, não recebe `REPLY` global e continua
+   pendente, limitado por `max_fix_rounds`. O `REPLY` global deixa de ser fallback
+   e, quando usado, é apenas cabeçalho opcional do agregado de itens sem thread
+   publicáveis; o agregado só existe havendo ao menos um desses itens.
+5. Em `FIXED`, o SHA completo do commit da rodada é lido após o commit e antes do
+   push; `Corrigido em <sha>.` é acrescentado ao texto de cada item `FIXED` antes
+   de publicar. Se o SHA não puder ser obtido, a rodada falha como
+   `ErrDeliveryPending` antes de publicar ou marcar itens.
+6. Depois de `FIXED` com push, autores de itens `FIXED` desta rodada recebem
+   pedido de nova revisão: humanos via `gh pr edit --add-reviewer` em lote; bots
+   via comando opt-in em `delivery.external_review_bot_commands`, publicado como
+   comentário de topo. Bot sem comando gera aviso e evento
+   `external_review.rereview` (`status=skipped`). Falhas nunca bloqueiam a entrega
+   e o pedido é independente de `external_reply: never`.
+7. `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de rodadas preservam o
+   comportamento da #132: a mensagem global é publicada em todos os pendentes
+   (respeitando `external_reply`) e nenhum item é marcado como processado.
+
+### Consequências
+
+- Threads tratadas não geram resposta duplicada quando o autor apenas reporta a
+  correção/decisão; o `SKIP` mantém o PR silencioso.
+- Respostas `FIXED` apontam para o commit exato da rodada; `DEFENDED` publica a
+  justificativa sem SHA.
+- O agregado de topo fica mais raro e só cita itens realmente publicáveis.
+- O corretor precisa emitir `ITEM_REPLY`; sem ele o item volta na rodada seguinte.
+- Bots de review precisam de comando configurado para receber novo pedido; o
+  mapa é editável pelo fluxo `config_preview`/`config_apply`.
+- O SHA é lido antes do push para evitar retry com commit duplicado; uma falha de
+  leitura deixa o commit local e retorna pendência sem publicar.
