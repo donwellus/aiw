@@ -164,6 +164,8 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			printConfigWarnings(cmd, cfg)
+			resolvedDrainTimeout, drainOrigin := resolveDrainTimeout(
+				cmd.Flags().Changed("drain-timeout"), drainTimeout, cfg)
 			set, err := loadPromptSet(cmd, cfg, repoFlag)
 			if err != nil {
 				return err
@@ -200,11 +202,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			run := runner.New(cfg, store, p)
-			drain, ctx := newDrainState(drainTimeout)
+			drain, ctx := newDrainState(resolvedDrainTimeout)
 			defer drain.Close()
 
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
-			cleanupRT := newCleanupRuntime(ctx, cfg, store, drain.Draining, logger, drainTimeout, cleanup.WorkerOptions{})
+			cleanupRT := newCleanupRuntime(ctx, cfg, store, drain.Draining, logger, resolvedDrainTimeout, cleanup.WorkerOptions{})
 			defer cleanupRT.Shutdown(ctx)
 			go func() {
 				select {
@@ -266,7 +268,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				defer shutdown()
 				fmt.Fprintf(logOut, "[daemon] status em http://%s/status\n", addr)
 			}
-			fmt.Fprintf(logOut, "[daemon] iniciado source=%s workers=%d control_workers=%d interval=%s\n", src.Name(), workers, resolvedControlWorkers, interval)
+			fmt.Fprintf(logOut, "[daemon] iniciado source=%s workers=%d control_workers=%d interval=%s drain_timeout=%s origin=%s\n", src.Name(), workers, resolvedControlWorkers, interval, resolvedDrainTimeout, drainOrigin)
 
 			ops, err := control.OpenOperationStore(cfg)
 			if err != nil {
@@ -441,10 +443,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 						Name:      daemonevents.EventDraining,
 						PID:       os.Getpid(),
 						RequestID: drainState.RequestID,
-						Meta: map[string]any{
-							"reason":        drainState.Reason,
-							"requester_pid": drainState.RequesterPID,
-						},
+						Meta:      drainEventMeta(drainState),
 					})
 					fmt.Fprintf(logOut, "[daemon] draining iniciado reason=%s\n", drainState.Reason)
 					pool.SetPaused(true)
@@ -641,7 +640,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&once, "once", false, "executa um único ciclo e encerra")
 	cmd.Flags().StringVar(&statusAddr, "status-addr", "", "endereço HTTP para /healthz e /status (ex.: 127.0.0.1:8787)")
 	cmd.Flags().StringVar(&webhookAddr, "webhook-addr", "", "endereço HTTP para webhooks (github) - ex.: 127.0.0.1:8788")
-	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 5*time.Minute, "tempo máximo para drenar runs em andamento após SIGINT")
+	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 0, "tempo máximo para drenar runs após SIGINT (default: defaults.drain_timeout; 5m sem o campo)")
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global no modo idle")
 	cmd.Flags().DurationVar(&drainPoll, "drain-poll", time.Second, "intervalo de checagem do estado de draining")
 	cmd.AddCommand(newDaemonStartCommand(opts))

@@ -70,7 +70,7 @@ func newDaemonRestartCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().IntVar(&maxTasks, "max-tasks", 0, "máximo de tarefas enfileiradas por ciclo")
 	cmd.Flags().BoolVar(&force, "force", false, "encerra o daemon antigo imediatamente, sem aguardar o drain")
 	cmd.Flags().StringVar(&requestID, "request", "", "ID de uma solicitação assíncrona")
-	cmd.Flags().DurationVar(&timeout, "timeout", daemonrestart.DefaultTimeout, "tempo máximo para drenar; sem --force o timeout mantém o daemon antigo vivo")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "tempo máximo para drenar; sem a flag usa defaults.drain_timeout e, sem o campo, 15m; sem --force o timeout mantém o daemon antigo vivo")
 	_ = cmd.Flags().MarkHidden("request")
 	return cmd
 }

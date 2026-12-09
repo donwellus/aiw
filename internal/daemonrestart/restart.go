@@ -64,15 +64,24 @@ func Run(cfg *config.Config, id string, timeout time.Duration, overrides daemons
 	return RunWithOptions(cfg, RunOptions{RequestID: id, Timeout: timeout, Overrides: overrides})
 }
 
+// resolveTimeouts separa o prazo do drain (flag > config > 15m) da espera de
+// heartbeat do novo daemon (flag > 15m; config nunca encurta o heartbeat).
+func resolveTimeouts(cfg *config.Config, explicit time.Duration) (drain time.Duration, drainOrigin string, heartbeat time.Duration) {
+	configured, configuredSet := cfg.Defaults.DrainTimeoutValue()
+	drain, drainOrigin = draining.ResolveTimeout(explicit, explicit > 0, configured, configuredSet, DefaultTimeout)
+	heartbeat = explicit
+	if heartbeat <= 0 {
+		heartbeat = DefaultTimeout
+	}
+	return drain, drainOrigin, heartbeat
+}
+
 func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 	id := opts.RequestID
 	if strings.TrimSpace(id) == "" {
 		id = NewID()
 	}
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
+	drainTimeout, drainOrigin, heartbeatTimeout := resolveTimeouts(cfg, opts.Timeout)
 	state := State{ID: id, Status: "running", StartedAt: time.Now().UTC()}
 	if err := writeState(cfg, state); err != nil {
 		return err
@@ -119,18 +128,21 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 		}
 		_ = draining.Clear(cfg.DataDir())
 	} else {
+		requestedAt := time.Now().UTC()
 		drainState := draining.State{
-			RequestID:    id,
-			PID:          info.PID,
-			RequesterPID: os.Getpid(),
-			RequestedAt:  time.Now().UTC(),
-			DeadlineAt:   time.Now().UTC().Add(timeout),
-			Reason:       "restart",
+			RequestID:     id,
+			PID:           info.PID,
+			RequesterPID:  os.Getpid(),
+			RequestedAt:   requestedAt,
+			DeadlineAt:    requestedAt.Add(drainTimeout),
+			Reason:        "restart",
+			Timeout:       drainTimeout.String(),
+			TimeoutOrigin: drainOrigin,
 		}
 		if err := draining.Write(cfg.DataDir(), drainState); err != nil {
 			return failState(cfg, state, err)
 		}
-		deadline := time.Now().Add(timeout)
+		deadline := time.Now().Add(drainTimeout)
 		for processAlive(info.PID) {
 			if time.Now().After(deadline) {
 				_ = draining.Clear(cfg.DataDir())
@@ -138,9 +150,9 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 					Name:      daemonevents.EventDrainTimeout,
 					PID:       info.PID,
 					RequestID: id,
-					Meta:      map[string]any{"timeout": timeout.String(), "reason": "restart"},
+					Meta:      map[string]any{"timeout": drainTimeout.String(), "timeout_origin": drainOrigin, "reason": "restart"},
 				})
-				return failState(cfg, state, fmt.Errorf("daemon %d não encerrou após %s; daemon mantido vivo e novo daemon não foi iniciado (use --force)", info.PID, timeout))
+				return failState(cfg, state, fmt.Errorf("daemon %d não encerrou após %s; daemon mantido vivo e novo daemon não foi iniciado (use --force)", info.PID, drainTimeout))
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
@@ -168,7 +180,7 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 	if err := writeState(cfg, state); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(heartbeatTimeout)
 	for time.Now().Before(deadline) {
 		next, nextActive := control.DaemonActive(cfg, 5*time.Second)
 		if nextActive && next.PID != info.PID {

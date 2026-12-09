@@ -155,7 +155,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_restart",
 			"title":       "Reiniciar daemon",
-			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até a fronteira de estágio e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo.",
+			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até a fronteira de estágio e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
@@ -165,18 +165,18 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"max_tasks":        map[string]any{"type": "integer", "minimum": 0},
 				"source":           map[string]any{"type": "string"},
 				"force":            map[string]any{"type": "boolean"},
-				"timeout_seconds":  map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start"},
+				"timeout_seconds":  map[string]any{"type": "integer", "minimum": 30, "maximum": 3600, "description": "Timeout total para drain e start; default: defaults.drain_timeout (15m sem o campo)"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 		{
 			"name":        "daemon_stop",
 			"title":       "Parar daemon",
-			"description": "Encerra o daemon drenando por padrão, após confirmação. O drain aguarda runs até a fronteira de estágio e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo.",
+			"description": "Encerra o daemon drenando por padrão, após confirmação. Retorna o snapshot `active_runs` (tarefa, run, estágio, status, elapsed e delivery), as `queued_tasks` e as `transitions` de estágio observadas durante o drain, além de pid/drained/forced/timed_out/elapsed/removed_state. O drain aguarda runs até a fronteira de estágio e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 5m.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
 				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},
-				"timeout_seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "default": 300, "description": "Espera máxima do drain"},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "description": "Espera máxima do drain; default: defaults.drain_timeout (5m sem o campo)"},
 			}, "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true},
 		},
@@ -1075,18 +1075,55 @@ func (s *Server) toolUpdateStatus() (any, *rpcError) {
 	return value, nil
 }
 
-func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
-	var args struct {
-		Confirm         bool    `json:"confirm"`
-		Workers         int     `json:"workers"`
-		IntervalSeconds int     `json:"interval_seconds"`
-		Engine          string  `json:"engine"`
-		BudgetUSD       float64 `json:"budget_usd"`
-		MaxTasks        int     `json:"max_tasks"`
-		Source          string  `json:"source"`
-		Force           bool    `json:"force"`
-		TimeoutSeconds  int     `json:"timeout_seconds"`
+type daemonRestartArgs struct {
+	Confirm         bool    `json:"confirm"`
+	Workers         int     `json:"workers"`
+	IntervalSeconds int     `json:"interval_seconds"`
+	Engine          string  `json:"engine"`
+	BudgetUSD       float64 `json:"budget_usd"`
+	MaxTasks        int     `json:"max_tasks"`
+	Source          string  `json:"source"`
+	Force           bool    `json:"force"`
+	TimeoutSeconds  int     `json:"timeout_seconds"`
+}
+
+// buildDaemonRestartArgv monta o comando do restart. Sem timeout_seconds
+// explícito, --timeout é omitido para o CLI resolver defaults.drain_timeout.
+func buildDaemonRestartArgv(cfg *config.Config, id string, args daemonRestartArgs) []string {
+	argv := []string{"--root", cfg.Root}
+	if cfg.Path != "" {
+		argv = append(argv, "--config", cfg.Path)
 	}
+	argv = append(argv, "daemon", "restart", "--request", id)
+	if args.TimeoutSeconds > 0 {
+		argv = append(argv, "--timeout", (time.Duration(args.TimeoutSeconds) * time.Second).String())
+	}
+	if args.Workers > 0 {
+		argv = append(argv, "--workers", strconv.Itoa(args.Workers))
+	}
+	if args.IntervalSeconds > 0 {
+		argv = append(argv, "--interval", (time.Duration(args.IntervalSeconds) * time.Second).String())
+	}
+	if strings.TrimSpace(args.Source) != "" {
+		argv = append(argv, "--source", args.Source)
+	}
+	if strings.TrimSpace(args.Engine) != "" {
+		argv = append(argv, "--engine", args.Engine)
+	}
+	if args.BudgetUSD > 0 {
+		argv = append(argv, "--budget", strconv.FormatFloat(args.BudgetUSD, 'f', -1, 64))
+	}
+	if args.MaxTasks > 0 {
+		argv = append(argv, "--max-tasks", strconv.Itoa(args.MaxTasks))
+	}
+	if args.Force {
+		argv = append(argv, "--force")
+	}
+	return argv
+}
+
+func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
+	var args daemonRestartArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, invalidParams(err)
 	}
@@ -1123,36 +1160,7 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 		return toolError(err.Error()), nil
 	}
 	defer logFile.Close()
-	timeout := args.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = int(daemonrestart.DefaultTimeout / time.Second)
-	}
-	argv := []string{"--root", s.cfg.Root}
-	if s.cfg.Path != "" {
-		argv = append(argv, "--config", s.cfg.Path)
-	}
-	argv = append(argv, "daemon", "restart", "--request", id, "--timeout", (time.Duration(timeout) * time.Second).String())
-	if args.Workers > 0 {
-		argv = append(argv, "--workers", strconv.Itoa(args.Workers))
-	}
-	if args.IntervalSeconds > 0 {
-		argv = append(argv, "--interval", (time.Duration(args.IntervalSeconds) * time.Second).String())
-	}
-	if strings.TrimSpace(args.Source) != "" {
-		argv = append(argv, "--source", args.Source)
-	}
-	if strings.TrimSpace(args.Engine) != "" {
-		argv = append(argv, "--engine", args.Engine)
-	}
-	if args.BudgetUSD > 0 {
-		argv = append(argv, "--budget", strconv.FormatFloat(args.BudgetUSD, 'f', -1, 64))
-	}
-	if args.MaxTasks > 0 {
-		argv = append(argv, "--max-tasks", strconv.Itoa(args.MaxTasks))
-	}
-	if args.Force {
-		argv = append(argv, "--force")
-	}
+	argv := buildDaemonRestartArgv(s.cfg, id, args)
 	cmd := exec.Command(binary, argv...)
 	cmd.Dir = s.cfg.Root
 	cmd.Env = os.Environ()
@@ -1179,12 +1187,24 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	return value, nil
 }
 
-func (s *Server) toolDaemonStop(raw json.RawMessage) (any, *rpcError) {
-	var args struct {
-		Confirm        bool `json:"confirm"`
-		Force          bool `json:"force"`
-		TimeoutSeconds int  `json:"timeout_seconds"`
+type daemonStopArgs struct {
+	Confirm        bool `json:"confirm"`
+	Force          bool `json:"force"`
+	TimeoutSeconds int  `json:"timeout_seconds"`
+}
+
+// daemonStopOptions converte os argumentos. timeout_seconds ausente/<= 0 fica
+// com Timeout 0 para daemonstop.Stop resolver defaults.drain_timeout/default.
+func daemonStopOptions(args daemonStopArgs) daemonstop.Options {
+	timeout := time.Duration(args.TimeoutSeconds) * time.Second
+	if args.TimeoutSeconds <= 0 {
+		timeout = 0
 	}
+	return daemonstop.Options{Force: args.Force, Timeout: timeout}
+}
+
+func (s *Server) toolDaemonStop(raw json.RawMessage) (any, *rpcError) {
+	var args daemonStopArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, invalidParams(err)
 	}
@@ -1194,11 +1214,7 @@ func (s *Server) toolDaemonStop(raw json.RawMessage) (any, *rpcError) {
 	if args.TimeoutSeconds > 3600 {
 		return toolError("timeout_seconds inválido"), nil
 	}
-	timeout := time.Duration(args.TimeoutSeconds) * time.Second
-	if args.TimeoutSeconds <= 0 {
-		timeout = daemonstop.DefaultTimeout
-	}
-	result, err := daemonstop.Stop(context.Background(), s.cfg, daemonstop.Options{Force: args.Force, Timeout: timeout})
+	result, err := daemonstop.Stop(context.Background(), s.cfg, daemonStopOptions(args))
 	if err != nil {
 		return toolError(err.Error()), nil
 	}

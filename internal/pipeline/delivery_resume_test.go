@@ -267,7 +267,7 @@ func TestDeliverPRHydratesDeliveryURLWithoutPRURL(t *testing.T) {
 	p.CheckProvider = stub
 	seam := installPRSeam(p, "https://github.com/owner/repo/pull/999")
 
-	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, nil)
+	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, nil, prJSONArtifact{})
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliverPR = %v, esperado ErrDeliveryPending", err)
 	}
@@ -302,7 +302,7 @@ func TestDeliverPRRejectsDeliveryExternalIDWithoutURL(t *testing.T) {
 	p.CheckProvider = stub
 	seam := installPRSeam(p, "https://github.com/owner/repo/pull/999")
 
-	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, nil)
+	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, nil, prJSONArtifact{})
 	if err == nil || err.Error() != "PR registrado sem URL; reconcilie/adote o PR" {
 		t.Fatalf("err = %v, esperado mensagem explícita de URL ausente", err)
 	}

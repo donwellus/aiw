@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -541,6 +543,134 @@ func TestDaemonStopIdempotent(t *testing.T) {
 	}
 	if result["removed_state"] != false {
 		t.Fatalf("removed_state = %+v", result["removed_state"])
+	}
+	for _, key := range []string{"active_runs", "queued_tasks", "transitions"} {
+		value, ok := result[key].([]any)
+		if !ok || value == nil {
+			t.Fatalf("%s deveria ser array não nulo: %#v", key, result[key])
+		}
+		if len(value) != 0 {
+			t.Fatalf("%s = %+v", key, value)
+		}
+	}
+}
+
+func startDaemonStopFake(t *testing.T, cfg *config.Config) int {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", `while [ ! -f "$1" ]; do sleep 0.05; done`, "sh", draining.Path(cfg.DataDir()))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	if err := control.WriteDaemonInfo(cfg, control.DaemonInfo{
+		PID:       cmd.Process.Pid,
+		StartedAt: time.Now().UTC(),
+		Workers:   1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return cmd.Process.Pid
+}
+
+func TestDaemonStopReturnsSnapshot(t *testing.T) {
+	server, cfg, store := newTestServer(t)
+	server.allowWrite = true
+	pid := startDaemonStopFake(t, cfg)
+
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-active", Title: "Ativa", Status: "running", RunID: "run-active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "task-queued", Title: "Na fila", Status: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().Add(-time.Minute)
+	run := &pipeline.RunState{
+		ID:        "run-active",
+		Task:      source.Task{Source: "folder", ExternalID: "task-active", Title: "Ativa"},
+		Source:    "folder",
+		Status:    "running",
+		Stage:     "implement",
+		Stages:    []pipeline.StageState{{Name: "implement", StartedAt: started}},
+		Delivery:  &pipeline.DeliveryState{Status: "pr_open"},
+		CreatedAt: started,
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_stop","arguments":{"confirm":true,"timeout_seconds":10}}}`+"\n")[0]
+	result := toolStructured(t, response)
+	if result["pid"] != float64(pid) {
+		t.Fatalf("pid = %v, quer %d", result["pid"], pid)
+	}
+	if result["drained"] != true {
+		t.Fatalf("drained = %+v", result["drained"])
+	}
+
+	active, ok := result["active_runs"].([]any)
+	if !ok || len(active) != 1 {
+		t.Fatalf("active_runs = %#v", result["active_runs"])
+	}
+	activeRun, ok := active[0].(map[string]any)
+	if !ok {
+		t.Fatalf("active_runs[0] = %#v", active[0])
+	}
+	if activeRun["run_id"] != "run-active" || activeRun["task_id"] != "task-active" || activeRun["title"] != "Ativa" {
+		t.Fatalf("active run = %+v", activeRun)
+	}
+	if activeRun["stage"] != "implement" || activeRun["status"] != "running" || activeRun["delivery"] != "pr_open" {
+		t.Fatalf("active run = %+v", activeRun)
+	}
+	if activeRun["gate"] != "" {
+		t.Fatalf("gate = %+v", activeRun["gate"])
+	}
+	elapsed, ok := activeRun["elapsed"].(float64)
+	if !ok || elapsed <= 0 {
+		t.Fatalf("elapsed = %#v", activeRun["elapsed"])
+	}
+	if _, ok := activeRun["stage_started_at"].(string); !ok {
+		t.Fatalf("stage_started_at = %#v", activeRun["stage_started_at"])
+	}
+
+	queued, ok := result["queued_tasks"].([]any)
+	if !ok || len(queued) != 1 {
+		t.Fatalf("queued_tasks = %#v", result["queued_tasks"])
+	}
+	queuedTask, ok := queued[0].(map[string]any)
+	if !ok {
+		t.Fatalf("queued_tasks[0] = %#v", queued[0])
+	}
+	if queuedTask["task_id"] != "task-queued" || queuedTask["title"] != "Na fila" || queuedTask["source"] != "folder" || queuedTask["status"] != "queued" {
+		t.Fatalf("queued task = %+v", queuedTask)
+	}
+
+	transitions, ok := result["transitions"].([]any)
+	if !ok || transitions == nil {
+		t.Fatalf("transitions deveria ser array não nulo: %#v", result["transitions"])
+	}
+}
+
+func TestDaemonStopEmptySnapshotWithDaemon(t *testing.T) {
+	server, cfg, _ := newTestServer(t)
+	server.allowWrite = true
+	startDaemonStopFake(t, cfg)
+
+	response := serve(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daemon_stop","arguments":{"confirm":true,"timeout_seconds":10}}}`+"\n")[0]
+	result := toolStructured(t, response)
+	if result["drained"] != true {
+		t.Fatalf("drained = %+v", result["drained"])
+	}
+	for _, key := range []string{"active_runs", "queued_tasks", "transitions"} {
+		value, ok := result[key].([]any)
+		if !ok || value == nil {
+			t.Fatalf("%s deveria ser array não nulo: %#v", key, result[key])
+		}
+		if len(value) != 0 {
+			t.Fatalf("%s = %+v", key, value)
+		}
 	}
 }
 

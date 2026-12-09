@@ -29,8 +29,11 @@ var (
 )
 
 type Options struct {
-	Force   bool
-	Timeout time.Duration
+	Force             bool
+	Timeout           time.Duration
+	OnEvent           func(Event)   // nil = sem apresentação, mas ainda observa
+	ObserveInterval   time.Duration // <= 0 usa defaultObserveInterval
+	HeartbeatInterval time.Duration // 0 desabilita heartbeat
 }
 
 type Result struct {
@@ -41,24 +44,35 @@ type Result struct {
 	Elapsed      time.Duration `json:"elapsed"`
 	RemovedState bool          `json:"removed_state"`
 	Warning      string        `json:"warning,omitempty"`
+
+	ActiveRuns  []ActiveRun       `json:"active_runs"`
+	QueuedTasks []QueuedTask      `json:"queued_tasks"`
+	Transitions []StageTransition `json:"transitions"`
+}
+
+// newResult inicializa os arrays de observabilidade como slices vazios para
+// que o JSON e o structuredContent do MCP nunca serializem null.
+func newResult() *Result {
+	return &Result{
+		ActiveRuns:  []ActiveRun{},
+		QueuedTasks: []QueuedTask{},
+		Transitions: []StageTransition{},
+	}
 }
 
 func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, error) {
 	started := time.Now()
-	timeout := options.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
 	if err := validateRoot(ctx, cfg); err != nil {
 		return nil, err
 	}
+	timeout, timeoutOrigin := resolveTimeout(cfg, options)
 	lock, err := draining.AcquireLock(cfg.DataDir())
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Release()
 
-	result := &Result{}
+	result := newResult()
 	info, ok := control.ReadDaemonInfo(cfg)
 	targetPID := 0
 	alive := false
@@ -76,8 +90,21 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 		return finishStop(cfg, result, targetPID, nil)
 	}
 
+	activeRuns, queuedTasks := collectSnapshot(cfg, time.Now())
+	result.ActiveRuns = activeRuns
+	result.QueuedTasks = queuedTasks
+
 	if options.Force {
 		result.Forced = true
+		emitEvent(options, Event{
+			Kind:        EventSnapshot,
+			PID:         targetPID,
+			Forced:      true,
+			Timeout:     timeout,
+			ActiveRuns:  result.ActiveRuns,
+			QueuedTasks: result.QueuedTasks,
+			At:          time.Now(),
+		})
 		if escalateErr := escalate(ctx, targetPID); escalateErr != nil {
 			result.Elapsed = time.Since(started)
 			_ = draining.Clear(cfg.DataDir())
@@ -93,19 +120,33 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 		return finishStop(cfg, result, targetPID, nil)
 	}
 
+	requestedAt := time.Now().UTC()
 	state := draining.State{
-		PID:          targetPID,
-		RequesterPID: os.Getpid(),
-		RequestedAt:  time.Now().UTC(),
-		DeadlineAt:   time.Now().UTC().Add(timeout),
-		Reason:       "stop",
+		PID:           targetPID,
+		RequesterPID:  os.Getpid(),
+		RequestedAt:   requestedAt,
+		DeadlineAt:    requestedAt.Add(timeout),
+		Reason:        "stop",
+		Timeout:       timeout.String(),
+		TimeoutOrigin: timeoutOrigin,
 	}
 	if err := draining.Write(cfg.DataDir(), state); err != nil {
 		result.Elapsed = time.Since(started)
 		return result, fmt.Errorf("registrando pedido de drain: %w", err)
 	}
 
+	emitEvent(options, Event{
+		Kind:        EventSnapshot,
+		PID:         targetPID,
+		Timeout:     timeout,
+		ActiveRuns:  result.ActiveRuns,
+		QueuedTasks: result.QueuedTasks,
+		At:          time.Now(),
+	})
+	stopObservation := startObservation(cfg, options, result, targetPID, started)
+
 	exited, ctxErr := waitExit(ctx, targetPID, timeout)
+	stopObservation()
 	if !exited && !processAlive(targetPID) {
 		exited = true
 	}
@@ -121,7 +162,7 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 	_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
 		Name: daemonevents.EventDrainTimeout,
 		PID:  targetPID,
-		Meta: map[string]any{"timeout": timeout.String(), "reason": "stop"},
+		Meta: map[string]any{"timeout": timeout.String(), "timeout_origin": timeoutOrigin, "reason": "stop"},
 	})
 	result.TimedOut = true
 	result.Elapsed = time.Since(started)
@@ -142,6 +183,13 @@ func finishStop(cfg *config.Config, result *Result, targetPID int, stopErr error
 		return result, rmErr
 	}
 	return result, stopErr
+}
+
+// resolveTimeout aplica flag/override > defaults.drain_timeout > 5m.
+// Options.Timeout <= 0 significa "não informado" nesse caminho.
+func resolveTimeout(cfg *config.Config, options Options) (time.Duration, string) {
+	configured, configuredSet := cfg.Defaults.DrainTimeoutValue()
+	return draining.ResolveTimeout(options.Timeout, options.Timeout > 0, configured, configuredSet, DefaultTimeout)
 }
 
 func validateRoot(ctx context.Context, cfg *config.Config) error {
