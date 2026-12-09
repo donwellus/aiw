@@ -286,7 +286,7 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				execWG.Wait()
 			}()
 
-			// Ticker dedicado da passagem periódica de delivery delegated.
+			// Ticker dedicado da passagem periódica de delivery manual/delegated.
 			// Independente do --interval de varredura da fonte; `--once` e
 			// poll_interval: 0 não iniciam.
 			if pollInterval := cfg.Delivery.PollIntervalValue(); !once && pollInterval > 0 {

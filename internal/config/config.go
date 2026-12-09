@@ -150,8 +150,8 @@ type DeliveryConfig struct {
 	ResumePolicy       string          `yaml:"resume_policy"`
 	Reviewers          ReviewersConfig `yaml:"reviewers"`
 	ReviewersCount     int             `yaml:"reviewers_count"`
-	// PollInterval controla a passagem periódica das runs delivery delegated.
-	// nil usa o default de 5m; 0 explícito desliga.
+	// PollInterval controla a passagem periódica das runs delivery manual e
+	// delegated. nil usa o default de 5m; 0 explícito desliga os dois.
 	PollInterval *Duration `yaml:"poll_interval"`
 }
 

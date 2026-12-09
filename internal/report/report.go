@@ -78,7 +78,8 @@ type Task struct {
 	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
 	Error          string                         `json:"error,omitempty" yaml:"error,omitempty"`
 	// DeliveryNextPollAt é o hint de quando o daemon pretende executar a
-	// próxima passagem periódica de delivery (delivery.merge: delegated).
+	// próxima passagem periódica de delivery (delivery.merge: manual ou
+	// delegated).
 	DeliveryNextPollAt time.Time `json:"delivery_next_poll_at,omitempty" yaml:"delivery_next_poll_at,omitempty"`
 }
 

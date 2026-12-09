@@ -82,7 +82,7 @@ func TestNameAndInspect(t *testing.T) {
 	if status.Installed || status.Current {
 		t.Fatalf("status inicial = %+v", status)
 	}
-	if status.ExpectedVersion != "5" {
+	if status.ExpectedVersion != "6" {
 		t.Fatalf("ExpectedVersion = %q", status.ExpectedVersion)
 	}
 
@@ -94,7 +94,7 @@ func TestNameAndInspect(t *testing.T) {
 	if !status.Installed || !status.Current {
 		t.Fatalf("status após install = %+v", status)
 	}
-	if status.Version != "5" {
+	if status.Version != "6" {
 		t.Fatalf("Version = %q (sem o v)", status.Version)
 	}
 
@@ -149,8 +149,8 @@ func TestInstallCreatesFilesAndResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(skill), "<!-- aiw-coordinator: v5 -->") {
-		t.Fatal("marcador v5 ausente")
+	if !strings.Contains(string(skill), "<!-- aiw-coordinator: v6 -->") {
+		t.Fatal("marcador v6 ausente")
 	}
 	if !strings.Contains(string(skill), "name: aiw-coordinator") {
 		t.Fatal("frontmatter da skill ausente")
@@ -229,7 +229,7 @@ func TestInstallForceReplacesOnlySkill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(skill), "<!-- aiw-coordinator: v5 -->") {
+	if !strings.Contains(string(skill), "<!-- aiw-coordinator: v6 -->") {
 		t.Fatal("skill não foi substituída com --force")
 	}
 	settings, err := os.ReadFile(settingsPath)

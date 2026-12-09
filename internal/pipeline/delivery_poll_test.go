@@ -113,6 +113,17 @@ func (f *deliveryPollFixture) reload(t *testing.T) *RunState {
 	return run
 }
 
+func newManualDeliveryPollFixture(t *testing.T, runID string) *deliveryPollFixture {
+	t.Helper()
+	f := newDeliveryPollFixture(t, runID)
+	f.cfg.Delivery.Merge = MergeModeManual
+	f.run.Delivery.Status = DeliveryStatusManualReview
+	if err := SaveRun(f.cfg, f.run); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func deliveryPollEvents(t *testing.T, cfg *config.Config, runID string) []map[string]any {
 	t.Helper()
 	var polls []map[string]any
@@ -558,5 +569,557 @@ func TestDeliveryPollEventFields(t *testing.T) {
 	}
 	if event["run_id"] != f.run.ID || event["pr_url"] != f.run.PRURL {
 		t.Fatalf("evento = %+v", event)
+	}
+}
+
+func TestNormalizeDeliveryPollMode(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: MergeModeManual},
+		{in: "manual", want: MergeModeManual},
+		{in: " MANUAL ", want: MergeModeManual},
+		{in: "delegated", want: MergeModeDelegated},
+		{in: " DELEGATED ", want: MergeModeDelegated},
+		{in: "auto", want: ""},
+		{in: "bogus", want: ""},
+	}
+	for _, tc := range cases {
+		if got := NormalizeDeliveryPollMode(tc.in); got != tc.want {
+			t.Fatalf("NormalizeDeliveryPollMode(%q) = %q, esperado %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDeliveryPollEligibleManualDelegatedAuto(t *testing.T) {
+	base := func() *RunState {
+		return &RunState{
+			Status:       "paused",
+			DeliveryMode: DeliveryModePR,
+			PRURL:        "https://github.com/owner/repo/pull/1",
+			Delivery: &DeliveryState{
+				Kind:   "pull_request",
+				Status: DeliveryStatusManualReview,
+			},
+		}
+	}
+	cases := []struct {
+		name     string
+		mode     string
+		mutate   func(*RunState)
+		eligible bool
+	}{
+		{name: "manual_review_manual", mode: MergeModeManual, eligible: true},
+		{name: "merged_recovery_manual", mode: MergeModeManual, eligible: true, mutate: func(run *RunState) {
+			run.PRMerged = true
+			run.Delivery.Status = DeliveryStatusMerged
+		}},
+		{name: "merged_sem_prmerged_manual", mode: MergeModeManual, mutate: func(run *RunState) {
+			run.Delivery.Status = DeliveryStatusMerged
+		}},
+		{name: "pr_review_manual", mode: MergeModeManual, mutate: func(run *RunState) {
+			run.Delivery.Status = DeliveryStatusPRReview
+		}},
+		{name: "auto_merge_manual", mode: MergeModeManual, mutate: func(run *RunState) {
+			run.Delivery.Status = DeliveryStatusAutoMergeEnabled
+		}},
+		{name: "local_manual_review_manual", mode: MergeModeManual, mutate: func(run *RunState) {
+			run.DeliveryMode = DeliveryModeLocal
+		}},
+		{name: "sem_pr_manual", mode: MergeModeManual, mutate: func(run *RunState) { run.PRURL = "" }},
+		{name: "sem_delivery_manual", mode: MergeModeManual, mutate: func(run *RunState) { run.Delivery = nil }},
+		{name: "not_paused_manual", mode: MergeModeManual, mutate: func(run *RunState) { run.Status = "succeeded" }},
+		{name: "pr_review_delegated", mode: MergeModeDelegated, eligible: true, mutate: func(run *RunState) {
+			run.Delivery.Status = DeliveryStatusPRReview
+		}},
+		{name: "auto_merge_delegated", mode: MergeModeDelegated, eligible: true, mutate: func(run *RunState) {
+			run.Delivery.Status = DeliveryStatusAutoMergeEnabled
+		}},
+		{name: "merged_recovery_delegated", mode: MergeModeDelegated, eligible: true, mutate: func(run *RunState) {
+			run.PRMerged = true
+			run.Delivery.Status = DeliveryStatusMerged
+		}},
+		{name: "manual_review_delegated", mode: MergeModeDelegated},
+		{name: "manual_review_auto", mode: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := base()
+			if tc.mutate != nil {
+				tc.mutate(run)
+			}
+			eligible, reason := DeliveryPollEligible(run, tc.mode)
+			if eligible != tc.eligible {
+				t.Fatalf("eligible = %v (%s), esperado %v", eligible, reason, tc.eligible)
+			}
+		})
+	}
+	if eligible, _ := DeliveryPollEligible(nil, MergeModeManual); eligible {
+		t.Fatal("run nil deveria ser inelegível")
+	}
+}
+
+func assertManualPending(t *testing.T, f *deliveryPollFixture, wantResult string) {
+	t.Helper()
+	loaded := f.reload(t)
+	if loaded.Status != "paused" || loaded.PRMerged {
+		t.Fatalf("run alterada: status=%s pr_merged=%v", loaded.Status, loaded.PRMerged)
+	}
+	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusManualReview {
+		t.Fatalf("delivery.status = %+v, esperado manual_review", loaded.Delivery)
+	}
+	if calls := f.seam.mergeCalls(); len(calls) != 0 {
+		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", calls)
+	}
+	event := lastEvent(t, f.cfg.Root, f.run.ID, "delivery.poll")
+	if event["result"] != wantResult {
+		t.Fatalf("evento = %+v, esperado result=%s", event, wantResult)
+	}
+}
+
+func TestDeliveryPollManualPendingResults(t *testing.T) {
+	cases := []struct {
+		name   string
+		want   string
+		status prStatus
+		mutate func(*deliveryPollFixture)
+	}{
+		{name: "waiting_approval", want: DeliveryPollWaitingApproval, status: prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}},
+		{name: "checks_pending", want: DeliveryPollChecksPending, mutate: func(f *deliveryPollFixture) {
+			f.cfg.Delivery.RequireCI = boolPtr(true)
+			f.cfg.Delivery.RequiredChecks = []string{"verify"}
+		}, status: prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED",
+			StatusChecks: []prCheck{{Name: "verify", Status: "IN_PROGRESS"}}}},
+		{name: "checks_failed", want: DeliveryPollChecksFailed, mutate: func(f *deliveryPollFixture) {
+			f.cfg.Delivery.RequireCI = boolPtr(true)
+			f.cfg.Delivery.RequiredChecks = []string{"verify"}
+		}, status: prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED",
+			StatusChecks: []prCheck{{Name: "verify", Status: "COMPLETED", Conclusion: "FAILURE"}}}},
+		{name: "changed", want: DeliveryPollChanged, mutate: func(f *deliveryPollFixture) {
+			f.run.CIFix = &CIFixState{LastHead: "old", LastHeadSource: "observed"}
+			if err := SaveRun(f.cfg, f.run); err != nil {
+				t.Fatal(err)
+			}
+		}, status: prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED", HeadRefOid: "new"}},
+		{name: "closed", want: DeliveryPollClosed, status: prStatus{State: "CLOSED", Mergeable: "UNKNOWN"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newManualDeliveryPollFixture(t, "run-poll-manual-"+tc.name)
+			if tc.mutate != nil {
+				tc.mutate(f)
+			}
+			f.stub.Status = tc.status
+			result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("PollDelivery: %v", err)
+			}
+			if result.Result != tc.want {
+				t.Fatalf("resultado = %+v, esperado %s", result, tc.want)
+			}
+			if result.AutoMergeEnabled || result.Merged {
+				t.Fatalf("resultado manual não deveria armar auto-merge/merge: %+v", result)
+			}
+			assertManualPending(t, f, tc.want)
+
+			// A restauração de manual_review mantém a run elegível ao próximo tick.
+			second, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("segunda passagem: %v", err)
+			}
+			if second.Skipped {
+				t.Fatalf("segunda passagem não deveria ser skipped: %+v", second)
+			}
+		})
+	}
+}
+
+func TestDeliveryPollManualReadyToMerge(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-ready")
+	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
+
+	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	if result.Result != DeliveryPollReadyToMerge || result.AutoMergeEnabled || result.Merged {
+		t.Fatalf("resultado = %+v", result)
+	}
+	if calls := f.seam.mergeCalls(); len(calls) != 0 {
+		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", calls)
+	}
+	loaded := f.reload(t)
+	if loaded.Status != "paused" || loaded.Delivery.Status != DeliveryStatusManualReview {
+		t.Fatalf("run deveria seguir paused/manual_review: %+v %+v", loaded, loaded.Delivery)
+	}
+	if loaded.Delivery.AutoMergeEnabled {
+		t.Fatalf("manual não deveria gravar auto_merge_enabled: %+v", loaded.Delivery)
+	}
+	counts := map[string]int{}
+	for _, ev := range readCIFixEvents(t, f.cfg.Root, f.run.ID) {
+		name, _ := ev["name"].(string)
+		counts[name]++
+	}
+	if counts["delivery.auto_merge_enabled"] != 0 {
+		t.Fatalf("manual não deveria emitir delivery.auto_merge_enabled: %+v", counts)
+	}
+	assertManualPending(t, f, DeliveryPollReadyToMerge)
+}
+
+func TestDeliveryPollManualMerged(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-merged")
+	f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
+	f.run.Delivery.NextPollAt = time.Now().Add(5 * time.Minute).UTC()
+	if err := SaveRun(f.cfg, f.run); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	if result.Result != DeliveryPollMerged || !result.Merged || !result.NextPollAt.IsZero() {
+		t.Fatalf("resultado = %+v", result)
+	}
+	if calls := f.seam.mergeCalls(); len(calls) != 0 {
+		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", calls)
+	}
+	loaded := f.reload(t)
+	if loaded.Status != "succeeded" || !loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusMerged {
+		t.Fatalf("run não concluída: %+v %+v", loaded, loaded.Delivery)
+	}
+	if !loaded.Delivery.NextPollAt.IsZero() {
+		t.Fatalf("next_poll_at deveria ser zero: %v", loaded.Delivery.NextPollAt)
+	}
+	if f.source.markDoneCount() != 1 {
+		t.Fatalf("MarkDone chamado %d vez(es)", f.source.markDoneCount())
+	}
+	event := lastEvent(t, f.cfg.Root, f.run.ID, "delivery.poll")
+	if event["result"] != DeliveryPollMerged {
+		t.Fatalf("evento = %+v", event)
+	}
+	success := lastEvent(t, f.cfg.Root, f.run.ID, "run.succeeded")
+	if success["reason"] != "delivery_poll" {
+		t.Fatalf("reason = %v", success["reason"])
+	}
+}
+
+func TestDeliveryPollManualMergedRecovery(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-recovery")
+	f.run.PRMerged = true
+	f.run.Delivery.Status = DeliveryStatusMerged
+	f.run.Delivery.MergedAt = time.Now().UTC()
+	if err := SaveRun(f.cfg, f.run); err != nil {
+		t.Fatal(err)
+	}
+	f.stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
+		return prStatus{}, errors.New("a recuperação não deveria consultar o PR")
+	}
+
+	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	if result.Result != DeliveryPollMerged || !result.Merged {
+		t.Fatalf("resultado = %+v", result)
+	}
+	if f.stub.ChecksCalls != 0 {
+		t.Fatalf("Checks chamado %d vez(es)", f.stub.ChecksCalls)
+	}
+	if f.source.markDoneCount() != 1 {
+		t.Fatalf("MarkDone chamado %d vez(es)", f.source.markDoneCount())
+	}
+	loaded := f.reload(t)
+	if loaded.Status != "succeeded" {
+		t.Fatalf("run = %+v", loaded)
+	}
+	success := lastEvent(t, f.cfg.Root, f.run.ID, "run.succeeded")
+	if success["reason"] != "delivery_poll_recovery" {
+		t.Fatalf("reason = %v", success["reason"])
+	}
+}
+
+func TestDeliveryPollManualRestoresManualReview(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-restore")
+	f.cfg.Delivery.RequireCI = boolPtr(true)
+	f.cfg.Delivery.RequiredChecks = []string{"verify"}
+	f.cfg.Delivery.CIFix = boolPtr(true)
+	f.cfg.Delivery.CIFixChecks = []string{"verify"}
+	f.cfg.Delivery.MaxCIFixRounds = 1
+	f.run.CIFix = &CIFixState{Rounds: 1, LastHead: "head"}
+	if err := SaveRun(f.cfg, f.run); err != nil {
+		t.Fatal(err)
+	}
+	f.stub.Status = prStatus{
+		State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED", HeadRefOid: "head",
+		StatusChecks: []prCheck{{Name: "verify", Status: "COMPLETED", Conclusion: "FAILURE"}},
+	}
+
+	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	if result.Result != DeliveryPollChecksFailed {
+		t.Fatalf("resultado = %+v", result)
+	}
+	assertManualPending(t, f, DeliveryPollChecksFailed)
+
+	// Sem restaurar manual_review, o status transitório remediating deixaria a
+	// run inelegível; a segunda passagem prova que ela voltou a ser elegível.
+	firstCalls := f.stub.ChecksCalls
+	second, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("segunda passagem: %v", err)
+	}
+	if second.Skipped || f.stub.ChecksCalls <= firstCalls {
+		t.Fatalf("run não voltou a ser elegível: %+v calls=%d", second, f.stub.ChecksCalls)
+	}
+
+	// Erro real também deixa a run recuperável em manual_review.
+	f2 := newManualDeliveryPollFixture(t, "run-poll-manual-error")
+	f2.stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
+		return prStatus{}, errors.New("falha temporária no host")
+	}
+	if _, err := f2.pipeline.PollDelivery(context.Background(), f2.run.ID); err == nil {
+		t.Fatal("esperava erro real")
+	}
+	loaded := f2.reload(t)
+	if loaded.Delivery.Status != DeliveryStatusManualReview || loaded.Status != "paused" {
+		t.Fatalf("erro real deveria preservar manual_review: %+v %+v", loaded, loaded.Delivery)
+	}
+	event := lastEvent(t, f2.cfg.Root, f2.run.ID, "delivery.poll")
+	if event["result"] != DeliveryPollError {
+		t.Fatalf("evento = %+v", event)
+	}
+}
+
+func TestRestoreManualReview(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*RunState)
+		want  string
+	}{
+		{name: "resolving_conflict", setup: func(run *RunState) { run.Delivery.Status = "resolving_conflict" }, want: DeliveryStatusManualReview},
+		{name: "remediating", setup: func(run *RunState) { run.Delivery.Status = "remediating" }, want: DeliveryStatusManualReview},
+		{name: "manual_review", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusManualReview }, want: DeliveryStatusManualReview},
+		{name: "merged_prmerged", setup: func(run *RunState) {
+			run.PRMerged = true
+			run.Delivery.Status = DeliveryStatusMerged
+		}, want: DeliveryStatusMerged},
+		{name: "merged_sem_prmerged", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusMerged }, want: DeliveryStatusMerged},
+		{name: "sem_delivery", setup: func(run *RunState) { run.Delivery = nil }, want: DeliveryStatusManualReview},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newManualDeliveryPollFixture(t, "run-restore-"+tc.name)
+			tc.setup(f.run)
+			f.pipeline.restoreManualReview(f.run)
+			if f.run.Delivery == nil || f.run.Delivery.Status != tc.want {
+				t.Fatalf("delivery = %+v, esperado %s", f.run.Delivery, tc.want)
+			}
+		})
+	}
+	f := newManualDeliveryPollFixture(t, "run-restore-nil")
+	f.pipeline.restoreManualReview(nil)
+}
+
+func TestDeliveryPollManualExternalReview(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-review")
+	f.cfg.Delivery.ExternalReview = "require"
+	reviewer := &reviewTestSource{review: source.PullRequestReview{
+		Decision: "CHANGES_REQUESTED",
+		Feedback: []source.PullRequestFeedback{
+			{ID: "review:manual-1", Kind: "review", Body: "ajuste o erro", Author: "reviewer"},
+			{ID: "thread:manual-1", Kind: "thread-comment", Body: "comentário na linha", Author: "reviewer"},
+		},
+	}}
+	f.pipeline.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
+		return reviewer, nil
+	}
+	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "CHANGES_REQUESTED"}
+
+	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	if result.Result != DeliveryPollWaitingApproval {
+		t.Fatalf("resultado = %+v", result)
+	}
+	loaded := f.reload(t)
+	if loaded.ExternalReview == nil || len(loaded.ExternalReview.Processed) != 2 {
+		t.Fatalf("feedback externo não processado: %+v", loaded.ExternalReview)
+	}
+	if len(reviewer.replies) == 0 {
+		t.Fatal("passagem manual deveria responder o review externo")
+	}
+	if calls := f.seam.mergeCalls(); len(calls) != 0 {
+		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", calls)
+	}
+	if polls := deliveryPollEvents(t, f.cfg, f.run.ID); len(polls) != 1 {
+		t.Fatalf("delivery.poll = %+v", polls)
+	}
+	assertManualPending(t, f, DeliveryPollWaitingApproval)
+}
+
+func TestDeliveryPollManualDoesNotSyncBase(t *testing.T) {
+	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(cfg.Root, "demo")
+	addGitHubRemoteMappedToBare(t, repo, "origin")
+	cfg.Delivery.Mode = DeliveryModePR
+	cfg.Delivery.Merge = MergeModeManual
+	cfg.Delivery.RequireCI = boolPtr(false)
+	cfg.Delivery.ResumePolicy = "off"
+	cfg.Delivery.ExternalReview = "ignore"
+	cfg.Delivery.ResolveConflicts = "off"
+	cfg.Codebase.Remote = "origin"
+	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-poll-manual-no-sync", DeliveryModePR)
+	run.CodebaseRemote = "origin"
+	run.CodebaseProvider = "github"
+	run.Delivery = &DeliveryState{
+		Provider: "github",
+		Kind:     "pull_request",
+		URL:      "https://github.com/owner/repo/pull/78",
+		Branch:   run.Branch,
+		Status:   DeliveryStatusManualReview,
+	}
+	run.PRURL = run.Delivery.URL
+	runTestGit(t, wt.Path, "push", "-u", "origin", run.Branch)
+	runTestGit(t, repo, "fetch", "origin")
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	localHead := strings.TrimSpace(runTestGit(t, wt.Path, "rev-parse", "HEAD"))
+
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	p.CheckProvider = &stubCIProvider{Status: prStatus{
+		State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED", HeadRefOid: localHead,
+	}}
+	seam := installMergeSeam(p)
+	p.Sources = netTestOpener{src: &pollWriteBackSource{}}
+
+	writeTestFile(t, filepath.Join(repo, "main-advance.txt"), "advance\n")
+	runTestGit(t, repo, "add", "-A")
+	runTestGit(t, repo, "commit", "-m", "advance main")
+	runTestGit(t, repo, "push", "origin", "main")
+	runTestGit(t, repo, "fetch", "origin")
+
+	result, err := p.PollDelivery(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	if result.Result != DeliveryPollReadyToMerge {
+		t.Fatalf("resultado = %+v", result)
+	}
+	if calls := seam.mergeCalls(); len(calls) != 0 {
+		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", calls)
+	}
+	afterHead := strings.TrimSpace(runTestGit(t, wt.Path, "rev-parse", "HEAD"))
+	if afterHead != localHead {
+		t.Fatalf("HEAD do worktree mudou: %s -> %s", localHead, afterHead)
+	}
+	remoteHead := strings.TrimSpace(runTestGit(t, repo, "rev-parse", "refs/remotes/origin/"+run.Branch))
+	if remoteHead != localHead {
+		t.Fatalf("branch remota mudou: %s -> %s", localHead, remoteHead)
+	}
+	for _, event := range readCIFixEvents(t, cfg.Root, run.ID) {
+		name, _ := event["name"].(string)
+		if strings.HasPrefix(name, "base.sync") {
+			t.Fatalf("evento de sync preventivo emitido: %s", name)
+		}
+	}
+}
+
+func TestDeliveryPollManualPendingRemainsEligible(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-eligible")
+	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
+
+	first, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("primeira passagem: %v", err)
+	}
+	if first.Result != DeliveryPollWaitingApproval {
+		t.Fatalf("primeira = %+v", first)
+	}
+	second, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+	if err != nil {
+		t.Fatalf("segunda passagem: %v", err)
+	}
+	if second.Skipped || second.Result != DeliveryPollWaitingApproval {
+		t.Fatalf("segunda = %+v", second)
+	}
+	if f.stub.ChecksCalls != 2 {
+		t.Fatalf("Checks chamado %d vez(es)", f.stub.ChecksCalls)
+	}
+}
+
+func TestDeliveryPollManualEventFields(t *testing.T) {
+	f := newManualDeliveryPollFixture(t, "run-poll-manual-event")
+	next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
+	f.run.Delivery.NextPollAt = next
+	if err := SaveRun(f.cfg, f.run); err != nil {
+		t.Fatal(err)
+	}
+	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
+
+	if _, err := f.pipeline.PollDelivery(context.Background(), f.run.ID); err != nil {
+		t.Fatalf("PollDelivery: %v", err)
+	}
+	event := lastEvent(t, f.cfg.Root, f.run.ID, "delivery.poll")
+	for _, field := range []string{"result", "reason", "run_id", "pr_url", "delivery_status", "next_poll_at"} {
+		if _, ok := event[field]; !ok {
+			t.Fatalf("evento sem %s: %+v", field, event)
+		}
+	}
+	if event["run_id"] != f.run.ID || event["pr_url"] != f.run.PRURL {
+		t.Fatalf("evento = %+v", event)
+	}
+	if event["delivery_status"] != DeliveryStatusManualReview {
+		t.Fatalf("delivery_status = %v", event["delivery_status"])
+	}
+	if event["next_poll_at"] != next.Format(time.RFC3339Nano) {
+		t.Fatalf("next_poll_at = %v, esperado %s", event["next_poll_at"], next.Format(time.RFC3339Nano))
+	}
+}
+
+func TestDeliveryPollManualSkipped(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*deliveryPollFixture)
+	}{
+		{name: "pr_review", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusPRReview }},
+		{name: "succeeded", mutate: func(f *deliveryPollFixture) { f.run.Status = "succeeded" }},
+		{name: "delivery_open", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusOpen }},
+		{name: "merged_sem_prmerged", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusMerged }},
+		{name: "local", mutate: func(f *deliveryPollFixture) { f.run.DeliveryMode = DeliveryModeLocal }},
+		{name: "merge_auto", mutate: func(f *deliveryPollFixture) { f.cfg.Delivery.Merge = "auto" }},
+		{name: "merge_bogus", mutate: func(f *deliveryPollFixture) { f.cfg.Delivery.Merge = "bogus" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newManualDeliveryPollFixture(t, "run-poll-manual-skip-"+tc.name)
+			tc.mutate(f)
+			if err := SaveRun(f.cfg, f.run); err != nil {
+				t.Fatal(err)
+			}
+			result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("PollDelivery: %v", err)
+			}
+			if !result.Skipped || result.Result != DeliveryPollSkipped {
+				t.Fatalf("resultado = %+v", result)
+			}
+			if polls := deliveryPollEvents(t, f.cfg, f.run.ID); len(polls) != 0 {
+				t.Fatalf("skipped não deveria emitir delivery.poll: %+v", polls)
+			}
+			if f.stub.ChecksCalls != 0 {
+				t.Fatalf("Checks chamado %d vez(es)", f.stub.ChecksCalls)
+			}
+			loaded := f.reload(t)
+			if loaded.Status != f.run.Status || loaded.Delivery.Status != f.run.Delivery.Status {
+				t.Fatalf("run alterada: %+v", loaded)
+			}
+		})
 	}
 }
