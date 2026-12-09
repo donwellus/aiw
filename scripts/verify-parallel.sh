@@ -65,7 +65,14 @@ case "$stage" in
   implement)
     name="AIW_CHANGE-$(basename "$PWD").md"
     printf 'change %s\n' "$(basename "$PWD")" >> "$name"
+    mkdir -p .aiw-run
+    printf '%s\n' '{"title":"feat: tarefa do pipeline","labels":[]}' > .aiw-run/pr.json
     echo "implemented"
+    ;;
+  pr)
+    mkdir -p .aiw-run
+    printf '%s\n' '{"title":"feat: tarefa do pipeline","labels":[]}' > .aiw-run/pr.json
+    echo "ok $stage"
     ;;
   review)
     echo "APROVADO"
@@ -218,10 +225,11 @@ for run in runs:
     ).strip()
     run_suffix = branch.rsplit("/", 1)[-1]
     assert run_suffix in content, (branch, content)
-    log = subprocess.check_output(
-        ["git", "-C", str(worktree), "log", "--oneline", "-5"], text=True
-    )
-    assert "aiw:" in log, log
+    subjects = subprocess.check_output(
+        ["git", "-C", str(worktree), "log", "--format=%s", "-5"], text=True
+    ).splitlines()
+    assert "feat: tarefa do pipeline" in subjects, (run["id"], subjects)
+    assert all(not subject.lower().startswith("aiw:") for subject in subjects), subjects
     status = subprocess.check_output(
         ["git", "-C", str(worktree), "status", "--porcelain"], text=True
     )
