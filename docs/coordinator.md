@@ -690,9 +690,12 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `aiw_config_preview` → confirmação humana → `aiw_config_apply` (com o
   `aiw_daemon_restart` separado). Com `pr_meta: agent`, os workers geram
-  `.aiw-run/pr.md` e usam título/corpo no commit e no PR; o coordinator não
-  edita esse artefato, não faz commit/push e reporta
-  `delivery.pr_meta_fallback` quando a entrega cair no formato fixo.
+  `.aiw-run/pr.md` e usam título/corpo no commit e no PR; nos demais casos o
+  `.aiw-run/pr.json` é obrigatório para commit/PR novo. Sem metadado válido a
+  entrega bloqueia (`.aiw-run/delivery-pr-json-blocked.md`, evento
+  `delivery.pr_json_blocked`) após uma única regeneração do `pr.json` por run; o
+  coordinator não edita esses artefatos, não faz commit/push e reporta
+  `delivery.pr_meta_fallback` apenas como diagnóstico de `pr.md` ausente/inválido.
 - Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
   `fix/<run-id>`); clean, adopt e merge reconhecem ambas. O modo `type` é
   case-sensitive: `FEAT:`/`Delivery:` caem em `aiw/<run-id>`.

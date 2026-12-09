@@ -73,6 +73,13 @@ type CIFixState struct {
 	UpdatedAt       time.Time             `json:"updated_at,omitempty"`
 }
 
+// PRJSONRetryState marca que a regeneração única do `.aiw-run/pr.json` já foi
+// consumida nesta run. Fica no run.json para que polls/retomadas não repitam a
+// chamada ao engine.
+type PRJSONRetryState struct {
+	Attempted bool `json:"attempted,omitempty"`
+}
+
 type ConflictState struct {
 	Attempts     int       `json:"attempts,omitempty"`
 	BaseRef      string    `json:"base_ref,omitempty"`
@@ -165,6 +172,7 @@ type RunState struct {
 	PRURL            string               `json:"pr_url,omitempty"`
 	PRMerged         bool                 `json:"pr_merged,omitempty"`
 	MergedAt         time.Time            `json:"merged_at,omitempty"`
+	PRJSONRetry      *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
 	BaseSync         *BaseSyncState       `json:"base_sync,omitempty"`
 	BranchSync       *BranchSyncState     `json:"branch_sync,omitempty"`
 	Delivery         *DeliveryState       `json:"delivery,omitempty"`

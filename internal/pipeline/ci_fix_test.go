@@ -4,12 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/telemetry"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 func TestParseCIVerdict(t *testing.T) {
@@ -19,6 +23,35 @@ func TestParseCIVerdict(t *testing.T) {
 	}
 	if !strings.Contains(verdict.Details, "golden.spec.ts") {
 		t.Fatalf("details = %q", verdict.Details)
+	}
+}
+
+func TestParseCIVerdictCommit(t *testing.T) {
+	verdict := parseCIVerdict(strings.Join([]string{
+		"DECISION: FIX_CODE",
+		"commit: fix(ci): primeiro",
+		"DETAILS:",
+		"COMMIT: não entra nos detalhes",
+		"COMMIT: fix(ci): último",
+	}, "\n"))
+	if !verdict.CommitPresent || verdict.Commit != "fix(ci): último" {
+		t.Fatalf("verdict = %+v; esperado a última linha COMMIT", verdict)
+	}
+	if verdict.Decision != "FIX_CODE" {
+		t.Fatalf("decision = %q", verdict.Decision)
+	}
+	if got := parseCIVerdict("DECISION: RETRY_CI\nDETAILS: x\n"); got.CommitPresent {
+		t.Fatalf("COMMIT inexistente não deveria ser marcado: %+v", got)
+	}
+}
+
+func TestCIVerdictCommitInsideDetails(t *testing.T) {
+	verdict := parseCIVerdict("DECISION: FIX_CODE\nDETAILS:\nCOMMIT: fix(ci): capturado\nresto\n")
+	if !verdict.CommitPresent || verdict.Commit != "fix(ci): capturado" {
+		t.Fatalf("verdict = %+v; COMMIT dentro de DETAILS deveria ser capturado", verdict)
+	}
+	if strings.Contains(verdict.Details, "COMMIT:") {
+		t.Fatalf("Details = %q; COMMIT não deveria entrar no texto de detalhes", verdict.Details)
 	}
 }
 
@@ -221,6 +254,130 @@ func TestFailedCIFixChecksRejectsUnmatched(t *testing.T) {
 	if failed := p.failedCIFixChecks(status); len(failed) != 0 {
 		t.Fatalf("failed = %+v", failed)
 	}
+}
+
+func TestCIFixCommitSubject(t *testing.T) {
+	for _, decision := range []string{"FIX_CODE", "FIX_TEST"} {
+		t.Run(decision, func(t *testing.T) {
+			p, cfg, run, wt, check, trace := newCIFixCommitScenario(t, "run-ci-commit-"+decision, decision, false)
+			ok, err := p.remediateCIFailure(context.Background(), run, trace, wt, check, 0)
+			if err != nil || !ok {
+				t.Fatalf("remediateCIFailure = %v, %v", ok, err)
+			}
+			loaded, err := LoadRun(cfg, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if subject := strings.TrimSpace(runTestGit(t, loaded.Worktree, "log", "-1", "--format=%s")); subject != "fix(ci): segunda tentativa" {
+				t.Fatalf("assunto do commit = %q", subject)
+			}
+			if loaded.CIFix == nil || loaded.CIFix.Rounds != 1 {
+				t.Fatalf("Rounds = %+v; esperado 1", loaded.CIFix)
+			}
+			if calls := countStepEngineCalls(t, cfg, run.ID, "ci-correct"); calls != 2 {
+				t.Fatalf("engine ci-correct chamado %d vez(es); esperado 2", calls)
+			}
+			if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "ci.fix.commit_invalid"); len(events) != 1 {
+				t.Fatalf("eventos ci.fix.commit_invalid = %d; esperado 1", len(events))
+			}
+		})
+	}
+}
+
+func TestCIFixCommitInvalidBlocks(t *testing.T) {
+	p, cfg, run, wt, check, trace := newCIFixCommitScenario(t, "run-ci-commit-blocked", "FIX_CODE", true)
+	headBefore := strings.TrimSpace(runTestGit(t, wt.Path, "rev-parse", "HEAD"))
+
+	ok, err := p.remediateCIFailure(context.Background(), run, trace, wt, check, 0)
+	if ok || !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("remediateCIFailure = %v, %v; esperado ErrDeliveryPending", ok, err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headAfter := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("não deveria criar commit: antes=%s depois=%s", headBefore, headAfter)
+	}
+	if loaded.CIFix == nil || loaded.CIFix.Rounds != 1 {
+		t.Fatalf("Rounds = %+v; esperado 1", loaded.CIFix)
+	}
+	if loaded.CIFix.BlockersPath == "" {
+		t.Fatal("BlockersPath vazio")
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "ci-blockers.md")); err != nil {
+		t.Fatalf("ci-blockers.md ausente: %v", err)
+	}
+	events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "ci.fix.commit_invalid")
+	if len(events) != 2 || events[1]["blocked"] != true {
+		t.Fatalf("eventos ci.fix.commit_invalid = %+v; esperado 2 com blocked=true", events)
+	}
+	if blocked := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "ci.fix.blocked"); len(blocked) != 1 {
+		t.Fatalf("eventos ci.fix.blocked = %d; esperado 1", len(blocked))
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "ci-correct"); calls != 2 {
+		t.Fatalf("engine ci-correct chamado %d vez(es); esperado 2", calls)
+	}
+}
+
+func newCIFixCommitScenario(t *testing.T, runID, decision string, alwaysInvalid bool) (*Pipeline, *config.Config, *RunState, *worktree.Worktree, prCheck, telemetry.Trace) {
+	t.Helper()
+	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
+	repo := filepath.Join(root, "demo")
+	addGitHubRemoteMappedToBare(t, repo, "origin")
+	cfg.Codebase.Remote = "origin"
+	cfg.Delivery.Mode = DeliveryModePR
+	cfg.Delivery.CIFix = boolPtr(true)
+	cfg.Delivery.CIFixChecks = []string{"verify"}
+	cfg.Delivery.MaxCIFixRounds = 2
+
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "count")
+	script := filepath.Join(dir, "fixer.sh")
+	second := "printf 'COMMIT: fix(ci): segunda tentativa\\nDETAILS: ajuste\\n'"
+	if alwaysInvalid {
+		second = "printf 'DECISION: " + decision + "\\nDETAILS: ainda sem commit\\n'"
+	}
+	changeFile := "ci-fix-retry.txt"
+	if decision == "FIX_TEST" {
+		changeFile = "ci_fix_retry.spec.ts"
+	}
+	body := "#!/bin/sh\n" +
+		"N=$(cat \"$AIW_TEST_COUNT\" 2>/dev/null || echo 0)\n" +
+		"N=$((N+1))\n" +
+		"echo \"$N\" > \"$AIW_TEST_COUNT\"\n" +
+		"printf 'correção ci\\n' >> " + changeFile + "\n" +
+		"if [ \"$N\" -eq 1 ]; then\n" +
+		"  printf 'DECISION: " + decision + "\\nDETAILS: ajuste inicial\\n'\n" +
+		"else\n" +
+		"  " + second + "\n" +
+		"fi\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIW_TEST_COUNT", counter)
+	cfg.Engines["fixer"] = config.EngineConfig{Driver: "exec", Command: []string{script}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "fixer"}}
+
+	run, wt := seedDeliveryRun(t, cfg, task, ref, runID, DeliveryModePR)
+	wt.Remote = "origin"
+	run.CodebaseRemote = "origin"
+	run.CodebaseProvider = "github"
+	run.PRURL = "https://github.com/owner/repo/pull/90"
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	p.CI = &fakeCIProvider{result: ci.LogResult{
+		Log:      "verify falhou\n",
+		Metadata: ci.LogMetadata{Provider: "github", Check: "verify", Conclusion: "FAILURE"},
+	}}
+	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.ci-fix"})
+	check := prCheck{Name: "verify", Status: "COMPLETED", Conclusion: "FAILURE", DetailsURL: "https://github.com/owner/repo/actions/runs/1/job/2"}
+	return p, cfg, run, wt, check, trace
 }
 
 func TestValidateCompletionRequiresDeliveredPR(t *testing.T) {

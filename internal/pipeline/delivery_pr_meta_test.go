@@ -64,6 +64,9 @@ func TestParsePRArtifact(t *testing.T) {
 		{"titulo vazio", "title:   \n\nCorpo\n", "title_empty"},
 		{"titulo multilinha", "title: feat: um\ntitle: dois\n\nCorpo\n", "title_multiline"},
 		{"titulo longo", "title: " + strings.Repeat("a", 257) + "\n\nCorpo\n", "title_too_long"},
+		{"titulo com prefixo aiw", "title: aiw: feat: x\n\nCorpo\n", "title_aiw_prefix"},
+		{"titulo com prefixo AIW", "title: AIW: feat: x\n\nCorpo\n", "title_aiw_prefix"},
+		{"titulo com prefixo Aiw", "title: Aiw: feat: x\n\nCorpo\n", "title_aiw_prefix"},
 		{"corpo vazio", "title: feat: um\n\n   \n", "body_empty"},
 		{"termina no titulo", "title: feat: um", "body_empty"},
 	}
@@ -260,11 +263,11 @@ func TestRunPRMetaFallbackFormats(t *testing.T) {
 				t.Fatalf("Run = %+v, %v", res, err)
 			}
 			run, _ := LoadRun(cfg, res.RunID)
-			if seam.Title != "aiw: "+run.Task.Title {
+			if seam.Title != "feat(fake): metadado de PR" {
 				t.Fatalf("title = %q", seam.Title)
 			}
 			subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--pretty=%s"))
-			if subject != "aiw: "+run.Task.Title+" ("+run.ID+")" {
+			if subject != "feat(fake): metadado de PR" {
 				t.Fatalf("subject = %q", subject)
 			}
 			event := lastPRMetaEvent(t, cfg, run.ID, "delivery.pr_meta_fallback")
@@ -376,12 +379,19 @@ func TestRunPRMetaFallbackWriteError(t *testing.T) {
 		blockArtifactDir: true,
 		meta:             "stdout:title: feat: via stdout\n\nCorpo via stdout.\n",
 	})
-	event := assertPRMetaFallbackBase(t, p, run, seam, "write_error")
-	if detail, _ := event["detail"].(string); strings.TrimSpace(detail) == "" {
-		t.Fatal("write_error deveria registrar detail")
+	// Sem .aiw-run utilizável, o pr.json fica ilegível e a entrega bloqueia.
+	if seam.Calls != 0 {
+		t.Fatalf("não deveria criar PR: %+v", seam)
 	}
-	if countStepEngineCalls(t, cfg, run.ID, "pr") != 1 {
-		t.Fatal("write_error deveria ter uma chamada do engine pr")
+	blocked := lastPRMetaEvent(t, cfg, run.ID, "delivery.pr_json_blocked")
+	if blocked == nil {
+		t.Fatalf("evento delivery.pr_json_blocked ausente; logs=%v", p.Log)
+	}
+	if reason, _ := blocked["reason"].(string); reason != "read_error" {
+		t.Fatalf("reason = %q; esperado read_error", reason)
+	}
+	if countStepEngineCalls(t, cfg, run.ID, "pr") != 2 {
+		t.Fatalf("esperado 1 geração de pr.md + 1 retry do pr.json, foi %d", countStepEngineCalls(t, cfg, run.ID, "pr"))
 	}
 }
 
@@ -457,20 +467,21 @@ func runPRMetaScenario(t *testing.T, sc prMetaScenario) (*Pipeline, *config.Conf
 	return p, cfg, run, seam
 }
 
-// assertPRMetaFallbackBase valida o formato fixo de commit/título/corpo e
-// exige exatamente um delivery.pr_meta_fallback com path absoluto.
+// assertPRMetaFallbackBase valida a entrega pelo pr.json válido do fake (o
+// pr.md inválido é apenas diagnóstico) e exige exatamente um
+// delivery.pr_meta_fallback com path absoluto.
 func assertPRMetaFallbackBase(t *testing.T, p *Pipeline, run *RunState, seam *prSeamCapture, reason string) map[string]any {
 	t.Helper()
-	if seam.Title != "aiw: "+run.Task.Title {
-		t.Fatalf("title = %q, esperado formato fixo", seam.Title)
+	if seam.Title != "feat(fake): metadado de PR" {
+		t.Fatalf("title = %q", seam.Title)
 	}
 	wantBody := p.prBody(run, p.readWork(run, "spec.md"))
 	if seam.Body != wantBody {
-		t.Fatalf("corpo = %q, esperado formato fixo %q", seam.Body, wantBody)
+		t.Fatalf("corpo = %q, esperado %q", seam.Body, wantBody)
 	}
 	subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--pretty=%s"))
-	if subject != "aiw: "+run.Task.Title+" ("+run.ID+")" {
-		t.Fatalf("subject = %q, esperado formato fixo", subject)
+	if subject != "feat(fake): metadado de PR" {
+		t.Fatalf("subject = %q", subject)
 	}
 	var events []map[string]any
 	for _, event := range readPRMetaEvents(t, p.Cfg, run.ID) {
@@ -510,7 +521,7 @@ func TestRunPRMetaNoneModeIgnoresAgent(t *testing.T) {
 		t.Fatal("modo none não deveria chamar o engine pr")
 	}
 	subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--pretty=%s"))
-	if subject != "aiw: "+run.Task.Title+" ("+run.ID+")" {
+	if subject != "feat(fake): metadado de PR" {
 		t.Fatalf("subject = %q", subject)
 	}
 	if lastPRMetaEvent(t, cfg, run.ID, "delivery.pr_meta_fallback") != nil {
@@ -537,7 +548,7 @@ func TestRunPRMetaLocalModeIgnoresAgent(t *testing.T) {
 		t.Fatal("modo local não deveria chamar o engine pr")
 	}
 	subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--pretty=%s"))
-	if subject != "aiw: "+run.Task.Title+" ("+run.ID+")" {
+	if subject != "feat(fake): metadado de PR" {
 		t.Fatalf("subject = %q", subject)
 	}
 	if lastPRMetaEvent(t, cfg, run.ID, "delivery.pr_meta_fallback") != nil {
@@ -556,7 +567,7 @@ func TestRunPRMetaFixedDoesNotCallEngine(t *testing.T) {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
 	run, _ := LoadRun(cfg, res.RunID)
-	if seam.Title != "aiw: "+run.Task.Title {
+	if seam.Title != "feat(fake): metadado de PR" {
 		t.Fatalf("title = %q", seam.Title)
 	}
 	if countStepEngineCalls(t, cfg, run.ID, "pr") != 0 {
@@ -602,8 +613,8 @@ func TestDeliverPRExistingKeepsHostMetadata(t *testing.T) {
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
 	seam := installPRSeam(p, "https://github.com/owner/repo/pull/999")
-	meta := &prMetadata{Title: "hotfix: título novo", Body: "Corpo novo.\n", Valid: true}
-	err = p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, meta, prJSONArtifact{})
+	meta := &deliveryMetadata{Title: "hotfix: título novo", Body: "Corpo novo.\n", Valid: true, Source: "pr.md"}
+	err = p.deliverPR(context.Background(), run, nil, Options{}, 0, wt, meta)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliverPR = %v, esperado ErrDeliveryPending", err)
 	}

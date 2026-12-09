@@ -306,7 +306,7 @@ func TestCreatePRWithoutReviewersKeepsGHCreate(t *testing.T) {
 	if !strings.HasPrefix(args, "pr create ") {
 		t.Fatalf("chamada = %q; esperado pr create", args)
 	}
-	for _, fragment := range []string{"--title aiw: Tarefa de demonstração", "--base main", "--head " + run.Branch} {
+	for _, fragment := range []string{"--title feat(fake): metadado de PR", "--base main", "--head " + run.Branch} {
 		if !strings.Contains(args, fragment) {
 			t.Fatalf("pr create %q não contém %q", args, fragment)
 		}

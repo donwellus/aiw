@@ -35,12 +35,35 @@ func TestPRPromptContent(t *testing.T) {
 		"PULL_REQUEST_TEMPLATE",
 		"title:",
 		"256",
+		"aiw:",
+		"ID da run",
 		"{{.PRPath}}",
 		"{{.RunID}}",
 		"{{.Branch}}",
 	} {
 		if !strings.Contains(sel.Body, fragment) {
 			t.Fatalf("prompt pr sem %q", fragment)
+		}
+	}
+}
+
+func TestCorrectPromptsCommitProtocol(t *testing.T) {
+	for _, name := range []string{"external-correct", "ci-correct"} {
+		sel, ok := Embedded().Selected(name)
+		if !ok {
+			t.Fatalf("prompt %s ausente", name)
+		}
+		for _, fragment := range []string{
+			"AGENTS.md",
+			"CLAUDE.md",
+			"CONTRIBUTING.md",
+			"COMMIT:",
+			"72",
+			"aiw:",
+		} {
+			if !strings.Contains(sel.Body, fragment) {
+				t.Fatalf("prompt %s sem %q", name, fragment)
+			}
 		}
 	}
 }

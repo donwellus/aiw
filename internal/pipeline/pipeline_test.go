@@ -147,8 +147,11 @@ func TestRunEndToEndWithFakeEngine(t *testing.T) {
 		t.Fatalf("mudança do fake ausente: %v", err)
 	}
 	log := runTestGit(t, res.Worktree, "log", "--oneline", "-1")
-	if !strings.Contains(log, "aiw:") {
+	if !strings.Contains(log, "feat(fake): metadado de PR") {
 		t.Fatalf("commit não criado: %q", log)
+	}
+	if strings.Contains(log, "aiw:") {
+		t.Fatalf("commit não pode usar prefixo aiw:: %q", log)
 	}
 
 	if _, err := os.Stat(filepath.Join(root, "tasks", "001.md")); !os.IsNotExist(err) {

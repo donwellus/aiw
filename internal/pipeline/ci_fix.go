@@ -44,8 +44,10 @@ type ciAudit struct {
 }
 
 type ciVerdict struct {
-	Decision string
-	Details  string
+	Decision      string
+	Commit        string
+	CommitPresent bool
+	Details       string
 }
 
 func (p *Pipeline) ciFixState(run *RunState) *CIFixState {
@@ -151,6 +153,44 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 
 	switch verdict.Decision {
 	case "FIX_CODE", "FIX_TEST":
+		firstText := p.readWork(run, fixName)
+		subject, failure := ciCommitSubject(verdict)
+		if !failure.ok() {
+			appendEvent(p.runDir(run), "ci.fix.commit_invalid", map[string]any{
+				"round":   state.Rounds,
+				"attempt": 1,
+				"check":   checkLabel,
+				"reason":  failure.Reason,
+				"detail":  failure.Detail,
+				"blocked": false,
+			})
+			finalVerdict, retrySubject, retryFailure, retryErr := p.retryCIFixCommit(
+				ctx, run, trace, state.Rounds, checkLabel, engineName, model, prompt, fixName, firstText, verdict, failure, budget,
+			)
+			if retryErr != nil {
+				state.LastError = retryErr.Error()
+				state.UpdatedAt = time.Now().UTC()
+				p.save(run, p.runDir(run))
+				return false, p.pauseCIFix(run, checkLabel, "nova tentativa do agente de qualidade falhou: "+retryErr.Error(), logText)
+			}
+			state.LastDecision = finalVerdict.Decision
+			state.UpdatedAt = time.Now().UTC()
+			p.save(run, p.runDir(run))
+			if !retryFailure.ok() {
+				appendEvent(p.runDir(run), "ci.fix.commit_invalid", map[string]any{
+					"round":   state.Rounds,
+					"attempt": 2,
+					"check":   checkLabel,
+					"reason":  retryFailure.Reason,
+					"detail":  retryFailure.Detail,
+					"blocked": true,
+				})
+				return false, p.pauseCIFix(run, checkLabel,
+					"COMMIT: ausente/inválido ("+retryFailure.Reason+"): "+retryFailure.Detail, logText)
+			}
+			verdict = finalVerdict
+			subject = retrySubject
+		}
 		files, err := wt.WorkingFiles(ctx)
 		if err != nil {
 			return false, err
@@ -175,7 +215,7 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		if _, err := p.snapshotDiff(run); err != nil {
 			return false, err
 		}
-		committed, err := wt.Commit(ctx, fmt.Sprintf("aiw: fix CI %s (%s)", checkLabel, run.ID))
+		committed, err := wt.Commit(ctx, subject)
 		if err != nil {
 			return false, err
 		}
@@ -519,6 +559,42 @@ func (p *Pipeline) ciTimeoutReason(run *RunState, check prCheck) string {
 	return reason
 }
 
+func ciCommitSubject(verdict ciVerdict) (string, commitSubjectFailure) {
+	if !verdict.CommitPresent {
+		return "", commitSubjectFailure{Reason: "missing", Detail: "COMMIT: ausente"}
+	}
+	return normalizeCommitSubject(verdict.Commit)
+}
+
+// retryCIFixCommit faz a única nova chamada ao corretor de CI na mesma rodada,
+// sem incrementar Rounds, e exige que a decisão permaneça a mesma.
+func (p *Pipeline) retryCIFixCommit(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	checkLabel, engineName, model, prompt, fixName, firstText string,
+	first ciVerdict,
+	failure commitSubjectFailure,
+	budget float64,
+) (ciVerdict, string, commitSubjectFailure, error) {
+	retryPrompt := prompt + commitSubjectRetryInstruction(failure)
+	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "ci-correct", engineName, model, retryPrompt, budget)
+	if err != nil {
+		return first, "", failure, err
+	}
+	combined := firstText + "\n" + p.readWork(run, fixName) + "\n" + res.Output
+	verdict := parseCIVerdict(combined)
+	if verdict.Decision != first.Decision {
+		return verdict, "", commitSubjectFailure{
+			Reason: "decision_changed",
+			Detail: fmt.Sprintf("decisão mudou de %s para %s", first.Decision, verdict.Decision),
+		}, nil
+	}
+	subject, subjectFailure := ciCommitSubject(verdict)
+	return verdict, subject, subjectFailure, nil
+}
+
 func parseCIVerdict(text string) ciVerdict {
 	var verdict ciVerdict
 	var details []string
@@ -528,6 +604,11 @@ func parseCIVerdict(text string) ciVerdict {
 		upper := strings.ToUpper(trimmed)
 		if strings.HasPrefix(upper, "DECISION:") {
 			verdict.Decision = strings.ToUpper(strings.TrimSpace(trimmed[len("DECISION:"):]))
+			continue
+		}
+		if strings.HasPrefix(upper, "COMMIT:") {
+			verdict.Commit = strings.TrimSpace(trimmed[len("COMMIT:"):])
+			verdict.CommitPresent = true
 			continue
 		}
 		if strings.HasPrefix(upper, "DETAILS:") {

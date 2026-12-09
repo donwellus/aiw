@@ -1274,10 +1274,6 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		span.End(nil, err)
 		return err
 	}
-	artifact := prJSONArtifact{}
-	if p.deliveryModeOf(run) == DeliveryModePR && !p.prExists(run) {
-		artifact = p.resolvePRJSON(run)
-	}
 	changed, err := wt.Changed(ctx)
 	if err != nil {
 		span.End(nil, err)
@@ -1296,12 +1292,13 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		}
 	}
 
-	meta, err := p.resolvePRMetadata(ctx, run, trace, budget)
+	needsNewPR := p.deliveryModeOf(run) == DeliveryModePR && !p.prExists(run)
+	meta, err := p.resolveDeliveryMetadata(ctx, run, trace, budget, changed, needsNewPR)
 	if err != nil {
 		span.End(nil, err)
 		return err
 	}
-	if meta != nil && meta.Valid && p.Cfg.Delivery.BranchPrefixValue() == "type" {
+	if meta != nil && meta.Valid && meta.Source == "pr.md" && p.Cfg.Delivery.BranchPrefixValue() == "type" {
 		desired := worktree.BranchForRun("type", run.ID, meta.Title)
 		if err := p.maybeRenameRunBranch(ctx, run, wt, desired); err != nil {
 			span.End(nil, err)
@@ -1310,11 +1307,18 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	}
 
 	if changed {
-		message := deliveryCommitSubject(run, artifact)
-		if meta != nil && meta.Valid {
-			message = meta.Title
+		if meta == nil || !meta.Valid {
+			err := fmt.Errorf("%w: metadado de título ausente para o commit", ErrDeliveryPending)
+			span.End(nil, err)
+			return err
 		}
-		committed, err := wt.Commit(ctx, message)
+		title, err := validateDeliveryTitle(meta.Title)
+		if err != nil {
+			err = fmt.Errorf("%w: %v", ErrDeliveryPending, err)
+			span.End(nil, err)
+			return err
+		}
+		committed, err := wt.Commit(ctx, title)
 		if err != nil {
 			span.End(nil, err)
 			return err
@@ -1337,7 +1341,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 
 	switch run.DeliveryMode {
 	case DeliveryModePR:
-		if err := p.deliverPR(ctx, run, trace, opts, budget, wt, meta, artifact); err != nil {
+		if err := p.deliverPR(ctx, run, trace, opts, budget, wt, meta); err != nil {
 			span.End(nil, err)
 			return err
 		}
@@ -1841,10 +1845,9 @@ func checkFailed(check prCheck) bool {
 	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
 }
 
-// createPR cria o PR novo. meta (delivery.pr_meta) tem precedência sobre
-// título/corpo; artifact (.aiw-run/pr.json) fornece o título de fallback e os
-// labels aplicados após a criação.
-func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, meta *prMetadata, artifact prJSONArtifact) error {
+// createPR cria o PR novo. O título/corpo/labels vêm do metadado resolvido
+// antes do commit; sem metadado válido a entrega bloqueia antes do push.
+func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, meta *deliveryMetadata) error {
 	remote := remoteEfetivo(run)
 	if remote == "" {
 		return errors.New("criar PR exige codebase.remote configurado")
@@ -1856,17 +1859,22 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 		}
 		return nil
 	}
+	if meta == nil || !meta.Valid {
+		return fmt.Errorf("%w: metadado de título ausente para criar o PR", ErrDeliveryPending)
+	}
+	title, err := validateDeliveryTitle(meta.Title)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrDeliveryPending, err)
+	}
+	body := meta.Body
+	if strings.TrimSpace(body) == "" {
+		body = p.prBody(run, p.readWork(run, "spec.md"))
+	}
 	wt.Remote = remote
 	if err := wt.Push(ctx); err != nil {
 		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
 	}
 	base := baseBranch(ctx, run)
-	title := deliveryPRTitle(run, artifact)
-	body := p.prBody(run, p.readWork(run, "spec.md"))
-	if meta != nil && meta.Valid {
-		title = meta.Title
-		body = meta.Body
-	}
 
 	create := p.createPRFn
 	if create == nil {
@@ -1894,7 +1902,7 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 	}
 	p.mirror(run)
 	p.save(run, p.runDir(run))
-	p.applyPRLabels(ctx, run, wt.Path, artifact.Labels)
+	p.applyPRLabels(ctx, run, wt.Path, meta.Labels)
 	p.requestPRReviewers(ctx, run, wt)
 	if opts.OnDelivery != nil {
 		if err := opts.OnDelivery(run); err != nil {
