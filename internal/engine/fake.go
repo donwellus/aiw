@@ -74,6 +74,9 @@ RISK: LOW
 	case "architect":
 		return Result{Output: "# Plano (fake)\n\n1. Criar arquivo de demonstração.\n2. Validar pipeline.\n"}, nil
 	case "implement":
+		if err := writeFakePRJSONFromEnv(req.Workdir, "AIW_FAKE_PRJSON_IMPLEMENT"); err != nil {
+			return Result{}, err
+		}
 		name := "AIW_FAKE_CHANGE.md"
 		if strings.TrimSpace(os.Getenv("AIW_FAKE_UNIQUE")) != "" {
 			name = "AIW_FAKE_CHANGE-" + filepath.Base(req.Workdir) + ".md"
@@ -98,6 +101,9 @@ RISK: LOW
 	case "review":
 		return Result{Output: "APROVADO\n\nRevisão simulada pelo engine fake.\n"}, nil
 	case "pr":
+		if strings.Contains(req.Prompt, "Regeneração obrigatória do pr.json") {
+			return fakePRJSONRetry(req.Workdir)
+		}
 		if os.Getenv("AIW_FAKE_PR_BLOCK_ARTIFACT_DIR") != "" {
 			runDir := filepath.Join(req.Workdir, ".aiw-run")
 			if err := os.RemoveAll(runDir); err != nil {
@@ -192,6 +198,53 @@ func externalPromptFeedbackIDs(prompt string) []string {
 
 func writeFakePRArtifact(workdir, raw string) error {
 	path := filepath.Join(workdir, ".aiw-run", "pr.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(raw), 0o644)
+}
+
+const defaultFakePRJSON = `{"title":"feat(fake): metadado de PR","labels":[]}`
+
+// writeFakePRJSONFromEnv grava o .aiw-run/pr.json simulado. Modos:
+// ausente (default do pr), "missing" (não grava), "invalid" (`{`),
+// "raw:<json>" e "valid" (JSON válido padrão).
+func writeFakePRJSONFromEnv(workdir, envName string) error {
+	mode, configured := os.LookupEnv(envName)
+	if !configured || mode == "" {
+		mode = "valid"
+	}
+	switch mode {
+	case "missing":
+		return nil
+	case "invalid":
+		return writeFakePRJSON(workdir, "{")
+	case "valid":
+		return writeFakePRJSON(workdir, defaultFakePRJSON)
+	default:
+		if strings.HasPrefix(mode, "raw:") {
+			return writeFakePRJSON(workdir, strings.TrimPrefix(mode, "raw:"))
+		}
+		return writeFakePRJSON(workdir, mode)
+	}
+}
+
+func fakePRJSONRetry(workdir string) (Result, error) {
+	mode, configured := os.LookupEnv("AIW_FAKE_PRJSON_RETRY")
+	if !configured || mode == "" {
+		mode = "valid"
+	}
+	if strings.HasPrefix(mode, "stdout:") {
+		return Result{Output: strings.TrimPrefix(mode, "stdout:")}, nil
+	}
+	if err := writeFakePRJSONFromEnv(workdir, "AIW_FAKE_PRJSON_RETRY"); err != nil {
+		return Result{}, err
+	}
+	return Result{Output: "pr.json regenerado (fake)\n"}, nil
+}
+
+func writeFakePRJSON(workdir, raw string) error {
+	path := filepath.Join(workdir, ".aiw-run", "pr.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

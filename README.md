@@ -94,7 +94,7 @@ flowchart TB
 3. **implement** → alterações no worktree isolado
 4. **test** → `test.log` com os comandos reais do projeto
 5. **review** → `review.md` com loop de correção (máx. 2)
-6. **deliver** → commit na branch da run (`aiw/<run-id>` ou `<tipo>/<run-id>` com `delivery.branch_prefix: type`); a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega). Com `delivery.pr_meta: agent`, o título/corpo do commit e do PR seguem a convenção do repositório.
+6. **deliver** → commit na branch da run (`aiw/<run-id>` ou `<tipo>/<run-id>` com `delivery.branch_prefix: type`); a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega). Commit e título do PR vêm de `.aiw-run/pr.md` (quando tem precedência) ou `.aiw-run/pr.json`, seguindo a convenção do repositório e sem prefixo `aiw:`; sem metadado válido a entrega bloqueia.
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
@@ -399,7 +399,12 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `test (macos-latest, go stable)`; `re:^test \(.*\)$` é regex. Em `FIX_TEST`,
   arquivos de suporte a teste listados em `delivery.ci_fix_test_files` (path
   literal ou glob, case-insensitive) também são aceitos; o default é estrito
-  (vazio = nenhum arquivo extra aceito). Casos
+  (vazio = nenhum arquivo extra aceito). O corretor responde `DECISION:
+  FIX_CODE|FIX_TEST|RETRY_CI|NEEDS_CLARIFICATION`; em `FIX_CODE`/`FIX_TEST` ele
+  também devolve `COMMIT: <assunto>` conforme a convenção do repositório
+  (máximo de 72 runas, sem `aiw:` e sem o ID da run) e o aiw usa exatamente esse
+  assunto no commit. `COMMIT:` ausente/inválido dispara uma nova tentativa na
+  mesma rodada; persistindo, a run pausa sem commit. Casos
   ambíguos/security pausam com `ci-blockers.md`, exposto por `aiw_ci_status`;
   o log de falha é sempre persistido (`ci-failure-<check>.log`, metadados em
   `ci_logs`) e pode ser lido com `aiw_ci_log` (read-only, com busca sob demanda
@@ -471,7 +476,7 @@ implement → test → review
   - `consume`: processa `CHANGES_REQUESTED`/threads/comentários e espera o revisor liberar quando houver pedido de mudança;
   - `require`: além de processar, só mergeia com `reviewDecision: APPROVED`.
   - `consume`/`require` exige codebase GitHub, independentemente da source da tarefa; codebase `local`/`unsupported` é erro de configuração.
-- O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana. Com `external_reply: auto`, a pausa também publica no PR que o ponto aguarda decisão humana; `auto_unless_conflict` e `never` não publicam nesse caminho.
+- O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Em `DECISION: FIXED` ele devolve `COMMIT: <assunto>` conforme a convenção do repositório (máximo de 72 runas, sem `aiw:` e sem o ID da run) e a `DECISION` governa testes/commit/push enquanto o `COMMIT` governa o assunto; ausente/inválido dispara uma nova tentativa e, persistindo, bloqueia sem commit/push/resposta. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana. Com `external_reply: auto`, a pausa também publica no PR que o ponto aguarda decisão humana; `auto_unless_conflict` e `never` não publicam nesse caminho.
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. `auto` responde `FIXED`/`NO_ACTION`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de `max_fix_rounds`, sempre deixando explícito quando o ponto aguarda decisão humana. Respostas do aiw levam um marcador oculto e não são reinjetadas.
 - A thread é a unidade de conversa: cada thread aberta e não desatualizada vira **um único** item com todos os comentários em ordem cronológica, incluindo respostas anteriores do aiw identificadas com `[resposta do aiw]`. Resposta do aiw por último encerra a pendência sem estado extra; réplica externa posterior reabre com o ID do último comentário.
 - O corretor responde por item com `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED` publicam; `SKIP` não publica e marca o item como processado; item sem `ITEM_REPLY` não recebe resposta e continua pendente. `FIXED` recebe `Corrigido em <sha>` do commit da rodada depois do push; `DEFENDED` não recebe SHA. O `REPLY` global deixou de ser fallback: quando usado, é apenas cabeçalho opcional do agregado.
@@ -488,17 +493,17 @@ implement → test → review
 
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
 - A passagem periódica é leve: não faz o sync preventivo de base (`syncBaseIfNeeded`/`ensureBaseInBranch`) nem o push decorrente dele. Ela mantém a mesma `resume_policy` do `resume` e pode resolver conflito real, aplicar `update-branch`/rerun e corrigir CI/review externo — ações que podem dar push como resposta observada, não como sync preventivo.
-- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`).
+- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.pr_json_retry`/`delivery.pr_json_blocked` na regeneração única e no bloqueio por metadado, `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`). `delivery.pr_json_fallback` não existe mais.
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
 - Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
 - Falha ao pedir review nunca bloqueia a entrega: fica como aviso no log e evento `delivery.reviewers_failed` com `pr_url`, `source`, `reviewers` e `error`; o PR permanece aberto e a run segue o fluxo normal. No `auto`, o AIW consulta os 100 PRs mergeados mais recentes, usa correspondência exata de diretório dos arquivos alterados, conta cada revisor uma vez por PR, exclui autor/bots (`is_bot` ou sufixo `[bot]`) e desempata por login ascendente.
 - `aiw doctor` mostra `delivery reviewers: desativado`, `lista=...` ou `auto count=N exemplos=...`; seleção inconclusiva (sem `gh`, remote não GitHub, erro de consulta) vira aviso, nunca falha.
-- A implementação pode gravar `.aiw-run/pr.json` (JSON puro, não commitado; `.aiw-run/` é excluído do git) com `{"title": "...", "labels": ["label-existente"]}`. No modo `pr` e na criação de um PR novo, um artefato válido faz o assunto do commit e o título do PR serem exatamente `title` — sem o prefixo `aiw:` e sem `(<run-id>)` — e os labels serem aplicados com `gh pr edit --add-label` (um flag por label). É opt-in e vale só para PR novo; `local`, `none` e PR existente/adotado/retomado mantêm o formato atual e não releem o arquivo. Com `delivery.pr_meta: agent` e `.aiw-run/pr.md` válido, o título/corpo do `pr.md` têm precedência; o `pr.json` complementa com labels e serve de título de fallback quando o `pr.md` não é usado.
-- Limites do artefato: `title` de uma linha com até 256 runas; até 50 labels únicos de até 100 runas cada (deduplicados sem diferenciar maiúsculas). `labels` ausente, `null` ou `[]` é lista vazia e não chama `gh`.
-- Artefato ausente, vazio, JSON inválido ou título/labels inválidos cai no formato atual (`aiw: <título>` no PR e `aiw: <título> (<run-id>)` no commit), sem aplicar labels, e registra `delivery.pr_json_fallback` com `path` e `reason` (`missing`, `read_error`, `empty_file`, `invalid_json`, `title_invalid`, `labels_invalid`, podendo incluir `detail`).
+- A implementação grava `.aiw-run/pr.json` (JSON puro, não commitado; `.aiw-run/` é excluído do git) com `{"title": "...", "labels": ["label-existente"]}`. O metadado é exigido sempre que houver commit pendente ou PR novo: em `delivery.mode: pr` + `delivery.pr_meta: agent` com `.aiw-run/pr.md` válido, título/corpo vêm do `pr.md` e o `pr.json` só complementa labels na criação do PR; nos demais casos (`pr_meta: fixed`, `local`, `none` ou `pr.md` ausente/inválido) o `pr.json` é obrigatório e fornece o título exato do commit e do PR novo. `local`/`none` ignoram `pr.md` mesmo com `pr_meta: agent`. O assunto não leva o prefixo `aiw:` nem `(<run-id>)`, e labels válidos são aplicados com `gh pr edit --add-label` (um flag por label) apenas na criação do PR. PR existente nunca reescreve o título, mas ainda exige metadado para um novo commit.
+- Limites do artefato: `title` de uma linha com até 256 runas, sem começar com `aiw:` (case-insensitive); até 50 labels únicos de até 100 runas cada (deduplicados sem diferenciar maiúsculas). `labels` ausente, `null` ou `[]` é lista vazia e não chama `gh`. A validação é atômica: título e labels válidos juntos.
+- Artefato ausente, vazio, JSON inválido ou título/labels inválidos dispara **uma** regeneração do `pr.json` por run via prompt `pr`, com a instrução explícita de formato; a tentativa fica marcada em `run.json` (`pr_json_retry`) e não se repete em polls/retomadas. Se continuar inválido, a entrega bloqueia antes de commit/push/PR, grava `.aiw-run/delivery-pr-json-blocked.md` e registra `delivery.pr_json_retry`/`delivery.pr_json_blocked`. Não existe fallback `aiw:`. Um `pr.md` que fique válido durante a regeneração pode desbloquear quando não havia precedência antes; o `pr.json` presente e inválido continua obrigatório para labels na criação de PR novo.
 - Falha ao aplicar labels nunca bloqueia a entrega: fica como aviso no log e evento `delivery.pr_labels_failed` com `pr_url`, `labels` e `error`; o AIW não cria labels ausentes nem valida a lista contra o GitHub.
-- O artefato deve ser gravado durante a implementação, antes do primeiro `deliver`; se surgir depois do commit, o assunto do commit não é reescrito, mas uma criação de PR posterior ainda pode usar o título. Prompts customizados de `implement` precisam incluir a instrução para gerar o arquivo.
+- O artefato deve ser gravado durante a implementação, antes do primeiro `deliver`. Se surgir depois do commit, o assunto do commit não é reescrito, mas uma criação de PR posterior ainda pode usar o título. Prompts customizados de `implement` precisam incluir a instrução para gerar o arquivo.
 
 Limitações desta versão:
 
@@ -733,11 +738,10 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 
 ### Metadados de PR e branch (`delivery.pr_meta`/`delivery.branch_prefix`)
 
-- `delivery.pr_meta: fixed` (default) mantém o comportamento histórico: commit
-  `aiw: <título> (<run-id>)`, título `aiw: <título>` e corpo gerado pelo AIW.
-  `fixed` continua gravando a URL do PR em `.aiw-run/pr.md`. Um
-  `.aiw-run/pr.json` válido ainda pode fornecer título e labels (ver entrega
-  abaixo); `pr_meta: agent` com `pr.md` válido tem precedência sobre esse título.
+- `delivery.pr_meta: fixed` (default) grava a URL do PR em `.aiw-run/pr.md`
+  após a criação, mas o título/corpo do commit e do PR novo vêm de
+  `.aiw-run/pr.json` (ver entrega abaixo). Sem `pr.json` válido a entrega
+  bloqueia; não há mais formato fixo `aiw:`.
 - `delivery.pr_meta: agent` (somente com `delivery.mode: pr`) roda o prompt `pr`
   dentro do estágio `deliver`, depois do diff e antes do commit. O agente lê
   `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md`, procura o template de PR do
@@ -749,16 +753,29 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
   <corpo Markdown>
   ```
 
-  O título deve ter no máximo 256 caracteres; o corpo não pode ser vazio. O
-  título vira a mensagem de commit (sem `(<run-id>)`) e o título do PR, e o corpo
-  vira o corpo do PR. O pipeline garante uma única linha canônica de vínculo
-  (`Closes #N` no GitHub, `Fixes <ID>` no Linear) e uma única linha
-  `Run: <run-id>`, deduplicando variantes isoladas escritas pelo agente.
-- Se o artefato estiver ausente/inválido, o engine falhar ou não houver saída
-  utilizável, a entrega continua no formato fixo e registra
-  `delivery.pr_meta_fallback` em `events.jsonl` com `path` e
-  `reason` (`missing`, `invalid`, `engine_error`, `render_error`, `write_error`,
-  `read_error`). Cancelamento/deadline propagam sem fallback nem commit/push.
+  O título deve ter no máximo 256 caracteres, não pode ser vazio nem começar
+  com `aiw:`, e não deve incluir o ID da run. O corpo não pode ser vazio. Com
+  `pr.md` válido, o título vira a mensagem de commit (sem `(<run-id>)`) e o
+  título do PR, e o corpo vira o corpo do PR. O pipeline garante uma única linha
+  canônica de vínculo (`Closes #N` no GitHub, `Fixes <ID>` no Linear) e uma
+  única linha `Run: <run-id>`, deduplicando variantes isoladas escritas pelo
+  agente.
+- Precedência única: `pr.md` só vale em `delivery.mode: pr` +
+  `delivery.pr_meta: agent`. Nos demais casos (`fixed`, `local`, `none` ou
+  `pr.md` ausente/inválido), `.aiw-run/pr.json` é obrigatório quando há commit
+  pendente ou PR novo; `local`/`none` ignoram `pr.md`. Com `pr.md` válido e
+  criação de PR novo, `pr.json` ausente é aceito sem labels, `pr.json` válido
+  complementa apenas os labels e `pr.json` inválido dispara a regeneração única
+  e o bloqueio (validação atômica).
+- Se o `pr.json` exigido estiver ausente/inválido, há **uma** regeneração por
+  run via prompt `pr` (marcada em `run.json` como `pr_json_retry`), com
+  instrução explícita para sobrescrever o arquivo com JSON puro. Polls e
+  retomadas não repetem a chamada. Persistindo a falha, a entrega bloqueia antes
+  de commit/push/PR, grava `.aiw-run/delivery-pr-json-blocked.md` e registra
+  `delivery.pr_json_retry`/`delivery.pr_json_blocked`. O diagnóstico de `pr.md`
+  ausente/inválido continua em `delivery.pr_meta_fallback`, mas sem fallback
+  `aiw:`. Cancelamento/deadline propagam sem bloqueio artificial, sem
+  commit/push/PR, com a tentativa já consumida.
 - `delivery.branch_prefix: aiw` (default) mantém `aiw/<run-id>`.
   `delivery.branch_prefix: type` deriva o prefixo do tipo do título da tarefa
   (`fix(ethos): ...` → `fix/<run-id>`, `hotfix: ...` → `hotfix/<run-id>`); o tipo
@@ -845,7 +862,7 @@ delivery:
   mode: local                  # auto | pr | local | none; auto = pr com remote GitHub, senão local
   merge: auto                  # manual | auto | delegated (delegated usa auto-merge nativo do GitHub)
   method: squash               # squash | merge | rebase
-  pr_meta: fixed               # fixed | agent (agent usa .aiw-run/pr.md no commit/PR)
+  pr_meta: fixed               # fixed | agent (agent usa .aiw-run/pr.md; fixed exige .aiw-run/pr.json)
   branch_prefix: aiw           # aiw | type (type deriva fix/<run-id>, hotfix/<run-id>, ...)
   require_ci: true
   required_checks: [verify, security]

@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/donwellus/aiw/internal/config"
-	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/telemetry"
 )
 
@@ -183,20 +182,14 @@ func testPRJSONLabels(count int) string {
 	return string(data)
 }
 
-func TestDeliveryTitlesUseArtifactWhenValid(t *testing.T) {
-	run := &RunState{ID: "run-1", Task: source.Task{Title: "Tarefa"}}
-	if got := deliveryCommitSubject(run, prJSONArtifact{}); got != "aiw: Tarefa (run-1)" {
-		t.Fatalf("commit fallback = %q", got)
+func TestValidateDeliveryTitleRejectsAIWPrefix(t *testing.T) {
+	for _, raw := range []string{"", "   ", "a\nb", "aiw: feat: x", "AIW: feat: x", "Aiw: feat: x"} {
+		if _, err := validateDeliveryTitle(raw); err == nil {
+			t.Fatalf("título %q deveria ser inválido", raw)
+		}
 	}
-	if got := deliveryPRTitle(run, prJSONArtifact{}); got != "aiw: Tarefa" {
-		t.Fatalf("PR fallback = %q", got)
-	}
-	artifact := prJSONArtifact{Title: "feat(scope): descrição", Labels: []string{"aiw"}, Valid: true}
-	if got := deliveryCommitSubject(run, artifact); got != artifact.Title {
-		t.Fatalf("commit com artefato = %q", got)
-	}
-	if got := deliveryPRTitle(run, artifact); got != artifact.Title {
-		t.Fatalf("PR com artefato = %q", got)
+	if got, err := validateDeliveryTitle("  feat(scope): ok  "); err != nil || got != "feat(scope): ok" {
+		t.Fatalf("título válido = %q, %v", got, err)
 	}
 }
 
@@ -342,7 +335,7 @@ func TestDeliverPRJSONValidArtifact(t *testing.T) {
 	}
 }
 
-func TestDeliverPRJSONFallback(t *testing.T) {
+func TestDeliverPRJSONRetryThenBlock(t *testing.T) {
 	cases := []struct {
 		name   string
 		raw    string
@@ -355,41 +348,106 @@ func TestDeliverPRJSONFallback(t *testing.T) {
 		{name: "título multilinha", raw: `{"title":"a\nb"}`, write: true, reason: "title_invalid"},
 		{name: "título com 257 runas", raw: fmt.Sprintf(`{"title":%q}`, strings.Repeat("á", 257)), write: true, reason: "title_invalid"},
 		{name: "label vazio", raw: `{"title":"feat: x","labels":[""]}`, write: true, reason: "labels_invalid"},
+		{name: "título aiw", raw: `{"title":"AIW: feat: x"}`, write: true, reason: "title_invalid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runID := "run-prjson-fallback-" + strings.ReplaceAll(tc.name, " ", "-")
+			runID := "run-prjson-retry-" + strings.ReplaceAll(tc.name, " ", "-")
 			p, cfg, run, seam, ghLog := newPRJSONDelivery(t, runID, DeliveryModePR, false)
+			t.Setenv("AIW_FAKE_PRJSON_RETRY", "missing")
 			if tc.write {
 				writePRJSONArtifact(t, run, tc.raw)
 			}
+			headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
 
 			err := deliverWithTrace(t, p, run)
 			if !errors.Is(err, ErrDeliveryPending) {
 				t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
 			}
-			wantSubject := fmt.Sprintf("aiw: Tarefa de demonstração (%s)", run.ID)
-			if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != wantSubject {
-				t.Fatalf("assunto do commit = %q; esperado %q", subject, wantSubject)
+			if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+				t.Fatalf("não deveria criar commit: antes=%s depois=%s", headBefore, headAfter)
 			}
-			if seam.Title != "aiw: Tarefa de demonstração" {
-				t.Fatalf("título do PR = %q", seam.Title)
+			if seam.Calls != 0 {
+				t.Fatalf("não deveria criar PR: %+v", seam)
 			}
 			if calls := readReviewersGHLog(t, ghLog); len(calls) != 0 {
-				t.Fatalf("fallback não deveria aplicar labels: %v", calls)
+				t.Fatalf("não deveria aplicar labels: %v", calls)
 			}
-			events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_fallback")
-			if len(events) != 1 {
-				t.Fatalf("eventos de fallback = %d; esperado 1", len(events))
+			events := prJSONDeliveryEvents(t, cfg, run.ID)
+			if got := findPRJSONEvent(events, "delivery.pr_json_retry"); len(got) != 1 {
+				t.Fatalf("eventos delivery.pr_json_retry = %d; esperado 1", len(got))
+			}
+			blocked := findPRJSONEvent(events, "delivery.pr_json_blocked")
+			if len(blocked) != 1 {
+				t.Fatalf("eventos delivery.pr_json_blocked = %d; esperado 1", len(blocked))
 			}
 			wantPath := filepath.Join(run.Worktree, ".aiw-run", "pr.json")
-			if events[0]["path"] != wantPath {
-				t.Fatalf("path = %v; esperado %q", events[0]["path"], wantPath)
+			if blocked[0]["pr_json_path"] != wantPath {
+				t.Fatalf("pr_json_path = %v; esperado %q", blocked[0]["pr_json_path"], wantPath)
 			}
-			if events[0]["reason"] != tc.reason {
-				t.Fatalf("reason = %v; esperado %q", events[0]["reason"], tc.reason)
+			if blocked[0]["reason"] != tc.reason {
+				t.Fatalf("reason = %v; esperado %q", blocked[0]["reason"], tc.reason)
+			}
+			if blocked[0]["retry_attempted"] != true || blocked[0]["retry_exhausted"] != false {
+				t.Fatalf("flags de retry = %+v", blocked[0])
+			}
+			if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "delivery-pr-json-blocked.md")); err != nil {
+				t.Fatalf("artefato de bloqueio ausente: %v", err)
+			}
+			if countStepEngineCalls(t, cfg, run.ID, "pr") != 1 {
+				t.Fatalf("engine pr deveria ser chamado uma vez, foi %d", countStepEngineCalls(t, cfg, run.ID, "pr"))
 			}
 		})
+	}
+}
+
+func TestDeliverPRJSONRetryWritesValidArtifact(t *testing.T) {
+	p, cfg, run, seam, _ := newPRJSONDelivery(t, "run-prjson-retry-valid", DeliveryModePR, false)
+	t.Setenv("AIW_FAKE_PRJSON_RETRY", `raw:{"title":"fix(delivery): regenerado","labels":[]}`)
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if seam.Calls != 1 || seam.Title != "fix(delivery): regenerado" {
+		t.Fatalf("seam = %+v", seam)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != "fix(delivery): regenerado" {
+		t.Fatalf("assunto do commit = %q", subject)
+	}
+	if countStepEngineCalls(t, cfg, run.ID, "pr") != 1 {
+		t.Fatalf("engine pr chamado %d vez(es)", countStepEngineCalls(t, cfg, run.ID, "pr"))
+	}
+	if blocked := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_blocked"); len(blocked) != 0 {
+		t.Fatalf("retry válido não deveria bloquear: %+v", blocked)
+	}
+}
+
+func TestDeliverPRJSONRetryIsOncePerRun(t *testing.T) {
+	p, cfg, run, seam, _ := newPRJSONDelivery(t, "run-prjson-retry-once", DeliveryModePR, false)
+	t.Setenv("AIW_FAKE_PRJSON_RETRY", "missing")
+
+	if err := deliverWithTrace(t, p, run); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("primeira passagem = %v", err)
+	}
+	if countStepEngineCalls(t, cfg, run.ID, "pr") != 1 {
+		t.Fatalf("primeira passagem deveria chamar o engine pr uma vez")
+	}
+	if err := deliverWithTrace(t, p, run); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem = %v", err)
+	}
+	if countStepEngineCalls(t, cfg, run.ID, "pr") != 1 {
+		t.Fatalf("segunda passagem não pode repetir a regeneração (total=%d)", countStepEngineCalls(t, cfg, run.ID, "pr"))
+	}
+	if seam.Calls != 0 {
+		t.Fatalf("não deveria criar PR: %+v", seam)
+	}
+	blocked := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_blocked")
+	if len(blocked) != 2 {
+		t.Fatalf("eventos de bloqueio = %d; esperado 2", len(blocked))
+	}
+	if blocked[1]["retry_exhausted"] != true || blocked[1]["retry_attempted"] != false {
+		t.Fatalf("segunda passagem deveria marcar retry_exhausted: %+v", blocked[1])
 	}
 }
 
@@ -429,7 +487,7 @@ func TestDeliverPRJSONLabelsFailureDoesNotBlock(t *testing.T) {
 	}
 }
 
-func TestDeliverPRJSONExistingPRIsNotRead(t *testing.T) {
+func TestDeliverPRJSONExistingPRUsesArtifactForCommit(t *testing.T) {
 	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-existing", DeliveryModePR, false)
 	run.PRURL = "https://github.com/owner/repo/pull/7"
 	run.Delivery = &DeliveryState{
@@ -442,15 +500,15 @@ func TestDeliverPRJSONExistingPRIsNotRead(t *testing.T) {
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}
-	writePRJSONArtifact(t, run, `{"title":"fix(ignored): PR existente não usa artefato","labels":["ignored","aiw"]}`)
+	const title = "fix(existing): commit usa o artefato"
+	writePRJSONArtifact(t, run, `{"title":"fix(existing): commit usa o artefato","labels":["ignored","aiw"]}`)
 
 	err := deliverWithTrace(t, p, run)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
 	}
-	wantSubject := fmt.Sprintf("aiw: Tarefa de demonstração (%s)", run.ID)
-	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != wantSubject {
-		t.Fatalf("assunto do commit = %q; esperado %q", subject, wantSubject)
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != title {
+		t.Fatalf("assunto do commit = %q; esperado %q", subject, title)
 	}
 	if seam.Calls != 0 {
 		t.Fatalf("PR existente não deveria chamar createPR: %+v", seam)
@@ -462,25 +520,59 @@ func TestDeliverPRJSONExistingPRIsNotRead(t *testing.T) {
 		}
 	}
 	events := prJSONDeliveryEvents(t, cfg, run.ID)
-	if fallback := findPRJSONEvent(events, "delivery.pr_json_fallback"); len(fallback) != 0 {
-		t.Fatalf("PR existente não deveria emitir fallback: %+v", fallback)
-	}
 	if labels := findPRJSONEvent(events, "delivery.pr_labels_failed"); len(labels) != 0 {
 		t.Fatalf("PR existente não deveria aplicar labels: %+v", labels)
 	}
+	if blocked := findPRJSONEvent(events, "delivery.pr_json_blocked"); len(blocked) != 0 {
+		t.Fatalf("artefato válido não deveria bloquear: %+v", blocked)
+	}
 }
 
-func TestDeliverPRJSONLocalModeIgnoresArtifact(t *testing.T) {
-	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-local", DeliveryModeLocal, false)
-	writePRJSONArtifact(t, run, `{"title":"fix(ignored): modo local não usa artefato","labels":["ignored","aiw"]}`)
+func TestDeliverPRJSONExistingPRWithoutChangesDoesNotRequireArtifact(t *testing.T) {
+	p, cfg, run, seam, _ := newPRJSONDelivery(t, "run-prjson-existing-nochange", DeliveryModePR, false)
+	run.PRURL = "https://github.com/owner/repo/pull/8"
+	run.Delivery = &DeliveryState{
+		Provider: "github",
+		Kind:     "pull_request",
+		URL:      run.PRURL,
+		Branch:   run.Branch,
+		Status:   DeliveryStatusOpen,
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	// Remove a alteração pendente criada pelo fixture.
+	runTestGit(t, run.Worktree, "checkout", "--", ".")
+	if err := os.Remove(filepath.Join(run.Worktree, "extra-change.txt")); err != nil {
+		t.Fatal(err)
+	}
 
 	err := deliverWithTrace(t, p, run)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
 	}
-	wantSubject := fmt.Sprintf("aiw: Tarefa de demonstração (%s)", run.ID)
-	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != wantSubject {
-		t.Fatalf("assunto do commit = %q; esperado %q", subject, wantSubject)
+	if seam.Calls != 0 {
+		t.Fatalf("PR existente não deveria chamar createPR: %+v", seam)
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "pr"); calls != 0 {
+		t.Fatalf("PR existente sem commit não deveria chamar o engine pr: %d", calls)
+	}
+	if blocked := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_blocked"); len(blocked) != 0 {
+		t.Fatalf("sem commit não deveria exigir metadado: %+v", blocked)
+	}
+}
+
+func TestDeliverPRJSONLocalModeUsesArtifactForCommit(t *testing.T) {
+	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-local", DeliveryModeLocal, false)
+	const title = "fix(local): assunto vindo do pr.json"
+	writePRJSONArtifact(t, run, `{"title":"fix(local): assunto vindo do pr.json","labels":["ignored","aiw"]}`)
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != title {
+		t.Fatalf("assunto do commit = %q; esperado %q", subject, title)
 	}
 	if seam.Calls != 0 {
 		t.Fatalf("modo local não deveria criar PR: %+v", seam)
@@ -488,21 +580,40 @@ func TestDeliverPRJSONLocalModeIgnoresArtifact(t *testing.T) {
 	if calls := readReviewersGHLog(t, ghLog); len(calls) != 0 {
 		t.Fatalf("modo local não deveria chamar gh: %v", calls)
 	}
-	if fallback := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_fallback"); len(fallback) != 0 {
-		t.Fatalf("modo local não deveria emitir fallback: %+v", fallback)
+	if blocked := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_blocked"); len(blocked) != 0 {
+		t.Fatalf("artefato válido não deveria bloquear: %+v", blocked)
 	}
 }
 
-func TestDeliverPRJSONNoneModeIgnoresArtifact(t *testing.T) {
+func TestDeliverPRJSONLocalModeIgnoresValidPRMD(t *testing.T) {
+	p, _, run, seam, _ := newPRJSONDelivery(t, "run-prjson-local-prmd", DeliveryModeLocal, false)
+	t.Setenv("AIW_FAKE_PRJSON_RETRY", "missing")
+	p.Cfg.Delivery.PRMeta = "agent"
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "pr.md"), "title: feat(meta): não deve valer em local\n\nCorpo.\n")
+	headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("local sem pr.json não pode commitar (antes=%s depois=%s)", headBefore, headAfter)
+	}
+	if seam.Calls != 0 {
+		t.Fatalf("modo local não deveria criar PR: %+v", seam)
+	}
+}
+
+func TestDeliverPRJSONNoneModeUsesArtifactForCommit(t *testing.T) {
 	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-none", DeliveryModeNone, false)
-	writePRJSONArtifact(t, run, `{"title":"fix(ignored): modo none não usa artefato","labels":["ignored","aiw"]}`)
+	const title = "chore(none): assunto vindo do pr.json"
+	writePRJSONArtifact(t, run, `{"title":"chore(none): assunto vindo do pr.json","labels":["ignored","aiw"]}`)
 
 	if err := deliverWithTrace(t, p, run); err != nil {
 		t.Fatalf("deliver = %v", err)
 	}
-	wantSubject := fmt.Sprintf("aiw: Tarefa de demonstração (%s)", run.ID)
-	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != wantSubject {
-		t.Fatalf("assunto do commit = %q; esperado %q", subject, wantSubject)
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != title {
+		t.Fatalf("assunto do commit = %q; esperado %q", subject, title)
 	}
 	if seam.Calls != 0 {
 		t.Fatalf("modo none não deveria criar PR: %+v", seam)
@@ -510,8 +621,8 @@ func TestDeliverPRJSONNoneModeIgnoresArtifact(t *testing.T) {
 	if calls := readReviewersGHLog(t, ghLog); len(calls) != 0 {
 		t.Fatalf("modo none não deveria chamar gh: %v", calls)
 	}
-	if fallback := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_fallback"); len(fallback) != 0 {
-		t.Fatalf("modo none não deveria emitir fallback: %+v", fallback)
+	if blocked := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "delivery.pr_json_blocked"); len(blocked) != 0 {
+		t.Fatalf("artefato válido não deveria bloquear: %+v", blocked)
 	}
 }
 
@@ -545,6 +656,245 @@ func TestDeliverPRJSONComplementsAgentPRMetadata(t *testing.T) {
 	events := prJSONDeliveryEvents(t, cfg, run.ID)
 	if fallback := findPRJSONEvent(events, "delivery.pr_json_fallback"); len(fallback) != 0 {
 		t.Fatalf("artefato válido não deveria emitir fallback: %+v", fallback)
+	}
+}
+
+func TestDeliverPRJSONAgentPRMetaWithoutJSONIsAccepted(t *testing.T) {
+	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-agent-nojson", DeliveryModePR, false)
+	p.Cfg.Delivery.PRMeta = "agent"
+	const title = "feat(agent): título do pr.md"
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "pr.md"),
+		"title: "+title+"\n\nCorpo vindo do pr.md.\n")
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if seam.Calls != 1 {
+		t.Fatalf("createPR chamado %d vezes; esperado 1", seam.Calls)
+	}
+	if seam.Title != title {
+		t.Fatalf("título do PR = %q; esperado %q", seam.Title, title)
+	}
+	if !strings.Contains(seam.Body, "Corpo vindo do pr.md.") {
+		t.Fatalf("corpo do PR não veio do pr.md: %q", seam.Body)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != title {
+		t.Fatalf("assunto do commit = %q; esperado %q", subject, title)
+	}
+	if calls := readReviewersGHLog(t, ghLog); len(calls) != 0 {
+		t.Fatalf("pr.json ausente deve ser aceito sem labels: %v", calls)
+	}
+	events := prJSONDeliveryEvents(t, cfg, run.ID)
+	if got := findPRJSONEvent(events, "delivery.pr_json_retry"); len(got) != 0 {
+		t.Fatalf("pr.json ausente com pr.md válido não deve regenerar: %+v", got)
+	}
+	if got := findPRJSONEvent(events, "delivery.pr_json_blocked"); len(got) != 0 {
+		t.Fatalf("pr.md válido com pr.json ausente não deve bloquear: %+v", got)
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "pr"); calls != 0 {
+		t.Fatalf("pr.md pré-existente não deveria chamar o engine pr: %d", calls)
+	}
+}
+
+func TestDeliverPRJSONAgentPRMetaInvalidJSONRetryThenBlock(t *testing.T) {
+	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-agent-invalid", DeliveryModePR, false)
+	p.Cfg.Delivery.PRMeta = "agent"
+	t.Setenv("AIW_FAKE_PRJSON_RETRY", "missing")
+	const title = "feat(agent): título mantido do pr.md"
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "pr.md"),
+		"title: "+title+"\n\nCorpo do pr.md.\n")
+	writePRJSONArtifact(t, run, `{`)
+	headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("pr.json inválido não pode commitar: antes=%s depois=%s", headBefore, headAfter)
+	}
+	if seam.Calls != 0 {
+		t.Fatalf("pr.json inválido não pode criar PR: %+v", seam)
+	}
+	if calls := readReviewersGHLog(t, ghLog); len(calls) != 0 {
+		t.Fatalf("bloqueio não pode aplicar labels: %v", calls)
+	}
+	events := prJSONDeliveryEvents(t, cfg, run.ID)
+	if got := findPRJSONEvent(events, "delivery.pr_json_retry"); len(got) != 1 {
+		t.Fatalf("eventos delivery.pr_json_retry = %d; esperado 1", len(got))
+	}
+	blocked := findPRJSONEvent(events, "delivery.pr_json_blocked")
+	if len(blocked) != 1 {
+		t.Fatalf("eventos delivery.pr_json_blocked = %d; esperado 1", len(blocked))
+	}
+	if blocked[0]["reason"] != "invalid_json" {
+		t.Fatalf("reason = %v; esperado invalid_json", blocked[0]["reason"])
+	}
+	if blocked[0]["retry_attempted"] != true || blocked[0]["retry_exhausted"] != false {
+		t.Fatalf("flags de retry = %+v", blocked[0])
+	}
+	if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "delivery-pr-json-blocked.md")); err != nil {
+		t.Fatalf("artefato de bloqueio ausente: %v", err)
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "pr"); calls != 1 {
+		t.Fatalf("engine pr deveria regenerar uma única vez, foi %d", calls)
+	}
+}
+
+func TestDeliverPRJSONAgentPRMetaInvalidJSONRetryWritesLabels(t *testing.T) {
+	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-agent-retry-labels", DeliveryModePR, false)
+	p.Cfg.Delivery.PRMeta = "agent"
+	t.Setenv("AIW_FAKE_PRJSON_RETRY", `raw:{"title":"fix(json): regenerado","labels":["aiw","delivery"]}`)
+	const title = "feat(agent): título do pr.md"
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "pr.md"),
+		"title: "+title+"\n\nCorpo do pr.md.\n")
+	writePRJSONArtifact(t, run, `{`)
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if seam.Calls != 1 {
+		t.Fatalf("createPR chamado %d vezes; esperado 1", seam.Calls)
+	}
+	if seam.Title != title {
+		t.Fatalf("título do PR = %q; esperado %q", seam.Title, title)
+	}
+	if !strings.Contains(seam.Body, "Corpo do pr.md.") {
+		t.Fatalf("corpo do PR não veio do pr.md: %q", seam.Body)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); subject != title {
+		t.Fatalf("assunto do commit = %q; esperado %q", subject, title)
+	}
+	lines := readReviewersGHLog(t, ghLog)
+	if len(lines) != 1 {
+		t.Fatalf("chamadas gh = %v; esperado 1 pr edit", lines)
+	}
+	_, args := ghArgs(lines[0])
+	if want := "pr edit " + seam.URL + " --add-label aiw --add-label delivery"; args != want {
+		t.Fatalf("pr edit = %q; esperado %q", args, want)
+	}
+	events := prJSONDeliveryEvents(t, cfg, run.ID)
+	if got := findPRJSONEvent(events, "delivery.pr_json_retry"); len(got) != 1 {
+		t.Fatalf("eventos delivery.pr_json_retry = %d; esperado 1", len(got))
+	}
+	if got := findPRJSONEvent(events, "delivery.pr_json_blocked"); len(got) != 0 {
+		t.Fatalf("retry válido não deveria bloquear: %+v", got)
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "pr"); calls != 1 {
+		t.Fatalf("engine pr deveria regenerar uma única vez, foi %d", calls)
+	}
+}
+
+func TestDeliverPRJSONExistingPRWithoutArtifactBlocksBeforeCommit(t *testing.T) {
+	cases := []struct {
+		name   string
+		raw    string
+		write  bool
+		reason string
+	}{
+		{name: "ausente", reason: "missing"},
+		{name: "invalido", raw: `{`, write: true, reason: "invalid_json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runID := "run-prjson-existing-block-" + tc.name
+			p, cfg, run, seam, ghLog := newPRJSONDelivery(t, runID, DeliveryModePR, false)
+			run.PRURL = "https://github.com/owner/repo/pull/9"
+			run.Delivery = &DeliveryState{
+				Provider: "github",
+				Kind:     "pull_request",
+				URL:      run.PRURL,
+				Branch:   run.Branch,
+				Status:   DeliveryStatusOpen,
+			}
+			if err := SaveRun(cfg, run); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AIW_FAKE_PRJSON_RETRY", "missing")
+			if tc.write {
+				writePRJSONArtifact(t, run, tc.raw)
+			}
+			headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+
+			err := deliverWithTrace(t, p, run)
+			if !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+			}
+			if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+				t.Fatalf("PR existente sem pr.json não pode commitar: antes=%s depois=%s", headBefore, headAfter)
+			}
+			if seam.Calls != 0 {
+				t.Fatalf("PR existente não deveria chamar createPR: %+v", seam)
+			}
+			for _, line := range readReviewersGHLog(t, ghLog) {
+				_, args := ghArgs(line)
+				if strings.HasPrefix(args, "pr create ") || strings.HasPrefix(args, "pr edit ") {
+					t.Fatalf("bloqueio não deveria criar/editar PR: %q", args)
+				}
+			}
+			events := prJSONDeliveryEvents(t, cfg, run.ID)
+			if got := findPRJSONEvent(events, "delivery.pr_json_retry"); len(got) != 1 {
+				t.Fatalf("eventos delivery.pr_json_retry = %d; esperado 1", len(got))
+			}
+			blocked := findPRJSONEvent(events, "delivery.pr_json_blocked")
+			if len(blocked) != 1 {
+				t.Fatalf("eventos delivery.pr_json_blocked = %d; esperado 1", len(blocked))
+			}
+			if blocked[0]["reason"] != tc.reason {
+				t.Fatalf("reason = %v; esperado %q", blocked[0]["reason"], tc.reason)
+			}
+			if blocked[0]["needs_commit"] != true || blocked[0]["needs_pr"] != false {
+				t.Fatalf("flags da entrega = %+v", blocked[0])
+			}
+			if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "delivery-pr-json-blocked.md")); err != nil {
+				t.Fatalf("artefato de bloqueio ausente: %v", err)
+			}
+			if calls := countStepEngineCalls(t, cfg, run.ID, "pr"); calls != 1 {
+				t.Fatalf("engine pr deveria regenerar uma única vez, foi %d", calls)
+			}
+		})
+	}
+}
+
+func TestDeliverPRJSONNoneModeIgnoresValidPRMD(t *testing.T) {
+	p, cfg, run, seam, ghLog := newPRJSONDelivery(t, "run-prjson-none-prmd", DeliveryModeNone, false)
+	t.Setenv("AIW_FAKE_PRJSON_RETRY", "missing")
+	p.Cfg.Delivery.PRMeta = "agent"
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "pr.md"),
+		"title: feat(meta): não deve valer em none\n\nCorpo.\n")
+	headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+
+	err := deliverWithTrace(t, p, run)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("deliver = %v; esperado ErrDeliveryPending", err)
+	}
+	if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("none sem pr.json não pode commitar (antes=%s depois=%s)", headBefore, headAfter)
+	}
+	if seam.Calls != 0 {
+		t.Fatalf("modo none não deveria criar PR: %+v", seam)
+	}
+	if run.PRURL != "" {
+		t.Fatalf("modo none não deveria registrar PR: %q", run.PRURL)
+	}
+	if calls := readReviewersGHLog(t, ghLog); len(calls) != 0 {
+		t.Fatalf("modo none não deveria chamar gh: %v", calls)
+	}
+	events := prJSONDeliveryEvents(t, cfg, run.ID)
+	if got := findPRJSONEvent(events, "delivery.pr_json_retry"); len(got) != 1 {
+		t.Fatalf("eventos delivery.pr_json_retry = %d; esperado 1", len(got))
+	}
+	blocked := findPRJSONEvent(events, "delivery.pr_json_blocked")
+	if len(blocked) != 1 {
+		t.Fatalf("eventos delivery.pr_json_blocked = %d; esperado 1", len(blocked))
+	}
+	if blocked[0]["reason"] != "missing" {
+		t.Fatalf("reason = %v; esperado missing", blocked[0]["reason"])
+	}
+	if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "delivery-pr-json-blocked.md")); err != nil {
+		t.Fatalf("artefato de bloqueio ausente: %v", err)
 	}
 }
 

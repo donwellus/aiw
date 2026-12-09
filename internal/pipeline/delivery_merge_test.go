@@ -690,7 +690,7 @@ func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
 	}
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 
-	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, nil, nil, prJSONArtifact{})
+	err := p.deliverPR(context.Background(), run, nil, Options{}, 0, nil, nil)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("deliverPR = %v; esperado ErrDeliveryPending", err)
 	}
@@ -723,7 +723,7 @@ func TestDelegatedCIFixPushesThenNextPassEnables(t *testing.T) {
 	cfg.Delivery.MaxCIFixRounds = 2
 
 	fixer := filepath.Join(t.TempDir(), "fixer.sh")
-	script := "#!/bin/sh\nprintf 'correção\\n' >> ci-fix.txt\nprintf 'DECISION: FIX_CODE\\nDETAILS: ajuste de CI\\n'\n"
+	script := "#!/bin/sh\nprintf 'correção\\n' >> ci-fix.txt\nprintf 'DECISION: FIX_CODE\\nCOMMIT: fix(ci): corrige verify\\nDETAILS: ajuste de CI\\n'\n"
 	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -786,6 +786,9 @@ func TestDelegatedCIFixPushesThenNextPassEnables(t *testing.T) {
 	pushed := strings.TrimSpace(first.CIFix.LastHead)
 	if pushed == "" || pushed == head {
 		t.Fatalf("push da correção não atualizou o head: %q (antes %q)", pushed, head)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, first.Worktree, "log", "-1", "--format=%s")); subject != "fix(ci): corrige verify" {
+		t.Fatalf("assunto do commit = %q; esperado o COMMIT do corretor", subject)
 	}
 	remoteSHA, err := worktreeRemoteSHA(t, repo, "origin", first.Branch)
 	if err != nil {

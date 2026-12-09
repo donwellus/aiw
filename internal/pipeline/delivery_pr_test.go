@@ -200,7 +200,7 @@ func TestCreatePRUsesSeamAfterPush(t *testing.T) {
 	if seam.Dir != run.Worktree {
 		t.Fatalf("dir da seam = %q, esperado %q", seam.Dir, run.Worktree)
 	}
-	if !strings.Contains(seam.Title, "Tarefa de demonstração") {
+	if seam.Title != "feat(fake): metadado de PR" {
 		t.Fatalf("title = %q", seam.Title)
 	}
 	if !strings.Contains(seam.Body, "Tarefa de demonstração") {

@@ -302,6 +302,36 @@ func TestReplyExternalReviewRepliesAllowlistedBot(t *testing.T) {
 	}
 }
 
+func TestParseExternalVerdictCommit(t *testing.T) {
+	verdict := parseExternalVerdict(strings.Join([]string{
+		"DECISION: FIXED",
+		"commit: fix(review): primeiro",
+		"  COMMIT: fix(review): último  ",
+		"DETAILS: x",
+	}, "\n"))
+	if !verdict.CommitPresent {
+		t.Fatal("COMMIT ausente não foi capturado")
+	}
+	if verdict.Commit != "fix(review): último" {
+		t.Fatalf("Commit = %q; esperado a última linha", verdict.Commit)
+	}
+	if got := parseExternalVerdict("DECISION: NO_ACTION\n"); got.CommitPresent {
+		t.Fatalf("COMMIT inexistente não deveria ser marcado: %+v", got)
+	}
+}
+
+func TestExternalCommitSubject(t *testing.T) {
+	if _, failure := externalCommitSubject(externalVerdict{Decision: "FIXED"}); failure.Reason != "missing" {
+		t.Fatalf("failure = %+v; esperado missing", failure)
+	}
+	if _, failure := externalCommitSubject(externalVerdict{CommitPresent: true, Commit: "AIW: x"}); failure.Reason != "aiw_prefix" {
+		t.Fatalf("failure = %+v; esperado aiw_prefix", failure)
+	}
+	if subject, failure := externalCommitSubject(externalVerdict{CommitPresent: true, Commit: " fix(review): ok "}); !failure.ok() || subject != "fix(review): ok" {
+		t.Fatalf("subject = %q failure = %+v", subject, failure)
+	}
+}
+
 func TestParseExternalVerdictItemOutcomes(t *testing.T) {
 	text := strings.Join([]string{
 		"decision: fixed",

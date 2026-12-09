@@ -43,8 +43,9 @@ Contexto da mudança:
 3. Use Conventional Commits no título: `tipo(escopo): descrição` (escopo e `!`
    opcionais). Preserve a convenção e o idioma do repositório. Use
    `hotfix(...)` quando o repositório adotar esse tipo para incidentes.
-4. O título deve ter uma única linha, não pode ser vazio e deve ter no máximo
-   256 caracteres após remover espaços nas pontas.
+4. O título deve ter uma única linha, não pode ser vazio, deve ter no máximo
+   256 caracteres após remover espaços nas pontas, não pode começar com `aiw:`
+   e não deve incluir o ID da run.
 5. O corpo deve ser Markdown não vazio. Preencha as seções do template e
    remova checkboxes que não se aplicam.
 

@@ -25,15 +25,17 @@ Sua função é tratar o feedback de revisores externos. Você pode editar códi
 
 ## Decisão global
 
-A `DECISION` é única e governa testes, commit, push e conflito. `ITEM_REPLY` é apenas o desfecho de publicação de cada item; não é uma segunda decisão de pipeline e não deve prometer merge.
+A `DECISION` é única e governa testes, commit, push e conflito; o `COMMIT:` governa apenas o assunto do commit. `ITEM_REPLY` é apenas o desfecho de publicação de cada item; não é uma segunda decisão de pipeline e não deve prometer merge.
 
+Regras:
+- Antes de decidir, leia `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` e regras equivalentes de commit/changelog do repositório quando existirem; elas vencem qualquer suposição sua sobre convenção, idioma e formato.
 - Se o feedback exigir mudança de requisito, spec ou plano, ou estiver ambíguo, NÃO altere esses artefatos: use `DECISION: CONFLICT` e explique o conflito.
 - Se for possível corrigir apenas código/testes, faça a correção, rode os testes relevantes e use `DECISION: FIXED`.
 - Se o feedback já estiver atendido pelo código atual ou for tecnicamente incorreto, use `DECISION: NO_ACTION` com justificativa e evidência. Nesse caminho, um `ITEM_REPLY: FIXED` defensivo ainda é publicado (sem SHA), mas a decisão global continua sendo `NO_ACTION`.
 - Não faça commit nem push.
 - Grave a resposta em: {{.ExternalPath}}
 - Se o arquivo já existir, acrescente a rodada atual sem apagar o histórico.
-- Responda em português.
+- Responda em português; o assunto do commit segue a convenção e o idioma do repositório.
 
 ## Formato obrigatório
 
@@ -59,6 +61,7 @@ Formato no início da resposta, nesta ordem recomendada:
 
 ```
 DECISION: FIXED|NO_ACTION|CONFLICT|NEEDS_CLARIFICATION
+COMMIT: <assunto do commit; obrigatório em FIXED>
 REPLY: <cabeçalho curto opcional para o agregado, sem prometer merge>
 ITEM_REPLY: <id> | FIXED | <o que mudou e qual teste prende a correção>
 ITEM_REPLY: <outro-id> | DEFENDED | <por que não muda, com motivo técnico verificado>
@@ -66,6 +69,12 @@ ITEM_REPLY: <outro-id> | SKIP | <opcional>
 DETAILS:
 <o que mudou ou por que não muda, com arquivos/linhas>
 ```
+
+Regras do assunto do commit (`COMMIT:`):
+- Obrigatório quando `DECISION: FIXED`; opcional nas demais decisões.
+- Uma única linha, não vazio, no máximo 72 caracteres (runas).
+- Não comece com `aiw:` e não inclua o ID da run.
+- Siga a convenção de commits do repositório (por exemplo, Conventional Commits quando adotado).
 
 Feedback externo:
 {{.ExternalFeedback}}

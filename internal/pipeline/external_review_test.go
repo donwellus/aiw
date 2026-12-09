@@ -193,7 +193,7 @@ func externalReviewFixture(t *testing.T, runID, sourceName, reviewJSON string) (
 	cfg.Delivery.RequireCI = boolPtr(false)
 
 	fixer := filepath.Join(t.TempDir(), "fixer.sh")
-	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\nprintf 'DECISION: FIXED\\nCOMMIT: fix(review): ajuste externo\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
 	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +341,9 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 		t.Fatalf("primeira passagem não deveria chamar merge:\n%s", readMaybe(logPath))
 	}
 	localHead := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD"))
+	if subject := strings.TrimSpace(runTestGit(t, loaded.Worktree, "log", "-1", "--format=%s")); subject != "fix(review): ajuste externo" {
+		t.Fatalf("assunto do commit = %q; esperado o COMMIT do corretor", subject)
+	}
 	remoteSHA, remoteErr := worktreeRemoteSHA(t, filepath.Join(cfg.Root, "demo"), "origin", loaded.Branch)
 	if remoteErr != nil {
 		t.Fatal(remoteErr)
@@ -403,6 +406,173 @@ func TestExternalReviewLinearSourceFixedAndAdvances(t *testing.T) {
 
 func TestExternalReviewGitHubSourceRegression(t *testing.T) {
 	assertExternalReviewFlow(t, "github")
+}
+
+func TestExternalReviewFixedCommitSubject(t *testing.T) {
+	p, cfg, run, _, _, _ := externalReviewFixture(t, "run-external-commit-subject", "linear", externalReviewFeedbackFixture)
+	script := filepath.Join(t.TempDir(), "fixer.sh")
+	body := "#!/bin/sh\nprintf 'correção\\n' >> external-fix-subject.txt\nprintf 'DECISION: FIXED\\nCOMMIT: fix(review): assunto exato\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste\\n'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["fixer"] = config.EngineConfig{Driver: "exec", Command: []string{script}}
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, loaded.Worktree, "log", "-1", "--format=%s")); subject != "fix(review): assunto exato" {
+		t.Fatalf("assunto do commit = %q", subject)
+	}
+	if loaded.ExternalReview.Rounds != 1 {
+		t.Fatalf("Rounds = %d; esperado 1", loaded.ExternalReview.Rounds)
+	}
+	if countStepEngineCalls(t, cfg, run.ID, "external-review") != 1 {
+		t.Fatalf("engine external-review chamado %d vez(es); esperado 1", countStepEngineCalls(t, cfg, run.ID, "external-review"))
+	}
+	for _, want := range []string{"review:R_changes", "thread-comment:C_external", "pr-comment:IC_external"} {
+		found := false
+		for _, id := range loaded.ExternalReview.Processed {
+			if id == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("feedback %q não processado: %v", want, loaded.ExternalReview.Processed)
+		}
+	}
+}
+
+func externalReviewRetryScript(t *testing.T, alwaysInvalid bool) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "count")
+	script := filepath.Join(dir, "fixer.sh")
+	second := "printf 'COMMIT: fix(review): segunda tentativa\\nREPLY: corrigido\\nDETAILS: ajuste\\n'"
+	if alwaysInvalid {
+		second = "printf 'DECISION: FIXED\\nREPLY: ainda sem commit\\nDETAILS: ajuste\\n'"
+	}
+	body := "#!/bin/sh\n" +
+		"N=$(cat \"$AIW_TEST_COUNT\" 2>/dev/null || echo 0)\n" +
+		"N=$((N+1))\n" +
+		"echo \"$N\" > \"$AIW_TEST_COUNT\"\n" +
+		"printf 'correção retry\\n' >> external-fix-retry.txt\n" +
+		"if [ \"$N\" -eq 1 ]; then\n" +
+		"  printf 'DECISION: FIXED\\nREPLY: sem commit\\nDETAILS: ajuste\\n'\n" +
+		"else\n" +
+		"  " + second + "\n" +
+		"fi\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIW_TEST_COUNT", counter)
+	return script, counter
+}
+
+func TestExternalReviewCommitRetryThenFixed(t *testing.T) {
+	p, cfg, run, _, _, _ := externalReviewFixture(t, "run-external-commit-retry", "linear", externalReviewFeedbackFixture)
+	script, _ := externalReviewRetryScript(t, false)
+	cfg.Engines["retry-fixer"] = config.EngineConfig{Driver: "exec", Command: []string{script}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "retry-fixer"}}
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject := strings.TrimSpace(runTestGit(t, loaded.Worktree, "log", "-1", "--format=%s")); subject != "fix(review): segunda tentativa" {
+		t.Fatalf("assunto do commit = %q", subject)
+	}
+	if loaded.ExternalReview.Rounds != 1 {
+		t.Fatalf("Rounds = %d; retry não pode incrementar", loaded.ExternalReview.Rounds)
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "external-review"); calls != 2 {
+		t.Fatalf("engine external-review chamado %d vez(es); esperado 2", calls)
+	}
+	if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.commit_invalid"); len(events) != 1 {
+		t.Fatalf("eventos external_review.commit_invalid = %d; esperado 1", len(events))
+	}
+}
+
+func TestExternalReviewCommitInvalidBlocks(t *testing.T) {
+	p, cfg, run, _, logPath, _ := externalReviewFixture(t, "run-external-commit-blocked", "linear", externalReviewFeedbackFixture)
+	script, _ := externalReviewRetryScript(t, true)
+	cfg.Engines["retry-fixer"] = config.EngineConfig{Driver: "exec", Command: []string{script}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "retry-fixer"}}
+	headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headAfter := strings.TrimSpace(runTestGit(t, loaded.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("não deveria criar commit: antes=%s depois=%s", headBefore, headAfter)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("bloqueio não pode marcar Processed: %v", loaded.ExternalReview.Processed)
+	}
+	if loaded.ExternalReview.Rounds != 1 {
+		t.Fatalf("Rounds = %d; esperado 1", loaded.ExternalReview.Rounds)
+	}
+	if loaded.ExternalReview.ConflictPath == "" {
+		t.Fatal("ConflictPath vazio")
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-blocked.md")); err != nil {
+		t.Fatalf("artefato de bloqueio ausente: %v", err)
+	}
+	events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.commit_invalid")
+	if len(events) != 2 {
+		t.Fatalf("eventos external_review.commit_invalid = %d; esperado 2", len(events))
+	}
+	if events[1]["blocked"] != true {
+		t.Fatalf("segundo evento deveria ter blocked=true: %+v", events[1])
+	}
+	if calls := countStepEngineCalls(t, cfg, run.ID, "external-review"); calls != 2 {
+		t.Fatalf("engine external-review chamado %d vez(es); esperado 2", calls)
+	}
+	if ghLogContains(t, logPath, "addPullRequestReviewThreadReply") || ghLogContains(t, logPath, "pr comment") {
+		t.Fatalf("bloqueio não pode responder ao revisor:\n%s", readMaybe(logPath))
+	}
+}
+
+func TestExternalReviewNoActionDoesNotRequireCommit(t *testing.T) {
+	p, cfg, run, _, _, _ := externalReviewFixture(t, "run-external-noaction-commit", "linear", externalReviewFeedbackFixture)
+	script := filepath.Join(t.TempDir(), "no-action.sh")
+	body := "#!/bin/sh\nprintf 'DECISION: NO_ACTION\\nREPLY: sem mudança\\nITEM_REPLY: review:R_changes | DEFENDED | já atendido\\nDETAILS: já atendido\\n'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["no-action"] = config.EngineConfig{Driver: "exec", Command: []string{script}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "no-action"}}
+
+	_, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume erro = %v; esperado pendência de entrega, não bloqueio de COMMIT", err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.Processed) == 0 {
+		t.Fatal("NO_ACTION deveria marcar feedback como processado")
+	}
+	if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.commit_invalid"); len(events) != 0 {
+		t.Fatalf("NO_ACTION não pode emitir commit_invalid: %+v", events)
+	}
+	if countStepEngineCalls(t, cfg, run.ID, "external-review") != 1 {
+		t.Fatalf("NO_ACTION não deveria fazer retry")
+	}
 }
 
 func TestExternalReviewConflictResumesNextRound(t *testing.T) {
@@ -474,7 +644,7 @@ func TestExternalReviewFixedFailsWhenSHAUnavailable(t *testing.T) {
 	t.Setenv("AIW_SHA_FAIL_SENTINEL", sentinel)
 
 	fixer := filepath.Join(t.TempDir(), "sha-fixer.sh")
-	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\ntouch \"$AIW_SHA_FAIL_SENTINEL\"\nprintf 'DECISION: FIXED\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
+	script := "#!/bin/sh\nprintf 'correção externa\\n' >> external-fix.txt\ntouch \"$AIW_SHA_FAIL_SENTINEL\"\nprintf 'DECISION: FIXED\\nCOMMIT: fix(review): ajuste externo\\nREPLY: corrigido\\nITEM_REPLY: review:R_changes | FIXED | parsing corrigido\\nITEM_REPLY: thread-comment:C_external | FIXED | timeout coberto\\nITEM_REPLY: pr-comment:IC_external | FIXED | comentário geral tratado\\nDETAILS: ajuste aplicado\\n'\n"
 	if err := os.WriteFile(fixer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

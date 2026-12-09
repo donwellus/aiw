@@ -31,10 +31,12 @@ type externalItemOutcome struct {
 }
 
 type externalVerdict struct {
-	Decision     string
-	Reply        string
-	ItemOutcomes map[string]externalItemOutcome
-	Details      string
+	Decision      string
+	Commit        string
+	CommitPresent bool
+	Reply         string
+	ItemOutcomes  map[string]externalItemOutcome
+	Details       string
 }
 
 // externalAggregateFeedbackID identifica o item sintético usado para publicar
@@ -188,6 +190,31 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 
 	switch verdict.Decision {
 	case "FIXED":
+		firstText := p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round))
+		subject, failure := externalCommitSubject(verdict)
+		if !failure.ok() {
+			appendEvent(p.runDir(run), "external_review.commit_invalid", map[string]any{
+				"round":    round,
+				"attempt":  1,
+				"reason":   failure.Reason,
+				"detail":   failure.Detail,
+				"blocked":  false,
+				"feedback": len(pending),
+			})
+			finalVerdict, retrySubject, retryFailure, retryErr := p.retryExternalReviewCommit(
+				ctx, run, trace, round, pendingFeedback, firstText, verdict, failure, budget,
+			)
+			if retryErr != nil {
+				return externalReviewOutcome{Handled: true}, retryErr
+			}
+			state.LastDecision = finalVerdict.Decision
+			p.save(run, p.runDir(run))
+			if !retryFailure.ok() {
+				return externalReviewOutcome{Handled: true}, p.blockExternalReviewCommit(run, round, retryFailure, pending)
+			}
+			verdict = finalVerdict
+			subject = retrySubject
+		}
 		ok, log, err := p.runTestsWithRetry(ctx, run, trace, "external-correct", round, func(failedLog string) error {
 			feedback := pendingFeedback + "\n\n" + testFailureFeedback(failedLog)
 			return p.runExternalCorrection(ctx, run, trace, round, feedback, budget)
@@ -203,7 +230,7 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		if _, err := p.snapshotDiff(run); err != nil {
 			return externalReviewOutcome{Handled: true}, err
 		}
-		committed, err := wt.Commit(ctx, fmt.Sprintf("aiw: address external review (%s)", run.ID))
+		committed, err := wt.Commit(ctx, subject)
 		if err != nil {
 			return externalReviewOutcome{Handled: true}, err
 		}
@@ -254,6 +281,17 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	}
 }
 
+// externalCorrectionPrompt renderiza o prompt `external-correct` da rodada e
+// devolve o caminho do artefato append-only correspondente.
+func (p *Pipeline) externalCorrectionPrompt(run *RunState, round int, feedback string) (string, string, error) {
+	data := p.promptData(run)
+	data.ExternalFeedback = feedback
+	data.ExternalPath = p.workArtifact(run, fmt.Sprintf("external-review-round-%d.md", round))
+	data.ExternalRound = round
+	prompt, err := p.renderPrompt(run, "external-correct", data)
+	return prompt, data.ExternalPath, err
+}
+
 func (p *Pipeline) runExternalCorrection(
 	ctx context.Context,
 	run *RunState,
@@ -262,11 +300,7 @@ func (p *Pipeline) runExternalCorrection(
 	feedback string,
 	budget float64,
 ) error {
-	data := p.promptData(run)
-	data.ExternalFeedback = feedback
-	data.ExternalPath = p.workArtifact(run, fmt.Sprintf("external-review-round-%d.md", round))
-	data.ExternalRound = round
-	prompt, err := p.renderPrompt(run, "external-correct", data)
+	prompt, artifactPath, err := p.externalCorrectionPrompt(run, round, feedback)
 	if err != nil {
 		return err
 	}
@@ -275,7 +309,7 @@ func (p *Pipeline) runExternalCorrection(
 	if err != nil {
 		return err
 	}
-	if _, statErr := os.Stat(data.ExternalPath); statErr != nil {
+	if _, statErr := os.Stat(artifactPath); statErr != nil {
 		if !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
 		}
@@ -562,6 +596,9 @@ func parseExternalVerdict(text string) externalVerdict {
 		switch {
 		case strings.HasPrefix(upper, "DECISION:"):
 			verdict.Decision = normalizeExternalDecision(strings.TrimSpace(line[len("DECISION:"):]))
+		case strings.HasPrefix(upper, "COMMIT:"):
+			verdict.Commit = strings.TrimSpace(line[len("COMMIT:"):])
+			verdict.CommitPresent = true
 		case strings.HasPrefix(upper, "ITEM_REPLY:"):
 			payload := strings.TrimSpace(line[len("ITEM_REPLY:"):])
 			parts := strings.SplitN(payload, "|", 3)
@@ -592,6 +629,84 @@ func parseExternalVerdict(text string) externalVerdict {
 		verdict.Details = strings.TrimSpace(text[idx+len("DETAILS:"):])
 	}
 	return verdict
+}
+
+// externalCommitSubject extrai e valida o assunto devolvido em `COMMIT:`.
+func externalCommitSubject(verdict externalVerdict) (string, commitSubjectFailure) {
+	if !verdict.CommitPresent {
+		return "", commitSubjectFailure{Reason: "missing", Detail: "COMMIT: ausente"}
+	}
+	return normalizeCommitSubject(verdict.Commit)
+}
+
+// retryExternalReviewCommit faz a única nova chamada ao corretor na mesma
+// rodada, combinando a primeira resposta, o artefato relido e o stdout para
+// que o último DECISION/COMMIT vença. Não incrementa Rounds.
+func (p *Pipeline) retryExternalReviewCommit(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	feedback string,
+	firstText string,
+	first externalVerdict,
+	failure commitSubjectFailure,
+	budget float64,
+) (externalVerdict, string, commitSubjectFailure, error) {
+	prompt, _, err := p.externalCorrectionPrompt(run, round, feedback)
+	if err != nil {
+		return first, "", failure, err
+	}
+	retryPrompt := prompt + commitSubjectRetryInstruction(failure)
+	engineName, model := p.engineFor(run, "correct")
+	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "external-review", engineName, model, retryPrompt, budget)
+	if err != nil {
+		return first, "", failure, err
+	}
+	combined := firstText + "\n" + p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round)) + "\n" + res.Output
+	verdict := parseExternalVerdict(combined)
+	if verdict.Decision != "FIXED" {
+		return verdict, "", commitSubjectFailure{
+			Reason: "decision_changed",
+			Detail: "decisão final após nova tentativa: " + verdict.Decision,
+		}, nil
+	}
+	subject, subjectFailure := externalCommitSubject(verdict)
+	return verdict, subject, subjectFailure, nil
+}
+
+// blockExternalReviewCommit bloqueia a rodada sem commit/push/resposta e
+// registra o motivo da validação de COMMIT:.
+func (p *Pipeline) blockExternalReviewCommit(run *RunState, round int, failure commitSubjectFailure, pending []source.PullRequestFeedback) error {
+	reason := failure.Reason
+	if reason == "" {
+		reason = "invalid"
+	}
+	detail := failure.Detail
+	var builder strings.Builder
+	builder.WriteString("# Review externo bloqueado\n\n")
+	builder.WriteString("A decisão FIXED exige um assunto de commit válido em `COMMIT:`.\n\n")
+	fmt.Fprintf(&builder, "Motivo: %s\n", reason)
+	if strings.TrimSpace(detail) != "" {
+		fmt.Fprintf(&builder, "Detalhe: %s\n", detail)
+	}
+	builder.WriteString("\n## Feedback pendente\n\n")
+	builder.WriteString(externalFeedbackText(pending))
+	builder.WriteString("\n")
+	p.writeWork(run, "external-review-blocked.md", builder.String())
+	state := p.externalState(run)
+	state.ConflictPath = p.workArtifact(run, "external-review-blocked.md")
+	appendEvent(p.runDir(run), "external_review.commit_invalid", map[string]any{
+		"round":    round,
+		"attempt":  2,
+		"reason":   reason,
+		"detail":   detail,
+		"blocked":  true,
+		"feedback": len(pending),
+	})
+	p.save(run, p.runDir(run))
+	p.mirror(run)
+	return fmt.Errorf("%w: COMMIT: inválido (%s)", ErrDeliveryPending, reason)
 }
 
 func normalizeExternalDecision(value string) string {

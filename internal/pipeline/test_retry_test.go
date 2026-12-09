@@ -280,7 +280,7 @@ mkdir -p "$dir" .aiw-run
 printf 'FIXED: ajuste %s\n' "$n" >> .aiw-run/external-review-round-1.md
 printf 'correcao externa %s\n' "$n" >> external-fix.txt
 if [ "$n" -eq 1 ]; then
-  printf 'DECISION: FIXED\nREPLY: resposta original\nITEM_REPLY: pr-comment:IC_external | FIXED | resposta original\n' >> .aiw-run/external-review-round-1.md
+  printf 'DECISION: FIXED\nCOMMIT: fix(review): resposta original\nREPLY: resposta original\nITEM_REPLY: pr-comment:IC_external | FIXED | resposta original\n' >> .aiw-run/external-review-round-1.md
 else
   printf 'DECISION: CONFLICT\nREPLY: resposta do retry\n' >> .aiw-run/external-review-round-1.md
 fi
@@ -390,7 +390,7 @@ exit 0
 	if ahead := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-list", "--count", initialHead+"..HEAD")); ahead != "1" {
 		t.Fatalf("commits novos = %s; esperado 1", ahead)
 	}
-	if msg := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); msg != fmt.Sprintf("aiw: address external review (%s)", run.ID) {
+	if msg := strings.TrimSpace(runTestGit(t, run.Worktree, "log", "-1", "--format=%s")); msg != "fix(review): resposta original" {
 		t.Fatalf("mensagem do commit = %q", msg)
 	}
 	remoteSHA, err := worktreeRemoteSHA(t, run.Repo, "origin", run.Branch)

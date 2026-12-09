@@ -218,8 +218,12 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `mcp__aiw__config_preview` → confirmação → `mcp__aiw__config_apply`. Com
   `pr_meta: agent`, os workers geram `.aiw-run/pr.md` e usam o título/corpo no
-  commit e no PR; você não edita esse artefato, não faz commit/push e reporta
-  `delivery.pr_meta_fallback` quando a entrega cair no formato fixo.
+  commit e no PR; nos demais casos o `.aiw-run/pr.json` é obrigatório para
+  commit/PR novo. Sem metadado válido a entrega bloqueia
+  (`delivery-pr-json-blocked.md`, evento `delivery.pr_json_blocked`) após uma
+  regeneração única do `pr.json` por run; você não edita esses artefatos, não faz
+  commit/push e reporta `delivery.pr_meta_fallback` apenas como diagnóstico de
+  `pr.md` ausente/inválido.
 - Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
   `fix/<run-id>`); clean, adopt e merge reconhecem ambas.
 - `push_failed` significa que a task NÃO está concluída. Mostre o erro, não

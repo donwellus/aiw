@@ -16,6 +16,7 @@ Leia:
 Sua função é diagnosticar a falha de CI e corrigir somente o necessário no código ou nos testes.
 
 Regras:
+- Antes de decidir, leia `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` e regras equivalentes de commit/changelog do repositório quando existirem; elas vencem qualquer suposição sua sobre convenção, idioma e formato.
 - Não altere intake, spec, plano nem workflows de CI.
 - Não remova testes, não use `.skip`/`.only`, não enfraqueça asserções e não
   reduza cobertura para esconder a falha.
@@ -35,13 +36,20 @@ Regras:
 - Não faça commit nem push.
 - Grave a resposta em: {{.CIFixPath}}
 - Se o arquivo já existir, acrescente a rodada atual sem apagar o histórico.
-- Responda em português.
+- Responda em português; o assunto do commit segue a convenção e o idioma do repositório.
 
 Formato obrigatório no início da resposta:
 DECISION: FIX_CODE|FIX_TEST|RETRY_CI|NEEDS_CLARIFICATION
+COMMIT: <assunto do commit; obrigatório em FIX_CODE/FIX_TEST>
 DETAILS:
 <diagnóstico; para FIX_CODE e FIX_TEST, citação da seção/trecho da spec/plano;
 arquivos alterados; testes executados>
+
+Regras do assunto do commit (`COMMIT:`):
+- Obrigatório em `FIX_CODE` e `FIX_TEST`; não é exigido em `RETRY_CI` nem `NEEDS_CLARIFICATION`.
+- Uma única linha, não vazio, no máximo 72 caracteres (runas).
+- Não comece com `aiw:` e não inclua o ID da run.
+- Siga a convenção de commits do repositório (por exemplo, Conventional Commits quando adotado).
 
 {{if .HumanFeedback}}
 Feedback humano desta rodada:

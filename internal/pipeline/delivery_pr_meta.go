@@ -12,10 +12,10 @@ import (
 	"github.com/donwellus/aiw/internal/telemetry"
 )
 
-// prMetadata é o metadado de entrega resolvido no estágio deliver. Valid
-// indica que o artefato .aiw-run/pr.md foi lido/gerado e passou na validação;
-// quando false, o pipeline usa o formato fixo e o evento de fallback já foi
-// emitido.
+// prMetadata é o metadado de entrega lido/gerado do `.aiw-run/pr.md`. Valid
+// indica que o artefato passou na validação; quando false, a entrega usa o
+// `.aiw-run/pr.json` (se válido) e o diagnóstico fica em
+// `delivery.pr_meta_fallback`.
 type prMetadata struct {
 	Title string
 	Body  string
@@ -52,6 +52,9 @@ func parsePRArtifact(content string) (title, body, detail string) {
 	title = strings.TrimSpace(strings.TrimPrefix(titleLine, "title:"))
 	if title == "" {
 		return "", "", "title_empty"
+	}
+	if hasAIWPrefix(title) {
+		return "", "", "title_aiw_prefix"
 	}
 	if utf8.RuneCountInString(title) > 256 {
 		return "", "", "title_too_long"
