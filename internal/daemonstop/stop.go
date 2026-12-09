@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +13,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -78,7 +76,7 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 	alive := false
 	if ok {
 		targetPID = info.PID
-		if info.PID > 0 && processAlive(info.PID) {
+		if info.PID > 0 && process.Alive(info.PID) {
 			result.PID = info.PID
 			alive = true
 		}
@@ -147,10 +145,13 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 
 	exited, ctxErr := waitExit(ctx, targetPID, timeout)
 	stopObservation()
-	if !exited && !processAlive(targetPID) {
-		exited = true
-	}
-	if exited {
+
+	// Evidência terminal: processo desapareceu/está zumbi ou o daemon registrou
+	// daemon.stopped depois do pedido. Essas evidências vencem o erro de
+	// cancelamento de contexto: se o daemon parou, o stop é sucesso.
+	stopped := !process.Alive(targetPID) ||
+		daemonevents.StoppedSince(cfg, targetPID, requestedAt)
+	if exited || stopped {
 		result.Drained = true
 		_ = draining.Clear(cfg.DataDir())
 		result.Elapsed = time.Since(started)
@@ -222,7 +223,7 @@ func escalate(ctx context.Context, pid int) error {
 func waitExit(ctx context.Context, pid int, d time.Duration) (bool, error) {
 	deadline := time.Now().Add(d)
 	for {
-		if !processAlive(pid) {
+		if !process.Alive(pid) {
 			return true, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -233,35 +234,6 @@ func waitExit(ctx context.Context, pid int, d time.Duration) (bool, error) {
 		}
 		time.Sleep(pollInterval)
 	}
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && !procfsAvailable() {
-			return !childExited(pid)
-		}
-		return false
-	}
-	fields := strings.Fields(string(data))
-	return len(fields) < 3 || fields[2] != "Z"
-}
-
-func procfsAvailable() bool {
-	_, err := os.Stat("/proc")
-	return err == nil
-}
-
-func childExited(pid int) bool {
-	var status syscall.WaitStatus
-	wpid, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
-	return err == nil && wpid == pid
 }
 
 func removeState(cfg *config.Config, targetPID int) (bool, string, error) {
@@ -289,7 +261,7 @@ func removeState(cfg *config.Config, targetPID int) (bool, string, error) {
 		return true, "", nil
 	}
 
-	if processAlive(info.PID) {
+	if process.Alive(info.PID) {
 		warning := fmt.Sprintf("daemon.json preservado: pertence ao processo %d em execução (não %d)", info.PID, targetPID)
 		return false, warning, nil
 	}

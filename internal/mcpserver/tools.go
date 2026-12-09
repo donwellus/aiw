@@ -23,6 +23,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonstop"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/report"
 	"github.com/donwellus/aiw/internal/runview"
 	"github.com/donwellus/aiw/internal/source"
@@ -1167,10 +1168,9 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	if _, err := process.Start(cmd); err != nil {
 		return toolError(err.Error()), nil
 	}
-	_ = cmd.Process.Release()
 	value, err := toolResult(map[string]any{
 		"restart_id": id,
 		"old_pid":    info.PID,
