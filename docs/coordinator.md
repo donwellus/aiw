@@ -625,6 +625,14 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   agrupa os itens sem thread em **um único** comentário de topo, citando os IDs.
   O corretor pode responder por item com `ITEM_REPLY: <id> | <texto>`; o `REPLY`
   global é o fallback e a `DECISION` continua única.
+- Com `external_reply: auto`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de
+  `max_fix_rounds` também respondem no PR, deixando explícito que o ponto
+  aguarda decisão humana; `auto_unless_conflict` (padrão) e `never` não publicam
+  nesses caminhos. `FIXED`/`NO_ACTION` marcam o feedback como processado, mas
+  conflito/limite **não** marcam: os itens voltam no próximo `resume`. Os itens
+  pendentes de decisão humana ficam em `run.external_review.pending_decision`
+  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
+  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em

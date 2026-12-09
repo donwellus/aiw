@@ -274,6 +274,10 @@ func ghLogContains(t *testing.T, path, fragment string) bool {
 func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	t.Helper()
 	p, cfg, run, stub, logPath, reviewFile := externalReviewFixture(t, "run-external-review-"+sourceName, sourceName, externalReviewFeedbackFixture)
+	run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"thread-comment:C_external"}}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
 	if !errors.Is(err, ErrDeliveryPending) {
@@ -282,6 +286,9 @@ func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	loaded, loadErr := LoadRun(cfg, run.ID)
 	if loadErr != nil {
 		t.Fatal(loadErr)
+	}
+	if len(loaded.ExternalReview.PendingDecision) != 0 {
+		t.Fatalf("FIXED deveria limpar PendingDecision: %+v", loaded.ExternalReview.PendingDecision)
 	}
 	processed := map[string]bool{}
 	for _, id := range loaded.ExternalReview.Processed {
@@ -384,6 +391,69 @@ func TestExternalReviewLinearSourceFixedAndAdvances(t *testing.T) {
 
 func TestExternalReviewGitHubSourceRegression(t *testing.T) {
 	assertExternalReviewFlow(t, "github")
+}
+
+func TestExternalReviewConflictResumesNextRound(t *testing.T) {
+	p, cfg, run, _, logPath, _ := externalReviewFixture(t, "run-external-conflict-resume", "linear", externalReviewFeedbackFixture)
+
+	conflictFixer := filepath.Join(t.TempDir(), "conflict-fixer.sh")
+	script := "#!/bin/sh\nprintf 'DECISION: CONFLICT\\nREPLY: conflito de escopo\\nITEM_REPLY: thread-comment:C_external | precisa decidir\\nDETAILS: o pedido muda a spec\\n'\n"
+	if err := os.WriteFile(conflictFixer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engines["conflict-fixer"] = config.EngineConfig{Driver: "exec", Command: []string{conflictFixer}}
+	cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "conflict-fixer"}}
+	cfg.Delivery.ExternalReply = "auto"
+	p.Cfg.Delivery.ExternalReply = "auto"
+
+	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("primeira passagem = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
+	}
+	wantPending := []string{"review:R_changes", "thread-comment:C_external", "pr-comment:IC_external"}
+	assertIDs(t, loaded.ExternalReview.PendingDecision, wantPending)
+	if loaded.ExternalReview.ConflictPath == "" {
+		t.Fatalf("ConflictPath vazio: %+v", loaded.ExternalReview)
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-conflict.md")); err != nil {
+		t.Fatalf("artefato de conflito ausente: %v", err)
+	}
+	log := readMaybe(logPath)
+	if !strings.Contains(log, "addPullRequestReviewThreadReply") {
+		t.Fatalf("resposta na thread ausente:\n%s", log)
+	}
+	if count := strings.Count(log, "pr comment"); count != 1 {
+		t.Fatalf("pr comment chamado %d vez(es); esperado exatamente um agregado:\n%s", count, log)
+	}
+	if strings.Contains(log, "pr merge") {
+		t.Fatalf("conflito não deveria chamar merge:\n%s", log)
+	}
+
+	res, err = p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem = %+v, %v; esperado ErrDeliveryPending", res, err)
+	}
+	loaded, err = LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ExternalReview.Rounds != 2 {
+		t.Fatalf("Rounds = %d; esperado 2 (a fila não pode ser ignorada)", loaded.ExternalReview.Rounds)
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); err != nil {
+		t.Fatalf("nova rodada não foi gerada: %v", err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 {
+		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
+	}
+	assertIDs(t, loaded.ExternalReview.PendingDecision, wantPending)
 }
 
 func TestExternalReviewRequireLinearBlocksUntilApproved(t *testing.T) {

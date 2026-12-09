@@ -65,30 +65,31 @@ type situationCapacity struct {
 }
 
 type situationTask struct {
-	ID                 string                         `json:"id"`
-	Title              string                         `json:"title,omitempty"`
-	Source             string                         `json:"source,omitempty"`
-	Status             string                         `json:"status"`
-	Stage              string                         `json:"stage,omitempty"`
-	Delivery           string                         `json:"delivery,omitempty"`
-	BaseSync           *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
-	Network            *pipeline.NetworkState         `json:"network,omitempty"`
-	RunID              string                         `json:"run_id,omitempty"`
-	Gate               string                         `json:"gate,omitempty"`
-	Reason             string                         `json:"reason,omitempty"`
-	DependsOn          []string                       `json:"depends_on,omitempty"`
-	BlockedBy          []string                       `json:"blocked_by,omitempty"`
-	BlockedReason      string                         `json:"blocked_reason,omitempty"`
-	Author             string                         `json:"author,omitempty"`
-	ApprovalReason     string                         `json:"approval_reason,omitempty"`
-	Blockers           []string                       `json:"blockers,omitempty"`
-	PRURL              string                         `json:"pr_url,omitempty"`
-	CILogs             map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
-	CostUSD            float64                        `json:"cost_usd"`
-	LastEventAt        time.Time                      `json:"last_event_at,omitempty"`
-	ElapsedSeconds     int64                          `json:"elapsed_seconds,omitempty"`
-	UpdatedAt          time.Time                      `json:"updated_at,omitempty"`
-	DeliveryNextPollAt time.Time                      `json:"delivery_next_poll_at,omitempty"`
+	ID                    string                         `json:"id"`
+	Title                 string                         `json:"title,omitempty"`
+	Source                string                         `json:"source,omitempty"`
+	Status                string                         `json:"status"`
+	Stage                 string                         `json:"stage,omitempty"`
+	Delivery              string                         `json:"delivery,omitempty"`
+	BaseSync              *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	Network               *pipeline.NetworkState         `json:"network,omitempty"`
+	RunID                 string                         `json:"run_id,omitempty"`
+	Gate                  string                         `json:"gate,omitempty"`
+	Reason                string                         `json:"reason,omitempty"`
+	DependsOn             []string                       `json:"depends_on,omitempty"`
+	BlockedBy             []string                       `json:"blocked_by,omitempty"`
+	BlockedReason         string                         `json:"blocked_reason,omitempty"`
+	Author                string                         `json:"author,omitempty"`
+	ApprovalReason        string                         `json:"approval_reason,omitempty"`
+	Blockers              []string                       `json:"blockers,omitempty"`
+	PRURL                 string                         `json:"pr_url,omitempty"`
+	CILogs                map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
+	ExternalReviewPending []string                       `json:"external_review_pending,omitempty"`
+	CostUSD               float64                        `json:"cost_usd"`
+	LastEventAt           time.Time                      `json:"last_event_at,omitempty"`
+	ElapsedSeconds        int64                          `json:"elapsed_seconds,omitempty"`
+	UpdatedAt             time.Time                      `json:"updated_at,omitempty"`
+	DeliveryNextPollAt    time.Time                      `json:"delivery_next_poll_at,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -296,6 +297,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 	if task.RunID != "" {
 		if run, err := pipeline.LoadRun(s.cfg, task.RunID); err == nil {
 			result.Gate = escalatedGate(run)
+			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+				result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+			}
 			if result.Network == nil {
 				result.Network = run.Network
 			}

@@ -101,3 +101,44 @@ paused") eram tratados como feedback acionável e recebiam resposta.
 - Comentários duplicados já publicados por versões anteriores não são apagados
   ou editados, e IDs de bots já gravados em `Processed` não são migrados nem
   reprocessados.
+
+## Atualização #132 — conflito/limite respondem e ficam pendentes
+
+### Contexto
+
+Rodadas que terminavam em `CONFLICT`/`NEEDS_CLARIFICATION` ou no limite de
+`max_fix_rounds` gravavam o artefato de pausa e marcavam o feedback como
+processado sem publicar nada no PR. Como `pendingExternalFeedback` filtra por
+`Processed`, o próximo `resume`/poll considerava o feedback já tratado e não
+voltava a ele. Além disso, a política `auto` de `external_reply` não tinha efeito
+nesses dois caminhos, e o estado da run não expunha quais itens aguardavam
+decisão humana.
+
+### Decisão
+
+1. `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de rodadas passam a chamar
+   `replyExternalReview` com `conflict=true`: `auto` responde threads e o
+   agregado de itens sem thread com o `DETAILS`/mensagem de limite e a indicação
+   de decisão humana; `auto_unless_conflict` e `never` não publicam.
+2. Esses dois vereditos deixam de chamar `markExternalProcessed`. `Processed`
+   continua sendo a única fonte de verdade da fila: os itens voltam na primeira
+   passagem após `resume`, e o limite continua bloqueio duro sem reset de
+   `Rounds`.
+3. `ExternalReviewState` ganha `pending_decision` (aditivo, `omitempty`) com os
+   IDs reais do feedback nos ramos de conflito/limite. A lista é hint de
+   observabilidade: não filtra a fila e é limpa em `FIXED`/`NO_ACTION` e quando
+   não há mais feedback pendente.
+4. `situation` expõe `external_review_pending` e `run_show` já serializa
+   `run.external_review.pending_decision`; a contagem é `len(...)`, sem leitura
+   ao vivo do GitHub.
+
+### Consequências
+
+- O PR recebe a informação de que o ponto aguarda decisão humana quando a
+  política permite, em vez de a pausa ficar só no estado local.
+- Feedback de conflito/limite não é mais descartado implicitamente; ele volta na
+  próxima passagem.
+- Com `auto`, cada `resume` após o limite pode repetir a resposta nas mesmas
+  threads; é consequência aceita do bloqueio duro, sem deduplicação nova.
+- Runs antigas que já gravaram esses IDs em `Processed` nas versões afetadas não
+  são reparadas retroativamente e exigem intervenção humana no host.

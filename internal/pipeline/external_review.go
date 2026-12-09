@@ -31,6 +31,29 @@ type externalVerdict struct {
 // um único comentário de topo por rodada. Ele nunca é gravado em Processed.
 const externalAggregateFeedbackID = "external-review:aggregate"
 
+// externalDecisionRequiredReply é a mensagem mínima de conflito quando o
+// veredito não traz DETAILS.
+const externalDecisionRequiredReply = "aiw: este ponto aguarda decisão humana."
+
+// externalConflictReply monta a mensagem global de uma rodada em conflito. O
+// DETAILS do veredito é a fonte principal; o REPLY global não é usado.
+func externalConflictReply(decision, details string) string {
+	message := externalDecisionRequiredReply
+	if decision = strings.TrimSpace(decision); decision != "" {
+		message = fmt.Sprintf("aiw: review externo retornou %s; este ponto aguarda decisão humana.", decision)
+	}
+	if details = strings.TrimSpace(details); details != "" {
+		message += "\n\n" + details
+	}
+	return message
+}
+
+// externalLimitMessage mantém a mensagem histórica e acrescenta a indicação de
+// decisão humana.
+func externalLimitMessage(maxRounds int) string {
+	return fmt.Sprintf("review externo excedeu %d rodada(s); este ponto aguarda decisão humana.", maxRounds)
+}
+
 func (p *Pipeline) externalReviewMode() string {
 	return codebase.ExternalReviewMode(p.Cfg)
 }
@@ -117,6 +140,10 @@ func externalBotLogin(login string) bool {
 func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, budget float64) (externalReviewOutcome, error) {
 	pending := p.pendingExternalFeedback(run, feedback)
 	if len(pending) == 0 {
+		if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+			run.ExternalReview.PendingDecision = nil
+			p.save(run, p.runDir(run))
+		}
 		return externalReviewOutcome{}, nil
 	}
 	state := p.externalState(run)
@@ -125,12 +152,13 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		maxRounds = 3
 	}
 	if state.Rounds >= maxRounds {
-		message := fmt.Sprintf("review externo excedeu %d rodada(s)", maxRounds)
+		message := externalLimitMessage(maxRounds)
 		path := p.workArtifact(run, "external-review-limit.md")
 		p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
 		state.ConflictPath = path
-		p.markExternalProcessed(run, pending)
+		p.setExternalPendingDecision(run, pending)
 		p.save(run, p.runDir(run))
+		p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, true)
 		appendEvent(p.runDir(run), "external_review.limit", map[string]any{"round": state.Rounds, "feedback": len(pending)})
 		p.mirror(run)
 		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
@@ -196,6 +224,7 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		}
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemReplies, false)
 		p.markExternalProcessed(run, pending)
+		state.PendingDecision = nil
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.fixed", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
@@ -203,16 +232,19 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	case "NO_ACTION":
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemReplies, false)
 		p.markExternalProcessed(run, pending)
+		state.PendingDecision = nil
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.no_action", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
 		return externalReviewOutcome{Handled: true}, nil
 	default:
+		message := externalConflictReply(verdict.Decision, verdict.Details)
 		path := p.workArtifact(run, "external-review-conflict.md")
 		p.writeWork(run, "external-review-conflict.md", "# Review externo exige decisão humana\n\nDECISION: "+verdict.Decision+"\n\n"+verdict.Details+"\n\n## Feedback\n\n"+externalFeedbackText(pending)+"\n")
 		state.ConflictPath = path
-		p.markExternalProcessed(run, pending)
+		p.setExternalPendingDecision(run, pending)
 		p.save(run, p.runDir(run))
+		p.replyExternalReview(ctx, reviewer, pr, pending, message, verdict.ItemReplies, true)
 		appendEvent(p.runDir(run), "external_review.conflict", map[string]any{"round": round, "decision": verdict.Decision})
 		p.mirror(run)
 		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: review externo exige mudança de requisitos/spec/plano; veja %s", ErrDeliveryPending, path)
@@ -311,6 +343,28 @@ func (p *Pipeline) markExternalProcessed(run *RunState, feedback []source.PullRe
 		state.Processed = append(state.Processed, item.ID)
 		existing[item.ID] = true
 	}
+}
+
+// setExternalPendingDecision grava os IDs reais do feedback pendente de
+// decisão humana. O agregado sintético e IDs vazios nunca entram; a lista é
+// apenas observabilidade e não filtra a fila (Processed).
+func (p *Pipeline) setExternalPendingDecision(run *RunState, feedback []source.PullRequestFeedback) {
+	state := p.externalState(run)
+	ids := make([]string, 0, len(feedback))
+	seen := make(map[string]bool, len(feedback))
+	for _, item := range feedback {
+		id := item.ID
+		if strings.TrimSpace(id) == "" || id == externalAggregateFeedbackID || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		state.PendingDecision = nil
+		return
+	}
+	state.PendingDecision = ids
 }
 
 func externalFeedbackText(feedback []source.PullRequestFeedback) string {
