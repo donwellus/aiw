@@ -36,13 +36,17 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 			if !all && len(args) == 0 {
 				return errors.New("informe um run-id ou use --all")
 			}
+			set, err := loadPromptSet(cmd, cfg, "")
+			if err != nil {
+				return err
+			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			store, err := state.Open(cfg.StateDir())
 			if err != nil {
 				return err
 			}
-			p := pipeline.New(cfg)
+			p := pipeline.NewWithPrompts(cfg, set)
 			defer closeTelemetry(p)
 			run := runner.New(cfg, store, p)
 			out := cmd.OutOrStdout()

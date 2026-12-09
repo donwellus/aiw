@@ -20,6 +20,10 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			set, err := loadPromptSet(cmd, cfg, "")
+			if err != nil {
+				return err
+			}
 			store, err := state.Open(cfg.StateDir())
 			if err != nil {
 				return err
@@ -28,7 +32,7 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p := pipeline.New(cfg)
+			p := pipeline.NewWithPrompts(cfg, set)
 			defer closeTelemetry(p)
 			if _, err := p.MergeRun(context.Background(), run.ID); err != nil {
 				return err
