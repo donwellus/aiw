@@ -213,6 +213,10 @@ func TestReadAndReplyPullRequestReview(t *testing.T) {
 	if review.Feedback[0].ID != "review:R_changes" || review.Feedback[1].ID != "thread-comment:C_external" || review.Feedback[1].ThreadID != "THREAD_open" || review.Feedback[2].ID != "pr-comment:IC_external" {
 		t.Fatalf("feedback inesperado: %+v", review.Feedback)
 	}
+	if body := review.Feedback[1].Body; !strings.Contains(body, "[resposta do aiw] bot:") ||
+		!strings.Contains(body, "ana:") || strings.Contains(body, source.ExternalReplyMarker) {
+		t.Fatalf("conversa da thread inesperada:\n%s", body)
+	}
 	if err := driver.ReplyPullRequestFeedback(ctx, pr, review.Feedback[1], "corrigido"); err != nil {
 		t.Fatal(err)
 	}

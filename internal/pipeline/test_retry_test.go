@@ -280,7 +280,7 @@ mkdir -p "$dir" .aiw-run
 printf 'FIXED: ajuste %s\n' "$n" >> .aiw-run/external-review-round-1.md
 printf 'correcao externa %s\n' "$n" >> external-fix.txt
 if [ "$n" -eq 1 ]; then
-  printf 'DECISION: FIXED\nREPLY: resposta original\n' >> .aiw-run/external-review-round-1.md
+  printf 'DECISION: FIXED\nREPLY: resposta original\nITEM_REPLY: pr-comment:IC_external | FIXED | resposta original\n' >> .aiw-run/external-review-round-1.md
 else
   printf 'DECISION: CONFLICT\nREPLY: resposta do retry\n' >> .aiw-run/external-review-round-1.md
 fi

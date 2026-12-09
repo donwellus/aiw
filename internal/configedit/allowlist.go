@@ -8,32 +8,35 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/donwellus/aiw/internal/config"
 )
 
 var deliveryFields = map[string]fieldKind{
-	"pr":                   kindBool,
-	"merge":                kindString,
-	"method":               kindString,
-	"pr_meta":              kindString,
-	"branch_prefix":        kindString,
-	"require_ci":           kindBool,
-	"required_checks":      kindStringList,
-	"ci_timeout":           kindDuration,
-	"ci_poll_interval":     kindDuration,
-	"max_fix_rounds":       kindInt,
-	"ci_fix":               kindBool,
-	"ci_fix_checks":        kindStringList,
-	"max_ci_fix_rounds":    kindInt,
-	"merge_concurrency":    kindInt,
-	"external_review":      kindString,
-	"external_reply":       kindString,
-	"external_review_bots": kindLoginList,
-	"resolve_conflicts":    kindString,
-	"conflict_max_rounds":  kindInt,
-	"poll_interval":        kindDuration,
-	"reviewers":            kindReviewers,
-	"reviewers_count":      kindInt,
+	"pr":                           kindBool,
+	"merge":                        kindString,
+	"method":                       kindString,
+	"pr_meta":                      kindString,
+	"branch_prefix":                kindString,
+	"require_ci":                   kindBool,
+	"required_checks":              kindStringList,
+	"ci_timeout":                   kindDuration,
+	"ci_poll_interval":             kindDuration,
+	"max_fix_rounds":               kindInt,
+	"ci_fix":                       kindBool,
+	"ci_fix_checks":                kindStringList,
+	"max_ci_fix_rounds":            kindInt,
+	"merge_concurrency":            kindInt,
+	"external_review":              kindString,
+	"external_reply":               kindString,
+	"external_review_bots":         kindLoginList,
+	"external_review_bot_commands": kindStringMap,
+	"resolve_conflicts":            kindString,
+	"conflict_max_rounds":          kindInt,
+	"poll_interval":                kindDuration,
+	"reviewers":                    kindReviewers,
+	"reviewers_count":              kindInt,
 }
 
 var defaultsFields = map[string]fieldKind{
@@ -224,6 +227,8 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		return normalizeGate(value)
 	case kindReviewers:
 		return normalizeReviewersValue(spec.path, value)
+	case kindStringMap:
+		return normalizeStringMapValue(spec.path, value)
 	default:
 		return nil, fmt.Errorf("%s: tipo desconhecido", spec.path)
 	}
@@ -264,6 +269,44 @@ func normalizeReviewersValue(path string, value any) (any, error) {
 
 func normalizeReviewersLogins(path string, logins []string) ([]string, error) {
 	normalized, err := config.NormalizeReviewersList(logins)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return normalized, nil
+}
+
+// normalizeStringMapValue aceita o mapa já tipado, um mapa genérico com valores
+// textuais ou um objeto JSON/YAML em texto. A normalização é a mesma do load de
+// delivery.external_review_bot_commands.
+func normalizeStringMapValue(path string, value any) (any, error) {
+	switch v := value.(type) {
+	case map[string]string:
+		return normalizeStringMap(path, v)
+	case map[string]any:
+		raw := make(map[string]string, len(v))
+		for login, item := range v {
+			text, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: esperado mapa login→comando", path)
+			}
+			raw[login] = text
+		}
+		return normalizeStringMap(path, raw)
+	case string:
+		var raw map[string]string
+		if err := json.Unmarshal([]byte(v), &raw); err != nil {
+			if err := yaml.Unmarshal([]byte(v), &raw); err != nil {
+				return nil, fmt.Errorf("%s: esperado mapa login→comando", path)
+			}
+		}
+		return normalizeStringMap(path, raw)
+	default:
+		return nil, fmt.Errorf("%s: esperado mapa login→comando", path)
+	}
+}
+
+func normalizeStringMap(path string, raw map[string]string) (any, error) {
+	normalized, err := config.NormalizeExternalReviewBotCommands(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

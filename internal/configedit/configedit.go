@@ -107,6 +107,7 @@ const (
 	kindGate
 	kindReviewers
 	kindLoginList
+	kindStringMap
 )
 
 type fieldSpec struct {
