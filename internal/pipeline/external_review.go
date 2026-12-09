@@ -176,29 +176,10 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 
 	state.Rounds++
 	round := state.Rounds
-	data := p.promptData(run)
-	data.ExternalFeedback = externalFeedbackText(pending)
-	data.ExternalPath = p.workArtifact(run, fmt.Sprintf("external-review-round-%d.md", round))
-	data.ExternalRound = round
-	p.writeWork(run, fmt.Sprintf("external-review-feedback-round-%d.md", round), externalFeedbackText(pending))
-	prompt, err := p.renderPrompt(run, "external-correct", data)
-	if err != nil {
+	pendingFeedback := externalFeedbackText(pending)
+	p.writeWork(run, fmt.Sprintf("external-review-feedback-round-%d.md", round), pendingFeedback)
+	if err := p.runExternalCorrection(ctx, run, trace, round, pendingFeedback, budget); err != nil {
 		return externalReviewOutcome{Handled: true}, err
-	}
-	engineName, model := p.engineFor(run, "correct")
-	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "external-review", engineName, model, prompt, budget)
-	if err != nil {
-		return externalReviewOutcome{Handled: true}, err
-	}
-	artifactPath := data.ExternalPath
-	if _, statErr := os.Stat(artifactPath); statErr != nil {
-		if !errors.Is(statErr, os.ErrNotExist) {
-			return externalReviewOutcome{Handled: true}, statErr
-		}
-		if strings.TrimSpace(res.Output) == "" {
-			return externalReviewOutcome{Handled: true}, fmt.Errorf("engine %s não gerou external-review-round-%d.md", engineName, round)
-		}
-		p.writeWork(run, fmt.Sprintf("external-review-round-%d.md", round), res.Output+"\n")
 	}
 	verdict := parseExternalVerdict(p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round)))
 	state.LastDecision = verdict.Decision
@@ -207,7 +188,10 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 
 	switch verdict.Decision {
 	case "FIXED":
-		ok, log, err := p.runTests(ctx, run, trace)
+		ok, log, err := p.runTestsWithRetry(ctx, run, trace, "external-correct", round, func(failedLog string) error {
+			feedback := pendingFeedback + "\n\n" + testFailureFeedback(failedLog)
+			return p.runExternalCorrection(ctx, run, trace, round, feedback, budget)
+		})
 		if err != nil {
 			return externalReviewOutcome{Handled: true}, err
 		}
@@ -268,6 +252,39 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		p.mirror(run)
 		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: review externo exige mudança de requisitos/spec/plano; veja %s", ErrDeliveryPending, path)
 	}
+}
+
+func (p *Pipeline) runExternalCorrection(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	feedback string,
+	budget float64,
+) error {
+	data := p.promptData(run)
+	data.ExternalFeedback = feedback
+	data.ExternalPath = p.workArtifact(run, fmt.Sprintf("external-review-round-%d.md", round))
+	data.ExternalRound = round
+	prompt, err := p.renderPrompt(run, "external-correct", data)
+	if err != nil {
+		return err
+	}
+	engineName, model := p.engineFor(run, "correct")
+	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "external-review", engineName, model, prompt, budget)
+	if err != nil {
+		return err
+	}
+	if _, statErr := os.Stat(data.ExternalPath); statErr != nil {
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		}
+		if strings.TrimSpace(res.Output) == "" {
+			return fmt.Errorf("engine %s não gerou external-review-round-%d.md", engineName, round)
+		}
+		p.writeWork(run, fmt.Sprintf("external-review-round-%d.md", round), res.Output+"\n")
+	}
+	return nil
 }
 
 // externalAggregateItem é um item sem thread selecionado para o comentário
