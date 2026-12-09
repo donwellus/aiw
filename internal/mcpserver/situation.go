@@ -72,6 +72,8 @@ type situationTask struct {
 	Stage                 string                         `json:"stage,omitempty"`
 	Delivery              string                         `json:"delivery,omitempty"`
 	BaseSync              *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	BaseCommit            string                         `json:"base_commit,omitempty"`
+	BaseBranch            string                         `json:"base_branch,omitempty"`
 	Network               *pipeline.NetworkState         `json:"network,omitempty"`
 	RunID                 string                         `json:"run_id,omitempty"`
 	Gate                  string                         `json:"gate,omitempty"`
@@ -281,6 +283,8 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Stage:              task.Stage,
 		Delivery:           task.Delivery,
 		BaseSync:           task.BaseSync,
+		BaseCommit:         task.BaseCommit,
+		BaseBranch:         task.BaseBranch,
 		Network:            task.Network,
 		RunID:              task.RunID,
 		DependsOn:          append([]string(nil), task.DependsOn...),

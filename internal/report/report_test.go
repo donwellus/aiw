@@ -302,43 +302,93 @@ func TestBuildWaitingNetwork(t *testing.T) {
 }
 
 func TestReportDeliveryNextPollAt(t *testing.T) {
+	for _, deliveryStatus := range []string{pipeline.DeliveryStatusPRReview, pipeline.DeliveryStatusManualReview} {
+		t.Run(deliveryStatus, func(t *testing.T) {
+			cfg := testConfig(t)
+			store, err := state.Open(cfg.StateDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
+			taskID := "poll-" + deliveryStatus
+			run := &pipeline.RunState{
+				ID:           "run-poll-" + deliveryStatus,
+				Task:         source.Task{Source: "folder", ExternalID: taskID, Title: "Poll", ClaimKey: "folder:" + taskID},
+				Source:       "folder",
+				Status:       "paused",
+				Stage:        "deliver",
+				DeliveryMode: pipeline.DeliveryModePR,
+				PRURL:        "https://github.com/owner/repo/pull/1",
+				Delivery:     &pipeline.DeliveryState{Status: deliveryStatus, NextPollAt: next},
+				CreatedAt:    time.Now().UTC(),
+			}
+			if err := pipeline.SaveRun(cfg, run); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Put(state.TaskRecord{Source: "folder", ID: taskID, Status: "paused", RunID: run.ID, Key: "folder:" + taskID}); err != nil {
+				t.Fatal(err)
+			}
+			built, err := Build(cfg, store, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found *Task
+			for i := range built.Tasks {
+				if built.Tasks[i].RunID == run.ID {
+					found = &built.Tasks[i]
+				}
+			}
+			if found == nil {
+				t.Fatalf("run ausente do relatório: %+v", built.Tasks)
+			}
+			if !found.DeliveryNextPollAt.Equal(next) {
+				t.Fatalf("delivery_next_poll_at = %v, esperado %v", found.DeliveryNextPollAt, next)
+			}
+		})
+	}
+}
+
+func TestBuildExposesBaseCommitAndBranch(t *testing.T) {
 	cfg := testConfig(t)
 	store, err := state.Open(cfg.StateDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
 	run := &pipeline.RunState{
-		ID:           "run-poll",
-		Task:         source.Task{Source: "folder", ExternalID: "poll", Title: "Poll", ClaimKey: "folder:poll"},
-		Source:       "folder",
-		Status:       "paused",
-		Stage:        "deliver",
-		DeliveryMode: pipeline.DeliveryModePR,
-		PRURL:        "https://github.com/owner/repo/pull/1",
-		Delivery:     &pipeline.DeliveryState{Status: pipeline.DeliveryStatusPRReview, NextPollAt: next},
-		CreatedAt:    time.Now().UTC(),
+		ID:         "run-base",
+		Task:       source.Task{Source: "folder", ExternalID: "base", Title: "Base", ClaimKey: "folder:base"},
+		Source:     "folder",
+		Status:     "paused",
+		Stage:      "spec",
+		BaseCommit: "0123456789abcdef0123456789abcdef01234567",
+		BaseBranch: "main",
+		CreatedAt:  time.Now().UTC(),
 	}
 	if err := pipeline.SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(state.TaskRecord{Source: "folder", ID: "poll", Status: "paused", RunID: run.ID, Key: "folder:poll"}); err != nil {
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "base", Status: "paused", RunID: run.ID, Key: "folder:base"}); err != nil {
 		t.Fatal(err)
 	}
+
 	built, err := Build(cfg, store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found *Task
-	for i := range built.Tasks {
-		if built.Tasks[i].RunID == run.ID {
-			found = &built.Tasks[i]
+	task := findTask(t, built.Tasks, "base")
+	if task.BaseCommit != run.BaseCommit {
+		t.Fatalf("BaseCommit = %q, esperado %q", task.BaseCommit, run.BaseCommit)
+	}
+	if task.BaseBranch != run.BaseBranch {
+		t.Fatalf("BaseBranch = %q, esperado %q", task.BaseBranch, run.BaseBranch)
+	}
+	data, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"base_commit":"` + run.BaseCommit + `"`, `"base_branch":"main"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("JSON sem %s: %s", want, data)
 		}
-	}
-	if found == nil {
-		t.Fatalf("run ausente do relatório: %+v", built.Tasks)
-	}
-	if !found.DeliveryNextPollAt.Equal(next) {
-		t.Fatalf("delivery_next_poll_at = %v, esperado %v", found.DeliveryNextPollAt, next)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonstop"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/report"
 	"github.com/donwellus/aiw/internal/runview"
 	"github.com/donwellus/aiw/internal/source"
@@ -192,7 +193,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "operation_show",
 			"title":       "Detalhar operação",
-			"description": "Mostra o estado e o resultado de uma operação assíncrona.",
+			"description": "Mostra o estado e o resultado de uma operação assíncrona; use os operation_id de result.runs para acompanhar cada filha de resume_all.",
 			"inputSchema": objectSchema(map[string]any{
 				"operation_id": map[string]any{"type": "string", "description": "ID retornado por resume"},
 			}, "operation_id"),
@@ -313,10 +314,10 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "resume",
 			"title":       "Retomar",
-			"description": "Enfileira resume de uma run ou de todas as paused/canceled. Requer daemon ativo.",
+			"description": "Enfileira resume de uma run ou, com all=true, uma operação resume por run candidata (paused/todo/waiting_network); as filhas rodam em paralelo até control_workers e o resultado do pai lista run_id/status/operation_id em result.runs. Requer daemon ativo.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":     map[string]any{"type": "string", "description": "Run específica"},
-				"all":        map[string]any{"type": "boolean", "description": "Retoma todas as paused/canceled"},
+				"all":        map[string]any{"type": "boolean", "description": "Retoma todas as runs paused/todo/waiting_network via fan-out de operações resume"},
 				"auto":       map[string]any{"type": "boolean", "description": "Aprova gates automaticamente"},
 				"budget_usd": map[string]any{"type": "number", "minimum": 0, "description": "Orçamento da execução"},
 			}),
@@ -1167,10 +1168,9 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	if _, err := process.Start(cmd); err != nil {
 		return toolError(err.Error()), nil
 	}
-	_ = cmd.Process.Release()
 	value, err := toolResult(map[string]any{
 		"restart_id": id,
 		"old_pid":    info.PID,

@@ -116,6 +116,11 @@ func TestRunPersistsCodebaseState(t *testing.T) {
 	if len(run.CodebaseWarnings) != 0 {
 		t.Fatalf("CodebaseWarnings = %v", run.CodebaseWarnings)
 	}
+	for _, event := range readCIFixEvents(t, cfg.Root, res.RunID) {
+		if name, _ := event["name"].(string); strings.HasPrefix(name, "base.fetch.") {
+			t.Fatalf("evento inesperado sem remote: %s", name)
+		}
+	}
 }
 
 func TestRunRepoOverrideWinsOverCodebasePath(t *testing.T) {

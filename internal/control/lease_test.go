@@ -87,6 +87,37 @@ func TestLeaseOrphanExpires(t *testing.T) {
 	}
 }
 
+func TestAcquireRunUnderGlobalRequiresGlobal(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.leases.acquireRunUnderGlobal("run-1"); !errors.Is(err, errGlobalLeaseRequired) {
+		t.Fatalf("sem global: err = %v, esperado errGlobalLeaseRequired", err)
+	}
+	if ok, err := store.AcquireLease(""); err != nil || !ok {
+		t.Fatalf("lease global: %v %v", ok, err)
+	}
+	if _, err := store.leases.acquireRunUnderGlobal(""); !errors.Is(err, ErrInvalidRunID) {
+		t.Fatalf("run vazia: err = %v, esperado ErrInvalidRunID", err)
+	}
+
+	other, err := OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.leases.acquireRunUnderGlobal("run-1"); !errors.Is(err, errGlobalLeaseRequired) {
+		t.Fatalf("outra instância sem global: err = %v", err)
+	}
+
+	if ok, err := store.leases.acquireRunUnderGlobal("run-1"); err != nil || !ok {
+		t.Fatalf("lease da run sob global: %v %v", ok, err)
+	}
+	store.ReleaseLease("run-1")
+	store.ReleaseLease("")
+}
+
 func TestLeaseInvalidRunID(t *testing.T) {
 	store, err := OpenOperationStore(testConfig(t))
 	if err != nil {

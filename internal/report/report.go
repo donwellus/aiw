@@ -62,6 +62,8 @@ type Task struct {
 	Stage          string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
 	Delivery       string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
 	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	BaseCommit     string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
+	BaseBranch     string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
 	Network        *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
 	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
 	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
@@ -78,7 +80,8 @@ type Task struct {
 	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
 	Error          string                         `json:"error,omitempty" yaml:"error,omitempty"`
 	// DeliveryNextPollAt é o hint de quando o daemon pretende executar a
-	// próxima passagem periódica de delivery (delivery.merge: delegated).
+	// próxima passagem periódica de delivery (delivery.merge: manual ou
+	// delegated).
 	DeliveryNextPollAt time.Time `json:"delivery_next_poll_at,omitempty" yaml:"delivery_next_poll_at,omitempty"`
 }
 
@@ -342,6 +345,8 @@ func applyRun(row *Task, run *pipeline.RunState) {
 		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}
 	row.BaseSync = run.BaseSync
+	row.BaseCommit = run.BaseCommit
+	row.BaseBranch = run.BaseBranch
 	row.Network = run.Network
 	if row.Title == "" {
 		row.Title = run.Task.Title

@@ -27,6 +27,7 @@ func TestResumeCandidates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	put("0", "blocked", "run-blocked")
 	put("a", "paused", "run-a")
 	put("b", "todo", "run-b")
 	put("c", "running", "run-c")

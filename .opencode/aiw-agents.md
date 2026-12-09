@@ -32,14 +32,18 @@ no handoff (`investigation.md`/`issue-draft.json`).
 Ao receber um pedido de fluxo de desenvolvimento, responda literalmente
 **"use o AIW-Coordinator"** e não tente executar a operação.
 
-## Runs `delivery.merge: delegated`
+## Runs `delivery.merge: manual|delegated`
 
-Runs delegated em `pr_review`/`auto_merge_enabled` avançam sozinhas pelo daemon
-a cada `delivery.poll_interval` (default `5m`; `0` desliga). O daemon arma/rearma
-o auto-merge e conclui a run com write-back quando o host mergeia;
-`auto_merge_enabled` não é conclusão. `resume`/`aiw_merge` manuais são force-pass
-e podem responder busy se houver poll em voo. `delivery_next_poll_at` em
-`situation`/`status` mostra a próxima passagem; `hold`/`PAUSE` a bloqueiam.
+Runs manuais em `manual_review` e delegated em `pr_review`/`auto_merge_enabled`
+avançam sozinhas pelo daemon a cada `delivery.poll_interval` (default `5m`; `0`
+desliga). No manual a passagem processa feedback externo e CI, mas nunca arma
+auto-merge nem mergeia: o merge continua humano no host. No delegated o daemon
+arma/rearma o auto-merge e conclui a run com write-back quando o host mergeia;
+`auto_merge_enabled` não é conclusão. `resume` força uma passagem imediata;
+`aiw_merge` no manual apenas reconcilia PR já `MERGED` (PR aberto retorna
+pendência/erro claro) e, como no delegated, pode responder busy se houver poll em
+voo. `delivery_next_poll_at` em `situation`/`status` mostra a próxima passagem;
+`hold`/`PAUSE` a bloqueiam.
 Plan/Build apenas leem esse estado, sem operar o fluxo.
 
 ## Handoff

@@ -203,3 +203,70 @@ reviewer nem validava as permissões do `gh`.
 - O schema do `run.json`, o enum de `external_review`, o gate
   `reviewDecision: APPROVED`, a semântica de auto-merge e o limite de rodadas
   não mudaram.
+
+## Atualização #124 — passagem periódica no manual
+
+### Contexto
+
+O modo `delivery.merge: manual` já abria o PR, gravava
+`delivery.status=manual_review` e retornava pendente; a retomada executava
+`prReviewPass`, mas nada disparava essa passagem periodicamente. Cada rodada de
+comentários exigia `resume` manual, e um PR mergeado por uma pessoa só concluía
+a run via `aiw merge`. A elegibilidade da passagem (`DeliveryPollEligible`) e o
+enfileiramento (`EnqueueDeliveryPolls`) aceitavam apenas `delegated` e os status
+`pr_review`/`auto_merge_enabled`.
+
+### Decisão
+
+1. A passagem periódica passa a ser elegível também para `delivery.merge:
+   manual`, restrita a runs `paused`, entrega PR com `PRURL` e
+   `delivery.status=manual_review`; `merged` + `PRMerged` continua aceito para
+   recuperação de crash entre `recordPRMerged` e a conclusão. `auto` e valor
+   desconhecido não são elegíveis, e `manual_review` de entrega local continua
+   excluído pelo filtro de modo PR.
+2. O caminho manual do `PollDelivery` chama somente `prReviewPass`, como a
+   retomada de `deliverPRManual`: processa head externo, `resume_policy`,
+   conflito, review externo e CI, mas nunca chama `enableAutoMerge`,
+   `delegatedPRPass` nem `gh pr merge`/`--auto`, não emite
+   `delivery.auto_merge_enabled` e não faz o sync preventivo de base
+   (`syncBaseIfNeeded`/`ensureBaseInBranch`). Ações reativas de review/CI podem
+   commitar e dar push como resposta ao estado observado, como no `delegated`.
+3. Toda saída que não conclui restaura `delivery.status=manual_review` antes de
+   retornar (`changed`, `waiting_approval`, `checks_pending`, `checks_failed`,
+   `closed`, pendências e erros recuperáveis), para que estados transitórios de
+   `prReviewPass` (`resolving_conflict`/`remediating`) não deixem a run
+   inelegível ao próximo tick.
+4. O estado pronto para merge humano usa o resultado aditivo
+   `DeliveryPollReadyToMerge = "ready_to_merge"`, sem reutilizar
+   `auto_merge_enabled` e mantendo `DeliveryPollResult.AutoMergeEnabled=false`.
+5. Quando `prReviewPass` observa `MERGED`, o caminho manual chama
+   `recordPRMerged` e `finishDeliverySuccess` — o mesmo caminho de sucesso do
+   `delegated`, com write-back/`MarkDone`, `run.Status=succeeded`,
+   `PRMerged=true`, `delivery.status=merged`, limpeza de
+   `delivery.next_poll_at`, evento `run.succeeded` e atualização do
+   `state.Store`. A recuperação `merged` + `PRMerged` usa
+   `delivery_poll_recovery`.
+6. `EnqueueDeliveryPolls` normaliza `delivery.merge` com trim/lowercase e aceita
+   `manual` e `delegated`; `auto` e desconhecido retornam `0`. Pausa global,
+   drain, `PAUSE` da run, `aiw:hold`, deduplicação por lease e `next_poll_at`
+   gravado no prepare continuam valendo para os dois modos.
+7. `delivery.poll_interval` (default `5m`; `0` desliga) passa a valer para os
+   dois modos, sem chave nova. O ticker do daemon já era independente do modo; o
+   `aiw doctor` passa a citar `manual` e `delegated`.
+8. O modo `delegated` permanece inalterado: elegibilidade, resultados
+   (`auto_merge_enabled` continua sendo o resultado de `Ready`), auto-merge
+   nativo, `reviewDecision` e recuperação mantêm o contrato anterior.
+
+### Consequências
+
+- Runs `manual` pausadas em `manual_review` avançam sozinhas no daemon e
+  concluem quando o PR é mergeado por qualquer ator, sem que o AIW faça merge.
+- `resume` continua sendo o force-pass imediato de review/CI; `aiw merge` no
+  manual apenas reconcilia um PR já `MERGED` (PR aberto retorna
+  pendência/erro claro) e não promete forçar review.
+- `ready_to_merge` pode se repetir a cada tick enquanto o estado não muda, pois
+  há um evento `delivery.poll` por passagem executada; não há deduplicação de
+  resultados nesta atualização.
+- Sem daemon ou com `delivery.poll_interval: 0`, runs manuais dependem de
+  `resume` (force-pass de review/CI) ou de `aiw merge` após o merge no host
+  (reconciliação), como antes.

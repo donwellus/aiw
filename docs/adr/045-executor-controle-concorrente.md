@@ -65,3 +65,12 @@ somente o loop do executor.
   global).
 - O executor agora cria `control/locks` ao abrir o store; configs sem `Root`
   válido falham mais cedo.
+
+## Atualização #127
+
+O `resume_all` virou fan-out de operações `resume` filhas: o pai mantém o lease
+global apenas durante o enfileiramento e termina sem executar runners; cada
+filha é claimada e executada normalmente, em paralelo até `control_workers`.
+As consequências históricas “`resume_all` serializa com todas as runs” e “um
+`resume_all` longo reduz o paralelismo” passam a valer somente para a janela de
+enfileiramento.

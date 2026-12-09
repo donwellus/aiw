@@ -173,6 +173,12 @@ func Release(ctx context.Context, cfg *config.Config, store *state.Store, runID 
 	return result, nil
 }
 
+// busyRunReason é a mensagem padrão de recusa por operação/lease ativo da run.
+// Deve permanecer idêntica a mcpserver.busyRunMessage.
+func busyRunReason(runID string) string {
+	return "busy: já existe operação ativa para a run " + runID
+}
+
 func ResumeCandidates(store *state.Store) []string {
 	seen := map[string]bool{}
 	var runs []string
@@ -349,7 +355,7 @@ func Answer(ctx context.Context, cfg *config.Config, runID, text string) (Answer
 		return result, nil
 	}
 	if !ok {
-		result.Warning = appendWarning(result.Warning, "busy: já existe operação ativa para a run "+run.ID)
+		result.Warning = appendWarning(result.Warning, busyRunReason(run.ID))
 		return result, nil
 	}
 	result.OperationID = operation.ID

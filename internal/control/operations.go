@@ -82,7 +82,16 @@ func (s *OperationStore) Enqueue(action, runID string, args map[string]any) (*Op
 	if !validAction(action) {
 		return nil, fmt.Errorf("ação de operação desconhecida: %s", action)
 	}
-	operation := &Operation{
+	operation := newQueuedOperation(action, runID, args)
+	if err := s.write(operation); err != nil {
+		return nil, err
+	}
+	return operation, nil
+}
+
+// newQueuedOperation monta a operação inicial na fila.
+func newQueuedOperation(action, runID string, args map[string]any) *Operation {
+	return &Operation{
 		ID:          newOperationID(),
 		Action:      action,
 		RunID:       runID,
@@ -90,10 +99,6 @@ func (s *OperationStore) Enqueue(action, runID string, args map[string]any) (*Op
 		Args:        args,
 		RequestedAt: time.Now().UTC(),
 	}
-	if err := s.write(operation); err != nil {
-		return nil, err
-	}
-	return operation, nil
 }
 
 // validAction lista as ações de controle aceitas pela fila.
@@ -107,10 +112,13 @@ func validAction(action string) bool {
 }
 
 // EnqueueIfIdle enfileira somente se não houver operação queued/running para a
-// run. A checagem, o prepare e a publicação da operação acontecem sob o lease
-// por run, o mesmo usado por ClaimNext, o que serializa também entre processos.
-// prepare, quando não nil, roda depois da checagem de idle e ANTES de a
-// operação ficar visível ao executor.
+// própria run. A recusa é por operação/lease da run; um resume_all apenas
+// queued não bloqueia outra run. Durante o enfileiramento do resume_all,
+// Acquire ainda encontra o lease global e recusa chamadas externas. A checagem,
+// o prepare e a publicação da operação acontecem sob o lease por run, o mesmo
+// usado por ClaimNext, o que serializa também entre processos. prepare, quando
+// não nil, roda depois da checagem de idle e ANTES de a operação ficar visível
+// ao executor.
 func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any, prepare func() error) (*Operation, bool, error) {
 	if !validAction(action) {
 		return nil, false, fmt.Errorf("ação de operação desconhecida: %s", action)
@@ -135,7 +143,7 @@ func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any
 		if operation.Status != StatusQueued && operation.Status != StatusRunning {
 			continue
 		}
-		if operation.RunID == runID || operation.Action == ActionResumeAll {
+		if operation.RunID == runID {
 			return nil, false, nil
 		}
 	}
@@ -144,14 +152,44 @@ func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any
 			return nil, false, err
 		}
 	}
-	operation := &Operation{
-		ID:          newOperationID(),
-		Action:      action,
-		RunID:       runID,
-		Status:      StatusQueued,
-		Args:        args,
-		RequestedAt: time.Now().UTC(),
+	operation := newQueuedOperation(action, runID, args)
+	if err := s.write(operation); err != nil {
+		return nil, false, err
 	}
+	return operation, true, nil
+}
+
+// enqueueResumeAllChild é exclusivo do fan-out de resume_all. Só funciona na
+// instância que detém o lease global; adquire o lease da run, checa operação
+// ativa daquela run, grava a filha e libera o lease da run antes de retornar.
+// Não é API pública e não deve ser usado por ClaimNext, MCP ou CLI.
+func (s *OperationStore) enqueueResumeAllChild(runID string, args map[string]any) (*Operation, bool, error) {
+	if err := ValidateRunID(runID); err != nil {
+		return nil, false, err
+	}
+	acquired, err := s.leases.acquireRunUnderGlobal(runID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !acquired {
+		return nil, false, nil
+	}
+	defer s.leases.Release(runID)
+
+	operations, err := s.List(0)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, operation := range operations {
+		if operation.Status != StatusQueued && operation.Status != StatusRunning {
+			continue
+		}
+		if operation.RunID == runID {
+			return nil, false, nil
+		}
+	}
+
+	operation := newQueuedOperation(ActionResume, runID, args)
 	if err := s.write(operation); err != nil {
 		return nil, false, err
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -23,8 +22,8 @@ import (
 var errDeliveryPollNotEligible = errors.New("run inelegível para passagem de delivery")
 
 // EnqueueDeliveryPolls enfileira no máximo uma passagem de delivery por run
-// delegated elegível. O next_poll_at é gravado somente no prepare, sob o lease
-// da run e antes de a operação ficar visível ao executor.
+// manual ou delegated elegível. O next_poll_at é gravado somente no prepare, sob
+// o lease da run e antes de a operação ficar visível ao executor.
 func EnqueueDeliveryPolls(
 	ctx context.Context,
 	cfg *config.Config,
@@ -42,8 +41,8 @@ func EnqueueDeliveryPolls(
 	if pause.Active(cfg.DataDir()) || draining.Active(cfg.DataDir()) {
 		return 0, nil
 	}
-	delegated := strings.EqualFold(strings.TrimSpace(cfg.Delivery.Merge), "delegated")
-	if !delegated {
+	pollMode := pipeline.NormalizeDeliveryPollMode(cfg.Delivery.Merge)
+	if pollMode == "" {
 		return 0, nil
 	}
 	if now.IsZero() {
@@ -64,7 +63,7 @@ func EnqueueDeliveryPolls(
 		if err != nil {
 			continue
 		}
-		if eligible, _ := pipeline.DeliveryPollEligible(run, delegated); !eligible {
+		if eligible, _ := pipeline.DeliveryPollEligible(run, pollMode); !eligible {
 			continue
 		}
 		if deliveryPollPaused(cfg, run.ID) {
@@ -83,7 +82,7 @@ func EnqueueDeliveryPolls(
 			if err != nil {
 				return err
 			}
-			if eligible, _ := pipeline.DeliveryPollEligible(current, delegated); !eligible {
+			if eligible, _ := pipeline.DeliveryPollEligible(current, pollMode); !eligible {
 				return errDeliveryPollNotEligible
 			}
 			if deliveryPollPaused(cfg, current.ID) {

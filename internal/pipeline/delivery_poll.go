@@ -23,6 +23,7 @@ const (
 	DeliveryPollChecksFailed    = "checks_failed"
 	DeliveryPollChanged         = "changed"
 	DeliveryPollAutoMerge       = "auto_merge_enabled"
+	DeliveryPollReadyToMerge    = "ready_to_merge"
 	DeliveryPollMerged          = "merged"
 	DeliveryPollClosed          = "closed"
 	DeliveryPollError           = "error"
@@ -30,7 +31,7 @@ const (
 )
 
 // DeliveryPollResult é o resultado de uma passagem leve de review/CI de uma run
-// delivery.merge: delegated.
+// delivery.merge: manual ou delegated.
 type DeliveryPollResult struct {
 	TaskID           string    `json:"task_id,omitempty"`
 	Result           string    `json:"result"`
@@ -44,18 +45,31 @@ type DeliveryPollResult struct {
 	Skipped          bool      `json:"skipped,omitempty"`
 }
 
+// NormalizeDeliveryPollMode normaliza delivery.merge para a passagem periódica.
+// Vazio usa o default manual; auto e valores desconhecidos não são elegíveis.
+func NormalizeDeliveryPollMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", MergeModeManual:
+		return MergeModeManual
+	case MergeModeDelegated:
+		return MergeModeDelegated
+	default:
+		return ""
+	}
+}
+
 // DeliveryPollEligible valida status/entrega de uma run para a passagem
-// periódica. Pausa global, drain, PAUSE e hold ficam a cargo do chamador, que
-// tem acesso ao filesystem e à fonte.
-func DeliveryPollEligible(run *RunState, delegated bool) (bool, string) {
+// periódica em delivery.merge: manual ou delegated. Pausa global, drain, PAUSE e
+// hold ficam a cargo do chamador, que tem acesso ao filesystem e à fonte.
+func DeliveryPollEligible(run *RunState, mergeMode string) (bool, string) {
 	if run == nil {
 		return false, "run ausente"
 	}
 	if run.Status != "paused" {
 		return false, fmt.Sprintf("run não está pausada (status %s)", run.Status)
 	}
-	if !delegated {
-		return false, "delivery.merge não é delegated"
+	if mergeMode != MergeModeManual && mergeMode != MergeModeDelegated {
+		return false, fmt.Sprintf("delivery.merge %q não permite passagem periódica", mergeMode)
 	}
 	if !deliveryPollPRMode(run) {
 		return false, "modo de entrega não é PR"
@@ -66,16 +80,33 @@ func DeliveryPollEligible(run *RunState, delegated bool) (bool, string) {
 	if run.Delivery == nil {
 		return false, "run sem estado de delivery"
 	}
-	switch run.Delivery.Status {
-	case DeliveryStatusPRReview, DeliveryStatusAutoMergeEnabled:
-		return true, ""
-	case DeliveryStatusMerged:
-		if run.PRMerged {
+	switch mergeMode {
+	case MergeModeManual:
+		switch run.Delivery.Status {
+		case DeliveryStatusManualReview:
 			return true, ""
+		case DeliveryStatusMerged:
+			if run.PRMerged {
+				return true, ""
+			}
+			return false, "delivery.merged sem PRMerged"
+		default:
+			return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
 		}
-		return false, "delivery.merged sem PRMerged"
+	case MergeModeDelegated:
+		switch run.Delivery.Status {
+		case DeliveryStatusPRReview, DeliveryStatusAutoMergeEnabled:
+			return true, ""
+		case DeliveryStatusMerged:
+			if run.PRMerged {
+				return true, ""
+			}
+			return false, "delivery.merged sem PRMerged"
+		default:
+			return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
+		}
 	default:
-		return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
+		return false, fmt.Sprintf("delivery.merge %q não permite passagem periódica", mergeMode)
 	}
 }
 
@@ -92,9 +123,11 @@ func deliveryPollPRMode(run *RunState) bool {
 		run.Delivery.Kind == "pull_request" && strings.TrimSpace(run.PRURL) != ""
 }
 
-// PollDelivery executa uma passagem leve de review/CI para uma run delegated.
-// Não chama runPipeline, syncBaseIfNeeded nem ensureBaseInBranch: o sync
-// preventivo de base fica restrito ao resume pesado.
+// PollDelivery executa uma passagem leve de review/CI para uma run
+// delivery.merge: manual ou delegated. Não faz merge direto nem chama
+// runPipeline, syncBaseIfNeeded ou ensureBaseInBranch: o sync preventivo de base
+// fica restrito ao resume pesado. No modo manual apenas prReviewPass roda; no
+// delegated o caminho atual (auto-merge nativo) permanece inalterado.
 func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPollResult, error) {
 	run, err := LoadRun(p.Cfg, runID)
 	if err != nil {
@@ -106,7 +139,8 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 		RunStatus:      run.Status,
 		DeliveryStatus: deliveryStatusOf(run),
 	}
-	if eligible, reason := DeliveryPollEligible(run, p.delegatedMerge()); !eligible {
+	mode := NormalizeDeliveryPollMode(p.Cfg.Delivery.Merge)
+	if eligible, reason := DeliveryPollEligible(run, mode); !eligible {
 		return skippedDeliveryPoll(result, reason), nil
 	}
 	if marker := filepath.Join(p.runDir(run), PauseMarker); fileExists(marker) {
@@ -140,6 +174,10 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 		}
 		p.emitDeliveryPollEvent(run, result)
 		return result, nil
+	}
+
+	if mode == MergeModeManual {
+		return p.pollManualDelivery(ctx, run, result)
 	}
 
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.delivery.poll"})
@@ -187,6 +225,100 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 	}
 	p.emitDeliveryPollEvent(run, result)
 	return result, nil
+}
+
+// pollManualDelivery executa a passagem leve do modo manual: somente
+// prReviewPass, sem auto-merge e sem merge. Toda saída que não conclui restaura
+// delivery.status=manual_review para manter a run elegível ao próximo tick.
+func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result *DeliveryPollResult) (*DeliveryPollResult, error) {
+	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.delivery.poll"})
+	out, passErr := p.prReviewPass(ctx, run, trace, 0, true)
+	traceResult := out.Result
+	if out.Ready {
+		traceResult = DeliveryPollReadyToMerge
+	}
+	trace.End(map[string]any{"run_id": run.ID, "result": traceResult}, passErr)
+
+	if passErr != nil {
+		p.restoreManualReview(run)
+		p.fillDeliveryPollResult(result, run)
+		if errors.Is(passErr, ErrDeliveryPending) && out.Result != "" && out.Result != DeliveryPollError {
+			result.Result = manualPollResult(out)
+			result.Reason = firstNonEmptyReason(out.Reason, passErr.Error())
+			p.emitDeliveryPollEvent(run, result)
+			return result, nil
+		}
+		result.Result = DeliveryPollError
+		result.Reason = firstNonEmptyReason(out.Reason, passErr.Error())
+		p.emitDeliveryPollEvent(run, result)
+		return nil, passErr
+	}
+
+	if out.Merged {
+		if _, err := p.recordPRMerged(run, out.Status); err != nil {
+			p.fillDeliveryPollResult(result, run)
+			result.Result = DeliveryPollError
+			result.Reason = err.Error()
+			p.emitDeliveryPollEvent(run, result)
+			return nil, err
+		}
+		if err := p.finishDeliverySuccess(ctx, run, Options{}, "delivery_poll"); err != nil {
+			p.fillDeliveryPollResult(result, run)
+			result.Result = DeliveryPollError
+			result.Reason = err.Error()
+			p.emitDeliveryPollEvent(run, result)
+			return nil, err
+		}
+		p.fillDeliveryPollResult(result, run)
+		result.Result = DeliveryPollMerged
+		result.Merged = true
+		result.Reason = firstNonEmptyReason(out.Reason, "PR mergeado pelo host")
+		p.emitDeliveryPollEvent(run, result)
+		return result, nil
+	}
+
+	p.restoreManualReview(run)
+	p.fillDeliveryPollResult(result, run)
+	if out.Ready {
+		result.Result = DeliveryPollReadyToMerge
+		result.Reason = firstNonEmptyReason(out.Reason, "PR pronto para merge humano")
+	} else if out.Result != "" {
+		result.Result = out.Result
+		result.Reason = firstNonEmptyReason(out.Reason, "passagem aplicada")
+	} else {
+		result.Result = DeliveryPollChanged
+		result.Reason = firstNonEmptyReason(out.Reason, "passagem aplicada")
+	}
+	p.emitDeliveryPollEvent(run, result)
+	return result, nil
+}
+
+// manualPollResult traduz o resultado da passagem para o vocabulário do modo
+// manual, onde "pronto" significa pronto para merge humano, nunca auto-merge.
+func manualPollResult(out prPassOutcome) string {
+	if out.Ready {
+		return DeliveryPollReadyToMerge
+	}
+	if out.Result == DeliveryPollAutoMerge {
+		return DeliveryPollReadyToMerge
+	}
+	return out.Result
+}
+
+// restoreManualReview devolve a run de estados transitórios da passagem
+// (resolving_conflict/remediating) para manual_review. Não toca em runs já
+// mergeadas ou concluídas.
+func (p *Pipeline) restoreManualReview(run *RunState) {
+	if run == nil {
+		return
+	}
+	if run.PRMerged || (run.Delivery != nil && run.Delivery.Status == DeliveryStatusMerged) {
+		return
+	}
+	if run.Delivery != nil && run.Delivery.Status == DeliveryStatusManualReview {
+		return
+	}
+	p.markPRReview(run)
 }
 
 func skippedDeliveryPoll(result *DeliveryPollResult, reason string) *DeliveryPollResult {
