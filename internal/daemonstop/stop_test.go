@@ -105,6 +105,9 @@ func TestStopForce(t *testing.T) {
 	if !result.Forced || result.Drained {
 		t.Fatalf("result = %+v", result)
 	}
+	if result.ActiveRuns == nil || result.QueuedTasks == nil || result.Transitions == nil {
+		t.Fatalf("arrays de observabilidade não podem ser nil: %+v", result)
+	}
 	if processAlive(proc.Process.Pid) {
 		t.Fatal("processo deveria ter morrido após SIGKILL")
 	}
@@ -153,6 +156,12 @@ func TestStopIdempotentWithoutDaemon(t *testing.T) {
 	}
 	if result.PID != 0 || result.RemovedState {
 		t.Fatalf("result = %+v", result)
+	}
+	if result.ActiveRuns == nil || result.QueuedTasks == nil || result.Transitions == nil {
+		t.Fatalf("arrays de observabilidade não podem ser nil: %+v", result)
+	}
+	if len(result.ActiveRuns) != 0 || len(result.QueuedTasks) != 0 || len(result.Transitions) != 0 {
+		t.Fatalf("sem daemon vivo não deveria haver snapshot: %+v", result)
 	}
 }
 

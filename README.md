@@ -179,7 +179,7 @@ aiw resume <run-id>
 | `aiw work --workers N [--auto]` | processa tarefas elegíveis em paralelo |
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
-| `aiw daemon stop [--force] [--timeout 5m]` | encerra o daemon drenando até a fronteira de estágio (timeout sem `--force` mantém o daemon vivo) |
+| `aiw daemon stop [--force] [--timeout 5m] [--json\|--quiet]` | encerra o daemon drenando até a fronteira de estágio e lista as runs ativas antes de aguardar (timeout sem `--force` mantém o daemon vivo; `--json`/`--quiet` para automação) |
 | `aiw daemon restart [--force] [--timeout 15m]` | reinicia drenando; `--force` encerra o antigo imediatamente |
 | `aiw daemon pause` | pausa global: daemon fica **idle** (processo vivo) |
 | `aiw daemon unpause` | remove a pausa global sem retomar runs |
@@ -531,6 +531,8 @@ aiw daemon restart --force                    # encerra o antigo sem drenar
 aiw daemon stop                               # drena até a fronteira de estágio e encerra
 aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
 aiw daemon stop --timeout 30s                 # limita a espera do drain; sem force mantém o daemon vivo
+aiw daemon stop --json                        # snapshot das runs + resultado em um único objeto JSON
+aiw daemon stop --quiet                       # emite somente a linha final
 aiw daemon pause                              # pausa global; daemon fica idle
 aiw daemon unpause                            # remove a pausa global sem retomar runs
 aiw daemon --once --workers 2 --auto          # um ciclo, útil para cron/testes
@@ -540,6 +542,10 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - `aiw daemon restart` reconstrói as flags gerenciadas (`--workers`, `--interval`, `--source`, `--engine`, `--budget`, `--max-tasks`) com precedência `override > config > default`, preservando as demais flags do processo antigo (`--repo`, `--auto`, `--no-write-back`, `--status-addr`, `--webhook-addr`, `--drain-timeout`, `--pause-poll`). `--engine` só é emitido quando informado como override; sem ele, o pipeline resolve `defaults.engine`/`stages.<stage>.engine`. `--force` significa bypass do drain: encerra o antigo imediatamente e não é repassado ao novo daemon (não altera deduplicação).
 - A saída do restart e `.aiw/control/restarts/<id>.log` mostram `old_args`, `new_args` e `workers`; o mesmo estado fica em `latest.json` e em `aiw_daemon_status`/`aiw_daemon_restart`.
 - `aiw daemon stop` e `aiw daemon restart` drenam de forma graciosa por padrão: registram `.aiw/control/draining.json`, param a coleta e o claim de controle, e aguardam runs até a fronteira de estágio e operações de controle em voo. `--force` encerra imediatamente (carência de 5s antes do `SIGKILL`).
+- Antes de aguardar, `aiw daemon stop` lê o estado local (`.aiw/state/tasks` e `.aiw/runs/<id>/run.json`) — não o endpoint HTTP `/status` — e imprime `drenando daemon pid=<pid> timeout=<duração>` seguido da tabela `TAREFA  RUN  ESTÁGIO  STATUS  ELAPSED  DELIVERY`. Sem runs ativas, imprime `nenhuma run ativa`. Tarefas `queued` sem run aparecem em `queued_tasks` apenas no JSON e no MCP.
+- Durante o drain, mudanças de estágio aparecem como linhas `run <run_id>: <from> -> <to>`. Heartbeat a cada ~15s aparece apenas em TTY; sem TTY não há `\r`, códigos ANSI, animação ou barra de progresso, e a tabela é impressa uma única vez.
+- `--json` emite um único objeto com `active_runs`, `queued_tasks`, `transitions` e o resultado final; em timeout sem `--force`, o objeto é emitido antes do erro não-zero. `--quiet` emite somente a linha final. Warnings continuam em stderr.
+- `run.json` ausente, parcial ou inválido não derruba o stop: a run aparece com os dados do store e campos desconhecidos como `-`. `--force` mostra o snapshot com o cabeçalho `parando daemon pid=<pid> (--force)` e não emite transições nem heartbeat.
 - `--timeout` limita o drain. Sem `--force`, um timeout **não** derruba o daemon: o estado de draining é removido, `daemon.json` é preservado e o processo volta a coletar/claimar. O drain é reversível e nunca cria/remove `.aiw/PAUSE`.
 - Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada).
 - `--drain-poll` (default `1s`) controla a latência de detecção do drain; o menor passo atômico continua sendo o estágio.

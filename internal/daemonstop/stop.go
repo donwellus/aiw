@@ -29,8 +29,11 @@ var (
 )
 
 type Options struct {
-	Force   bool
-	Timeout time.Duration
+	Force             bool
+	Timeout           time.Duration
+	OnEvent           func(Event)   // nil = sem apresentação, mas ainda observa
+	ObserveInterval   time.Duration // <= 0 usa defaultObserveInterval
+	HeartbeatInterval time.Duration // 0 desabilita heartbeat
 }
 
 type Result struct {
@@ -41,6 +44,20 @@ type Result struct {
 	Elapsed      time.Duration `json:"elapsed"`
 	RemovedState bool          `json:"removed_state"`
 	Warning      string        `json:"warning,omitempty"`
+
+	ActiveRuns  []ActiveRun       `json:"active_runs"`
+	QueuedTasks []QueuedTask      `json:"queued_tasks"`
+	Transitions []StageTransition `json:"transitions"`
+}
+
+// newResult inicializa os arrays de observabilidade como slices vazios para
+// que o JSON e o structuredContent do MCP nunca serializem null.
+func newResult() *Result {
+	return &Result{
+		ActiveRuns:  []ActiveRun{},
+		QueuedTasks: []QueuedTask{},
+		Transitions: []StageTransition{},
+	}
 }
 
 func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, error) {
@@ -58,7 +75,7 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 	}
 	defer lock.Release()
 
-	result := &Result{}
+	result := newResult()
 	info, ok := control.ReadDaemonInfo(cfg)
 	targetPID := 0
 	alive := false
@@ -76,8 +93,21 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 		return finishStop(cfg, result, targetPID, nil)
 	}
 
+	activeRuns, queuedTasks := collectSnapshot(cfg, time.Now())
+	result.ActiveRuns = activeRuns
+	result.QueuedTasks = queuedTasks
+
 	if options.Force {
 		result.Forced = true
+		emitEvent(options, Event{
+			Kind:        EventSnapshot,
+			PID:         targetPID,
+			Forced:      true,
+			Timeout:     timeout,
+			ActiveRuns:  result.ActiveRuns,
+			QueuedTasks: result.QueuedTasks,
+			At:          time.Now(),
+		})
 		if escalateErr := escalate(ctx, targetPID); escalateErr != nil {
 			result.Elapsed = time.Since(started)
 			_ = draining.Clear(cfg.DataDir())
@@ -105,7 +135,18 @@ func Stop(ctx context.Context, cfg *config.Config, options Options) (*Result, er
 		return result, fmt.Errorf("registrando pedido de drain: %w", err)
 	}
 
+	emitEvent(options, Event{
+		Kind:        EventSnapshot,
+		PID:         targetPID,
+		Timeout:     timeout,
+		ActiveRuns:  result.ActiveRuns,
+		QueuedTasks: result.QueuedTasks,
+		At:          time.Now(),
+	})
+	stopObservation := startObservation(cfg, options, result, targetPID, started)
+
 	exited, ctxErr := waitExit(ctx, targetPID, timeout)
+	stopObservation()
 	if !exited && !processAlive(targetPID) {
 		exited = true
 	}
