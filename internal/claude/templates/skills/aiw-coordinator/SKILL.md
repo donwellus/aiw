@@ -252,6 +252,15 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
 
 - Use `mcp__aiw__daemon_status` antes de enfileirar um `resume`; sem daemon
   ativo, explique que a operação não será processada.
+- `mcp__aiw__resume` com `all=true` é **fan-out assíncrono**: enfileira uma
+  operação `resume` por run candidata (`paused`, `todo`, `waiting_network`) e
+  retorna sem esperar a execução. As filhas rodam em paralelo até
+  `control_workers`. O `mcp__aiw__operation_show` do pai traz `result.runs[]`
+  com `run_id`, `status` (`enqueued`/`busy`/`ignored`) e `operation_id`;
+  acompanhe cada filha pelo próprio `operation_id`, pois o `operation_show` do
+  pai é um retrato do enfileiramento, não um agregador vivo. `busy` de uma run
+  não impede o resume de outra e não falha o pai. Não confunda com
+  `aiw resume --all` do CLI, que continua síncrono.
 - `mcp__aiw__daemon_start` inicia um daemon inativo e falha se já houver um
   ativo. `mcp__aiw__daemon_restart` só se aplica a daemon ativo.
   `mcp__aiw__daemon_stop` encerra o processo (pause apenas deixa o daemon idle).

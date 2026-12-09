@@ -355,20 +355,66 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 	return result, nil
 }
 
+const (
+	resumeAllStatusEnqueued = "enqueued"
+	resumeAllStatusBusy     = "busy"
+	resumeAllStatusIgnored  = "ignored"
+)
+
+// resumeAllChildArgs copia somente os parâmetros usados pelo resume das filhas.
+// Chaves ausentes são omitidas e os tipos são preservados.
+func resumeAllChildArgs(parent map[string]any) map[string]any {
+	child := map[string]any{}
+	if value, ok := parent["auto"]; ok {
+		child["auto"] = value
+	}
+	if value, ok := parent["budget_usd"]; ok {
+		child["budget_usd"] = value
+	}
+	return child
+}
+
+// runResumeAll faz fan-out de operações resume, uma por candidata, e termina
+// sem executar runners no processo pai. O resultado é um relatório de
+// enfileiramento; os outcomes ficam nas operações filhas.
 func (e *Executor) runResumeAll(ctx context.Context, operation *Operation) (map[string]any, error) {
 	candidates := ResumeCandidates(e.store)
+	childArgs := resumeAllChildArgs(operation.Args)
 	results := make([]map[string]any, 0, len(candidates))
+
 	for _, runID := range candidates {
 		if err := ctx.Err(); err != nil {
-			return map[string]any{"runs": results}, err
+			return map[string]any{"count": len(results), "runs": results}, err
 		}
-		outcome, runErr := e.runner.Resume(ctx, runID, e.options(operation.Args))
-		results = append(results, outcomeResult(outcome, runErr))
+
+		entry := map[string]any{"run_id": runID}
+		if err := ValidateRunID(runID); err != nil {
+			entry["status"] = resumeAllStatusIgnored
+			entry["error"] = err.Error()
+			results = append(results, entry)
+			continue
+		}
+
+		child, ok, err := e.ops.enqueueResumeAllChild(runID, childArgs)
+		if err != nil {
+			entry["status"] = resumeAllStatusIgnored
+			entry["error"] = err.Error()
+			results = append(results, entry)
+			return map[string]any{"count": len(results), "runs": results}, err
+		}
+		if !ok {
+			entry["status"] = resumeAllStatusBusy
+			entry["reason"] = busyRunReason(runID)
+			results = append(results, entry)
+			continue
+		}
+
+		entry["status"] = resumeAllStatusEnqueued
+		entry["operation_id"] = child.ID
+		results = append(results, entry)
 	}
-	return map[string]any{
-		"count": len(results),
-		"runs":  results,
-	}, nil
+
+	return map[string]any{"count": len(results), "runs": results}, nil
 }
 
 func (e *Executor) runRefine(ctx context.Context, operation *Operation) (map[string]any, error) {

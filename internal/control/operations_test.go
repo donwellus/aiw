@@ -352,16 +352,107 @@ func TestEnqueueIfIdleBusyLease(t *testing.T) {
 	}
 }
 
-func TestEnqueueIfIdleBlocksResumeAll(t *testing.T) {
+func TestEnqueueIfIdleResumeAllOnlyBlocksDuringEnqueue(t *testing.T) {
 	store, err := OpenOperationStore(testConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Enqueue(ActionResumeAll, "", nil); err != nil {
+	parent, err := store.Enqueue(ActionResumeAll, "", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil); err != nil || ok || operation != nil {
-		t.Fatalf("resume_all queued deveria bloquear: %+v %v %v", operation, ok, err)
+	if operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-1", nil, nil); err != nil || !ok || operation == nil {
+		t.Fatalf("resume_all queued não deveria bloquear outra run: %+v %v %v", operation, ok, err)
+	}
+
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != parent.ID {
+		t.Fatalf("claim do resume_all = %+v %v", claimed, err)
+	}
+	if operation, ok, err := store.EnqueueIfIdle(ActionResume, "run-2", nil, nil); err != nil || ok || operation != nil {
+		t.Fatalf("lease global deveria bloquear durante o enfileiramento: %+v %v %v", operation, ok, err)
+	}
+	if err := store.Finish(parent.ID, StatusSucceeded, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if operation, ok, err := store.EnqueueIfIdle(ActionDeliveryPoll, "run-2", nil, nil); err != nil || !ok || operation == nil {
+		t.Fatalf("após Finish o enqueue deveria voltar a funcionar: %+v %v %v", operation, ok, err)
+	}
+}
+
+func TestEnqueueIfIdleRejectsOnlyBusyRun(t *testing.T) {
+	store, err := OpenOperationStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Enqueue(ActionResume, "run-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != first.ID {
+		t.Fatalf("claim = %+v %v", claimed, err)
+	}
+	if operation, ok, err := store.EnqueueIfIdle(ActionResume, "run-1", nil, nil); err != nil || ok || operation != nil {
+		t.Fatalf("run ocupada deveria ser recusada: %+v %v %v", operation, ok, err)
+	}
+	other, ok, err := store.EnqueueIfIdle(ActionResume, "run-2", nil, nil)
+	if err != nil || !ok || other == nil {
+		t.Fatalf("outra run deveria ser aceita: %+v %v %v", other, ok, err)
+	}
+	if err := store.Finish(first.ID, StatusSucceeded, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnqueueResumeAllChildRequiresGlobalLease(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := OpenOperationStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.enqueueResumeAllChild("run-1", map[string]any{"auto": true}); !errors.Is(err, errGlobalLeaseRequired) {
+		t.Fatalf("sem global: err = %v, esperado errGlobalLeaseRequired", err)
+	}
+
+	if ok, err := store.AcquireLease(""); err != nil || !ok {
+		t.Fatalf("lease global: %v %v", ok, err)
+	}
+	child, ok, err := store.enqueueResumeAllChild("run-1", map[string]any{"auto": true, "budget_usd": 5.5})
+	if err != nil || !ok || child == nil {
+		t.Fatalf("filha = %+v %v %v", child, ok, err)
+	}
+	if child.Action != ActionResume || child.RunID != "run-1" || child.Status != StatusQueued {
+		t.Fatalf("filha inesperada: %+v", child)
+	}
+	if child.Args["auto"] != true || child.Args["budget_usd"] != 5.5 {
+		t.Fatalf("args da filha = %+v", child.Args)
+	}
+	if second, ok, err := store.enqueueResumeAllChild("run-1", nil); err != nil || ok || second != nil {
+		t.Fatalf("segunda filha para a mesma run deveria ser recusada: %+v %v %v", second, ok, err)
+	}
+
+	lockPath := filepath.Join(cfg.DataDir(), "control", "locks", "runs", "run-2.lock")
+	if err := os.WriteFile(lockPath, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if third, ok, err := store.enqueueResumeAllChild("run-2", nil); err != nil || ok || third != nil {
+		t.Fatalf("lease da run já detido deveria recusar: %+v %v %v", third, ok, err)
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if next, err := store.ClaimNext(); err != nil || next != nil {
+		t.Fatalf("filha não deveria ser claimável com o global ativo: %+v %v", next, err)
+	}
+	store.ReleaseLease("")
+	claimed, err := store.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != child.ID {
+		t.Fatalf("filha deveria ser claimada após liberar o global: %+v %v", claimed, err)
+	}
+	if err := store.Finish(claimed.ID, StatusSucceeded, nil, ""); err != nil {
+		t.Fatal(err)
 	}
 }
 
