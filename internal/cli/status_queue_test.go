@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -176,8 +177,8 @@ func TestRenderStatusTableQueueSuffixWidths(t *testing.T) {
 			t.Fatalf("largura %d: coluna FILA não deveria existir:\n%s", width, text)
 		}
 		for _, line := range lines {
-			if runeLen(line) > width {
-				t.Fatalf("largura %d: linha excede (%d): %q", width, runeLen(line), line)
+			if utf8.RuneCountInString(line) > width {
+				t.Fatalf("largura %d: linha excede (%d): %q", width, utf8.RuneCountInString(line), line)
 			}
 		}
 	}
