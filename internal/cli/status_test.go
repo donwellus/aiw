@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/rivo/uniseg"
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -55,8 +57,8 @@ func TestStatusTableOneLinePerTask(t *testing.T) {
 		t.Fatalf("tabela não deveria ter coluna DELIVERY:\n%s", text)
 	}
 	for _, line := range lines {
-		if runeLen(line) > 200 {
-			t.Fatalf("linha excede largura (%d): %q", runeLen(line), line)
+		if displayWidth(line) > 200 {
+			t.Fatalf("linha excede largura (%d): %q", displayWidth(line), line)
 		}
 	}
 
@@ -202,32 +204,181 @@ func TestStatusTableTruncatesLongText(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("linha não deveria quebrar:\n%s", out.String())
 	}
-	if !strings.Contains(lines[1], "…") {
+	if !strings.HasSuffix(strings.TrimRight(lines[1], " "), "…") {
 		t.Fatalf("texto longo deveria terminar em elipse: %q", lines[1])
 	}
-	if runeLen(lines[1]) > 80 {
-		t.Fatalf("linha excede 80: %q", lines[1])
+	if got := displayWidth(lines[1]); got != 80 {
+		t.Fatalf("linha truncada deveria preencher exatamente 80 células, tem %d: %q", got, lines[1])
+	}
+}
+
+// takeDisplayCells consome graphemes de s até completar width células.
+func takeDisplayCells(s string, width int) (string, string) {
+	if width <= 0 {
+		return "", s
+	}
+	rest := s
+	state := -1
+	used := 0
+	for rest != "" && used < width {
+		_, next, clusterWidth, newState := uniseg.FirstGraphemeClusterInString(rest, state)
+		if used+clusterWidth > width {
+			break
+		}
+		used += clusterWidth
+		rest = next
+		state = newState
+	}
+	return s[:len(s)-len(rest)], rest
+}
+
+// wholeGraphemePrefix informa se prefix termina numa fronteira de grapheme de full.
+func wholeGraphemePrefix(prefix, full string) bool {
+	if !strings.HasPrefix(full, prefix) {
+		return false
+	}
+	rest := full
+	state := -1
+	used := 0
+	for rest != "" {
+		_, next, _, newState := uniseg.FirstGraphemeClusterInString(rest, state)
+		used += len(rest) - len(next)
+		switch {
+		case used == len(prefix):
+			return true
+		case used > len(prefix):
+			return false
+		}
+		rest = next
+		state = newState
+	}
+	return used == len(prefix)
+}
+
+func TestStatusTableEmojiWidth(t *testing.T) {
+	titles := []string{
+		strings.Repeat("👨‍👩‍👧", 60),
+		strings.Repeat("漢字", 80),
+		strings.Repeat("👨‍👩‍👧漢", 40),
+	}
+	for _, title := range titles {
+		row := statusRow{ID: "140", Status: "running", Stage: "implement", CostUSD: 0.0018, Title: title}
+		for _, width := range []int{120, 200} {
+			var out strings.Builder
+			renderStatusTable(&out, []statusRow{row}, width)
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("width %d: esperava header + uma linha por task, obtive %d:\n%s", width, len(lines), out.String())
+			}
+			for _, line := range lines {
+				if got := displayWidth(line); got > width {
+					t.Fatalf("width %d: linha com %d células (wrap): %q", width, got, line)
+				}
+			}
+			columns, titleWidth := statusLayout([]statusRow{row}, width)
+			headerRest := lines[0]
+			rowRest := lines[1]
+			for _, column := range columns[:len(columns)-1] {
+				headerCell, rest := takeDisplayCells(headerRest, column.Width)
+				headerRest = rest
+				rowCell, rest := takeDisplayCells(rowRest, column.Width)
+				rowRest = rest
+				if got := strings.TrimRight(headerCell, " "); got != column.Header {
+					t.Fatalf("width %d coluna %s: header %q", width, column.Header, got)
+				}
+				if got := strings.TrimRight(rowCell, " "); got != column.Value(row) {
+					t.Fatalf("width %d coluna %s: célula %q", width, column.Header, got)
+				}
+				var sep string
+				sep, headerRest = takeDisplayCells(headerRest, 2)
+				if sep != "  " {
+					t.Fatalf("width %d coluna %s: separador %q", width, column.Header, sep)
+				}
+				sep, rowRest = takeDisplayCells(rowRest, 2)
+				if sep != "  " {
+					t.Fatalf("width %d coluna %s: separador da linha %q", width, column.Header, sep)
+				}
+			}
+			if got := strings.TrimRight(headerRest, " "); got != "TÍTULO" {
+				t.Fatalf("width %d: header do título %q", width, got)
+			}
+			if !utf8.ValidString(rowRest) {
+				t.Fatalf("width %d: célula do título inválida %q", width, rowRest)
+			}
+			if got := displayWidth(rowRest); got > titleWidth {
+				t.Fatalf("width %d: célula do título com %d células, máximo %d", width, got, titleWidth)
+			}
+			trimmed := strings.TrimRight(rowRest, " ")
+			if !strings.HasSuffix(trimmed, "…") {
+				t.Fatalf("width %d: título longo deveria ser truncado: %q", width, trimmed)
+			}
+			if !wholeGraphemePrefix(strings.TrimSuffix(trimmed, "…"), statusTitle(title)) {
+				t.Fatalf("width %d: cluster cortado no título: %q", width, trimmed)
+			}
+			if displayWidth(rowRest) == titleWidth {
+				if got := displayWidth(lines[1]); got != width {
+					t.Fatalf("width %d: linha que preenche o título deveria ter %d células, tem %d", width, width, got)
+				}
+			}
+		}
 	}
 }
 
 func TestTruncateStatusText(t *testing.T) {
-	if got := truncateStatusText("uma descrição longa", 10); runeLen(got) != 10 || !strings.HasSuffix(got, "…") {
+	if got := truncateStatusText("uma descrição longa", 10); displayWidth(got) != 10 || !strings.HasSuffix(got, "…") {
 		t.Fatalf("truncate = %q", got)
 	}
 	if got := truncateStatusText("curta", 10); got != "curta" {
 		t.Fatalf("texto curto alterado: %q", got)
 	}
+	cases := []struct {
+		value string
+		width int
+		want  string
+	}{
+		{"👍👍👍", 5, "👍👍…"},
+		{"漢字漢字", 5, "漢字…"},
+		{strings.Repeat("👨‍👩‍👧", 3), 5, strings.Repeat("👨‍👩‍👧", 2) + "…"},
+		{"e\u0301e\u0301e\u0301", 2, "e\u0301…"},
+		{"👍", 1, "…"},
+	}
+	for _, tc := range cases {
+		got := truncateStatusText(tc.value, tc.width)
+		if got != tc.want {
+			t.Fatalf("truncateStatusText(%q, %d) = %q, esperado %q", tc.value, tc.width, got, tc.want)
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncateStatusText(%q, %d) inválido = %q", tc.value, tc.width, got)
+		}
+		if width := displayWidth(got); width > tc.width {
+			t.Fatalf("truncateStatusText(%q, %d) = %q com %d células", tc.value, tc.width, got, width)
+		}
+	}
 }
 
 func TestPadStatus(t *testing.T) {
-	if got := padStatus("ab", 5); got != "ab   " {
-		t.Fatalf("padding curto = %q", got)
+	cases := []struct {
+		value string
+		width int
+		want  string
+	}{
+		{"ab", 5, "ab   "},
+		{"ação", 6, "ação  "},
+		{"abcdef", 5, "abcdef"},
+		{"👍", 4, "👍  "},
+		{"漢字", 6, "漢字  "},
+		{"👨‍👩‍👧", 4, "👨‍👩‍👧  "},
+		{"e\u0301", 2, "e\u0301 "},
+		{"👍", 1, "👍"},
 	}
-	if got := padStatus("ação", 6); got != "ação  " {
-		t.Fatalf("padding por runas = %q", got)
-	}
-	if got := padStatus("abcdef", 5); got != "abcdef" {
-		t.Fatalf("padding não deveria cortar = %q", got)
+	for _, tc := range cases {
+		got := padStatus(tc.value, tc.width)
+		if got != tc.want {
+			t.Fatalf("padStatus(%q, %d) = %q, esperado %q", tc.value, tc.width, got, tc.want)
+		}
+		if displayWidth(tc.value) < tc.width && displayWidth(got) != tc.width {
+			t.Fatalf("padStatus(%q, %d) tem %d células", tc.value, tc.width, displayWidth(got))
+		}
 	}
 }
 
