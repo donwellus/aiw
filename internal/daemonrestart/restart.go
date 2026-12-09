@@ -18,6 +18,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/prompts"
 )
 
@@ -143,7 +144,7 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 			return failState(cfg, state, err)
 		}
 		deadline := time.Now().Add(drainTimeout)
-		for processAlive(info.PID) {
+		for process.Alive(info.PID) {
 			if time.Now().After(deadline) {
 				_ = draining.Clear(cfg.DataDir())
 				_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
@@ -171,11 +172,10 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	newPID, err := process.Start(cmd)
+	if err != nil {
 		return failState(cfg, state, fmt.Errorf("iniciando novo daemon: %w", err))
 	}
-	newPID := cmd.Process.Pid
-	_ = cmd.Process.Release()
 	state.NewPID = newPID
 	if err := writeState(cfg, state); err != nil {
 		return err
@@ -190,7 +190,7 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 			_ = writeState(cfg, state)
 			return nil
 		}
-		if !processAlive(newPID) {
+		if !process.Alive(newPID) {
 			return failState(cfg, state, errors.New("novo daemon encerrou antes de publicar heartbeat"))
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -216,12 +216,12 @@ func escalate(pid int) error {
 func waitGone(pid int, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		if !processAlive(pid) {
+		if !process.Alive(pid) {
 			return true
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return !processAlive(pid)
+	return !process.Alive(pid)
 }
 
 func Latest(cfg *config.Config) (State, bool) {
@@ -409,35 +409,6 @@ func appendAuditLog(cfg *config.Config, id string, plan RestartPlan) error {
 	_, err = fmt.Fprintf(file, "%s old_args=%q new_args=%q workers=%d\n",
 		time.Now().UTC().Format(time.RFC3339), plan.OldArgs, plan.NewArgs, plan.Workers)
 	return err
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && !procfsAvailable() {
-			return !childExited(pid)
-		}
-		return false
-	}
-	fields := strings.Fields(string(data))
-	return len(fields) < 3 || fields[2] != "Z"
-}
-
-func procfsAvailable() bool {
-	_, err := os.Stat("/proc")
-	return err == nil
-}
-
-func childExited(pid int) bool {
-	var status syscall.WaitStatus
-	wpid, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
-	return err == nil && wpid == pid
 }
 
 func writeState(cfg *config.Config, state State) error {

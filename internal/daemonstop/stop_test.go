@@ -14,6 +14,7 @@ import (
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -80,11 +81,14 @@ func TestStopDrain(t *testing.T) {
 	if result.PID != proc.Process.Pid {
 		t.Fatalf("pid = %d, quer %d", result.PID, proc.Process.Pid)
 	}
-	if processAlive(proc.Process.Pid) {
+	if process.Alive(proc.Process.Pid) {
 		t.Fatal("processo deveria ter morrido")
 	}
 	if !result.RemovedState {
 		t.Fatalf("RemovedState = false")
+	}
+	if result.Elapsed >= 5*time.Second {
+		t.Fatalf("stop lento: %s", result.Elapsed)
 	}
 	if draining.Active(cfg.DataDir()) {
 		t.Fatal("estado de draining deveria ter sido removido")
@@ -108,7 +112,7 @@ func TestStopForce(t *testing.T) {
 	if result.ActiveRuns == nil || result.QueuedTasks == nil || result.Transitions == nil {
 		t.Fatalf("arrays de observabilidade não podem ser nil: %+v", result)
 	}
-	if processAlive(proc.Process.Pid) {
+	if process.Alive(proc.Process.Pid) {
 		t.Fatal("processo deveria ter morrido após SIGKILL")
 	}
 	assertStateRemoved(t, cfg)
@@ -126,10 +130,13 @@ func TestStopTimeoutKeepsDaemonAlive(t *testing.T) {
 	if !strings.Contains(err.Error(), "200ms") {
 		t.Fatalf("erro sem timeout: %v", err)
 	}
+	if !strings.Contains(err.Error(), "mantido vivo") {
+		t.Fatalf("erro sem 'mantido vivo': %v", err)
+	}
 	if result.Drained || result.Forced || !result.TimedOut {
 		t.Fatalf("result = %+v", result)
 	}
-	if !processAlive(proc.Process.Pid) {
+	if !process.Alive(proc.Process.Pid) {
 		t.Fatal("processo deveria continuar vivo após timeout sem --force")
 	}
 	if draining.Active(cfg.DataDir()) {
@@ -144,6 +151,80 @@ func TestStopTimeoutKeepsDaemonAlive(t *testing.T) {
 	}
 	if !strings.Contains(string(data), daemonevents.EventDrainTimeout) {
 		t.Fatalf("auditoria sem %s: %s", daemonevents.EventDrainTimeout, data)
+	}
+}
+
+func TestStopDrainedEventAfterRequest(t *testing.T) {
+	cfg := testConfig(t)
+	proc := startProcess(t, "sleep", "60")
+	writeInfo(t, cfg, proc.Process.Pid)
+
+	eventWritten := false
+	result, err := Stop(context.Background(), cfg, Options{
+		Timeout: 300 * time.Millisecond,
+		OnEvent: func(event Event) {
+			if event.Kind != EventSnapshot {
+				return
+			}
+			if appendErr := daemonevents.Append(cfg, daemonevents.Event{
+				Name: daemonevents.EventStopped,
+				PID:  proc.Process.Pid,
+				Time: time.Now().UTC(),
+			}); appendErr != nil {
+				t.Errorf("gravando daemon.stopped: %v", appendErr)
+			}
+			eventWritten = true
+		},
+	})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !eventWritten {
+		t.Fatal("evento daemon.stopped não foi gravado pelo teste")
+	}
+	if !result.Drained || result.TimedOut || result.Forced {
+		t.Fatalf("result = %+v", result)
+	}
+	if !result.RemovedState {
+		t.Fatalf("RemovedState = false")
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("estado de draining deveria ter sido removido")
+	}
+	assertStateRemoved(t, cfg)
+	data, readErr := os.ReadFile(daemonevents.Path(cfg))
+	if readErr != nil {
+		t.Fatalf("lendo auditoria: %v", readErr)
+	}
+	if strings.Contains(string(data), daemonevents.EventDrainTimeout) {
+		t.Fatalf("evento não deveria emitir %s: %s", daemonevents.EventDrainTimeout, data)
+	}
+}
+
+func TestStopIgnoresStaleStoppedEvent(t *testing.T) {
+	cfg := testConfig(t)
+	proc := startProcess(t, "sleep", "60")
+	writeInfo(t, cfg, proc.Process.Pid)
+	if err := daemonevents.Append(cfg, daemonevents.Event{
+		Name: daemonevents.EventStopped,
+		PID:  proc.Process.Pid,
+		Time: time.Now().UTC().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Stop(context.Background(), cfg, Options{Timeout: 150 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "mantido vivo") {
+		t.Fatalf("erro = %v", err)
+	}
+	if !result.TimedOut || result.Drained {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, statErr := os.Stat(control.DaemonPath(cfg)); statErr != nil {
+		t.Fatalf("daemon.json deveria ser preservado: %v", statErr)
+	}
+	if draining.Active(cfg.DataDir()) {
+		t.Fatal("draining deveria ser removido no timeout")
 	}
 }
 
@@ -343,7 +424,7 @@ func TestStopUsesConfigTimeout(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop não retornou")
 	}
-	if !processAlive(proc.Process.Pid) {
+	if !process.Alive(proc.Process.Pid) {
 		t.Fatal("processo deveria continuar vivo após timeout")
 	}
 	if draining.Active(cfg.DataDir()) {
@@ -379,7 +460,7 @@ func TestStopFlagBeatsConfig(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop não retornou")
 	}
-	if !processAlive(proc.Process.Pid) {
+	if !process.Alive(proc.Process.Pid) {
 		t.Fatal("processo deveria continuar vivo após timeout")
 	}
 	if draining.Active(cfg.DataDir()) {

@@ -4,6 +4,7 @@
 package daemonevents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -82,6 +83,39 @@ func Emit(ctx context.Context, cfg *config.Config, tel telemetry.Client, event E
 		trace.End(meta, nil)
 	}
 	return Append(cfg, event)
+}
+
+// StoppedSince informa se há um evento daemon.stopped para pid com timestamp
+// posterior ou igual a since. O arquivo pode estar ausente, parcialmente
+// escrito ou conter linhas inválidas: nesses casos a leitura é tolerante e
+// retorna false. O PID e o timestamp evitam confundir execuções anteriores ou
+// PID reutilizado com a parada do pedido atual.
+func StoppedSince(cfg *config.Config, pid int, since time.Time) bool {
+	if cfg == nil || pid <= 0 {
+		return false
+	}
+	data, err := os.ReadFile(Path(cfg))
+	if err != nil {
+		return false
+	}
+	since = since.UTC()
+	for _, raw := range bytes.Split(data, []byte{'\n'}) {
+		line := bytes.TrimSpace(raw)
+		if len(line) == 0 {
+			continue
+		}
+		var event Event
+		if err := json.Unmarshal(line, &event); err != nil {
+			continue
+		}
+		if event.Name != EventStopped || event.PID != pid || event.Time.IsZero() {
+			continue
+		}
+		if !event.Time.UTC().Before(since) {
+			return true
+		}
+	}
+	return false
 }
 
 // RecordWithConfig grava na auditoria e emite telemetria usando a config.

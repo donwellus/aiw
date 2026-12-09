@@ -15,6 +15,7 @@ import (
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/worktree"
 	"github.com/donwellus/aiw/prompts"
 )
@@ -59,7 +60,7 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 	if active {
 		return nil, fmt.Errorf("daemon já está ativo (PID %d)", info.PID)
 	}
-	if stale, ok := control.ReadDaemonInfo(cfg); ok && stale.PID > 0 && processAlive(stale.PID) {
+	if stale, ok := control.ReadDaemonInfo(cfg); ok && stale.PID > 0 && process.Alive(stale.PID) {
 		return nil, fmt.Errorf("processo %d está registrado como daemon, mas o heartbeat está expirado; use aiw daemon restart", stale.PID)
 	}
 	// Valida o conjunto de prompts antes de qualquer efeito colateral do start
@@ -98,11 +99,10 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	pid, err := process.Start(cmd)
+	if err != nil {
 		return nil, fmt.Errorf("iniciando daemon: %w", err)
 	}
-	pid := cmd.Process.Pid
-	_ = cmd.Process.Release()
 
 	timeout := options.Timeout
 	if timeout <= 0 {
@@ -129,7 +129,7 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 				LogPath:        spec.LogPath,
 			}, nil
 		}
-		if !processAlive(pid) {
+		if !process.Alive(pid) {
 			return nil, fmt.Errorf("daemon %d encerrou antes de publicar heartbeat; log: %s", pid, spec.LogPath)
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -296,12 +296,4 @@ func buildSpec(cfg *config.Config, options Options) (spec, error) {
 		WorkDir: cfg.Root,
 		LogPath: filepath.Join(cfg.DataDir(), "daemon.log"),
 	}, nil
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }

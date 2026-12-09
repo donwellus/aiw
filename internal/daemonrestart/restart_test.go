@@ -18,6 +18,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
+	"github.com/donwellus/aiw/internal/process"
 )
 
 func restartTestConfig(t *testing.T) *config.Config {
@@ -595,7 +596,7 @@ func TestRestartTimeoutKeepsOldDaemon(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "200ms") {
 		t.Fatalf("erro = %v", err)
 	}
-	if !processAlive(proc.Process.Pid) {
+	if !process.Alive(proc.Process.Pid) {
 		t.Fatal("daemon antigo deveria continuar vivo")
 	}
 	if draining.Active(cfg.DataDir()) {
@@ -736,7 +737,7 @@ func TestRestartUsesConfigDrain(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunWithOptions não retornou")
 	}
-	if !processAlive(proc.Process.Pid) {
+	if !process.Alive(proc.Process.Pid) {
 		t.Fatal("daemon antigo deveria continuar vivo")
 	}
 	if draining.Active(cfg.DataDir()) {
@@ -791,7 +792,7 @@ func TestRestartValidatesPromptsBeforeDrain(t *testing.T) {
 	if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
 		t.Fatalf("erro sem caminho/motivo: %v", err)
 	}
-	if !processAlive(helper.Process.Pid) {
+	if !process.Alive(helper.Process.Pid) {
 		t.Fatal("daemon antigo deveria continuar vivo")
 	}
 	if draining.Active(cfg.DataDir()) {
