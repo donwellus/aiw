@@ -79,6 +79,18 @@ type Resolved struct {
 	Warnings   []string // deduplicados por mensagem exata
 }
 
+// BaseFetch descreve a tentativa best-effort de atualizar a base no remoto
+// durante a criação de uma run nova. Before/After são SHAs completos.
+type BaseFetch struct {
+	Attempted bool   // true quando havia remote efetivo e o caminho de fetch iniciou
+	Remote    string // remote efetivo usado no fetch
+	Branch    string // branch base usada no fetch
+	BaseRef   string // ref final usada como base (remota se existir; senão local)
+	Before    string // SHA que a run usaria sem o fetch; vazio se não havia base
+	After     string // SHA final usado; igual a Resolved.BaseCommit
+	Err       error  // erro da tentativa (git ou lock); nil em sucesso
+}
+
 // SelectPath escolhe o path do codebase sem tocar no git nem emitir warnings.
 // Precedência: override explícito (--repo) > codebase.path > Root (fallback de
 // config montada à mão). Relativo resolve contra Root; o retorno é absoluto e
@@ -107,22 +119,35 @@ func SelectPath(cfg *config.Config, override string) string {
 // Resolve valida o path, detecta o remote/provider sem rede, resolve a branch
 // base e calcula os warnings de mismatch. Em erro retorna Resolved{} zerado.
 func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, override string) (Resolved, error) {
+	resolved, _, err := resolve(ctx, cfg, task, override, false)
+	return resolved, err
+}
+
+// ResolveForRun é o caminho de criação de run nova: igual a Resolve, mas, com
+// remote efetivo, faz fetch best-effort da branch base antes de fixar
+// BaseRef/BaseCommit. Doctor, adoção de PR, ensureCodebaseState e resume
+// continuam usando Resolve.
+func ResolveForRun(ctx context.Context, cfg *config.Config, task *source.Task, override string) (Resolved, BaseFetch, error) {
+	return resolve(ctx, cfg, task, override, true)
+}
+
+func resolve(ctx context.Context, cfg *config.Config, task *source.Task, override string, fetchBase bool) (Resolved, BaseFetch, error) {
 	if cfg == nil {
-		return Resolved{}, fmt.Errorf("codebase não resolvido: config ausente")
+		return Resolved{}, BaseFetch{}, fmt.Errorf("codebase não resolvido: config ausente")
 	}
 	path := SelectPath(cfg, override)
 	if path == "" {
-		return Resolved{}, fmt.Errorf("codebase não resolvido: use --repo ou codebase.path no config")
+		return Resolved{}, BaseFetch{}, fmt.Errorf("codebase não resolvido: use --repo ou codebase.path no config")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return Resolved{}, fmt.Errorf("codebase %s não existe: %w", path, err)
+		return Resolved{}, BaseFetch{}, fmt.Errorf("codebase %s não existe: %w", path, err)
 	}
 	if !info.IsDir() {
-		return Resolved{}, fmt.Errorf("codebase %s não é um diretório", path)
+		return Resolved{}, BaseFetch{}, fmt.Errorf("codebase %s não é um diretório", path)
 	}
 	if _, err := worktree.TopLevel(ctx, path); err != nil {
-		return Resolved{}, fmt.Errorf("codebase %s não é um repositório git: %w", path, err)
+		return Resolved{}, BaseFetch{}, fmt.Errorf("codebase %s não é um repositório git: %w", path, err)
 	}
 
 	resolved := Resolved{Path: path, Provider: ProviderLocal}
@@ -133,7 +158,7 @@ func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, overrid
 	if remote != "" {
 		url, ok, err := worktree.RemoteURL(ctx, path, remote)
 		if err != nil {
-			return Resolved{}, fmt.Errorf("lendo remote %q: %w", remote, err)
+			return Resolved{}, BaseFetch{}, fmt.Errorf("lendo remote %q: %w", remote, err)
 		}
 		if !ok {
 			warnings = append(warnings, fmt.Sprintf("codebase.remote %q não existe no repositório; usando entrega local", remote))
@@ -145,7 +170,7 @@ func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, overrid
 	resolved.Remote = remote
 	resolved.Provider = detectProvider(remote, remoteURL)
 	if err := ValidateExternalReviewMode(cfg, resolved.Provider); err != nil {
-		return Resolved{}, err
+		return Resolved{}, BaseFetch{}, err
 	}
 	if resolved.Provider == ProviderUnsupported {
 		host := remoteHost(remoteURL)
@@ -158,16 +183,47 @@ func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, overrid
 		))
 	}
 
-	branch, err := resolveBranch(ctx, cfg, path, remote)
-	if err != nil {
-		return Resolved{}, err
+	var branch string
+	var configured bool
+	if fetchBase {
+		branch, configured, err = branchName(ctx, cfg, path, remote)
+	} else {
+		// Caminho sem rede: valida a branch exatamente como o Resolve antigo,
+		// antes de escolher a base.
+		branch, err = resolveBranch(ctx, cfg, path, remote)
 	}
+	if err != nil {
+		return Resolved{}, BaseFetch{}, err
+	}
+
+	fetch := BaseFetch{Remote: remote, Branch: branch}
+	if fetchBase && remote != "" {
+		fetch.Before, err = baseSnapshot(ctx, path, remote, branch)
+		if err != nil {
+			return Resolved{}, fetch, err
+		}
+		fetch.Attempted = true
+		fetch.Err = worktree.FetchBranch(ctx, path, remote, branch)
+		// Cancelamento da run não vira fallback silencioso. Erros de rede/git com
+		// ctx vivo continuam best-effort.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Resolved{}, fetch, ctxErr
+		}
+	}
+
+	if fetchBase {
+		// A branch pode ter sido descoberta no remoto pelo fetch; valida depois.
+		if err := ensureBranchExists(ctx, path, remote, branch, configured); err != nil {
+			return Resolved{}, fetch, err
+		}
+	}
+
 	baseRef := branch
 	if remote != "" {
 		ref := "refs/remotes/" + remote + "/" + branch
 		exists, err := worktree.RefExists(ctx, path, ref)
 		if err != nil {
-			return Resolved{}, fmt.Errorf("verificando %s: %w", ref, err)
+			return Resolved{}, fetch, fmt.Errorf("verificando %s: %w", ref, err)
 		}
 		if exists {
 			baseRef = ref
@@ -175,7 +231,7 @@ func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, overrid
 	}
 	baseCommit, err := worktree.ResolveCommit(ctx, path, baseRef)
 	if err != nil {
-		return Resolved{}, fmt.Errorf("resolvendo base %q: %w", baseRef, err)
+		return Resolved{}, fetch, fmt.Errorf("resolvendo base %q: %w", baseRef, err)
 	}
 
 	warnings = append(warnings, mismatchWarnings(cfg, task, path)...)
@@ -183,41 +239,86 @@ func Resolve(ctx context.Context, cfg *config.Config, task *source.Task, overrid
 	resolved.BaseRef = baseRef
 	resolved.BaseCommit = baseCommit
 	resolved.Warnings = dedupe(warnings)
-	return resolved, nil
+
+	fetch.BaseRef = baseRef
+	fetch.After = baseCommit
+	return resolved, fetch, nil
 }
 
-func resolveBranch(ctx context.Context, cfg *config.Config, path, remote string) (string, error) {
-	branch := strings.TrimSpace(cfg.Codebase.Branch)
-	configured := branch != ""
+// branchName escolhe a branch base (configurada ou default) sem exigir que a
+// ref exista. configured indica se veio de codebase.branch.
+func branchName(ctx context.Context, cfg *config.Config, path, remote string) (branch string, configured bool, err error) {
+	branch = strings.TrimSpace(cfg.Codebase.Branch)
+	configured = branch != ""
 	if branch == "" {
 		branch = worktree.DefaultBranch(ctx, path, remote)
 	}
 	if strings.TrimSpace(branch) == "" {
-		return "", fmt.Errorf("codebase sem branch base resolvível em %s", path)
+		return "", configured, fmt.Errorf("codebase sem branch base resolvível em %s", path)
 	}
+	return branch, configured, nil
+}
+
+// ensureBranchExists valida a existência local/remota da branch base.
+func ensureBranchExists(ctx context.Context, path, remote, branch string, configured bool) error {
 	localExists, err := worktree.BranchExists(ctx, path, branch)
 	if err != nil {
-		return "", fmt.Errorf("verificando branch %q: %w", branch, err)
+		return fmt.Errorf("verificando branch %q: %w", branch, err)
 	}
 	remoteExists := false
 	if remote != "" {
 		ref := "refs/remotes/" + remote + "/" + branch
 		remoteExists, err = worktree.RefExists(ctx, path, ref)
 		if err != nil {
-			return "", fmt.Errorf("verificando branch %q: %w", branch, err)
+			return fmt.Errorf("verificando branch %q: %w", branch, err)
 		}
 	}
 	if localExists || remoteExists {
-		return branch, nil
+		return nil
 	}
 	if configured {
 		suffix := ""
 		if remote != "" {
 			suffix = fmt.Sprintf(" nem em refs/remotes/%s/%s", remote, branch)
 		}
-		return "", fmt.Errorf("codebase.branch %q não existe em %s%s", branch, path, suffix)
+		return fmt.Errorf("codebase.branch %q não existe em %s%s", branch, path, suffix)
 	}
-	return "", fmt.Errorf("branch base %q não encontrada em %s", branch, path)
+	return fmt.Errorf("branch base %q não encontrada em %s", branch, path)
+}
+
+func resolveBranch(ctx context.Context, cfg *config.Config, path, remote string) (string, error) {
+	branch, configured, err := branchName(ctx, cfg, path, remote)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureBranchExists(ctx, path, remote, branch, configured); err != nil {
+		return "", err
+	}
+	return branch, nil
+}
+
+// baseSnapshot devolve o SHA que a regra atual usaria sem fetch, preferindo a
+// ref remota de rastreamento e caindo para a branch local. Retorna "" quando
+// nenhuma das duas existe.
+func baseSnapshot(ctx context.Context, path, remote, branch string) (string, error) {
+	if remote != "" {
+		ref := "refs/remotes/" + remote + "/" + branch
+		exists, err := worktree.RefExists(ctx, path, ref)
+		if err != nil {
+			return "", err
+		}
+		if exists {
+			return worktree.ResolveCommit(ctx, path, ref)
+		}
+	}
+	exists, err := worktree.BranchExists(ctx, path, branch)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", nil
+	}
+	return worktree.ResolveCommit(ctx, path, branch)
 }
 
 func detectProvider(remote, remoteURL string) string {

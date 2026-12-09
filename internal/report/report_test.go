@@ -347,3 +347,48 @@ func TestReportDeliveryNextPollAt(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildExposesBaseCommitAndBranch(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &pipeline.RunState{
+		ID:         "run-base",
+		Task:       source.Task{Source: "folder", ExternalID: "base", Title: "Base", ClaimKey: "folder:base"},
+		Source:     "folder",
+		Status:     "paused",
+		Stage:      "spec",
+		BaseCommit: "0123456789abcdef0123456789abcdef01234567",
+		BaseBranch: "main",
+		CreatedAt:  time.Now().UTC(),
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "base", Status: "paused", RunID: run.ID, Key: "folder:base"}); err != nil {
+		t.Fatal(err)
+	}
+
+	built, err := Build(cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := findTask(t, built.Tasks, "base")
+	if task.BaseCommit != run.BaseCommit {
+		t.Fatalf("BaseCommit = %q, esperado %q", task.BaseCommit, run.BaseCommit)
+	}
+	if task.BaseBranch != run.BaseBranch {
+		t.Fatalf("BaseBranch = %q, esperado %q", task.BaseBranch, run.BaseBranch)
+	}
+	data, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"base_commit":"` + run.BaseCommit + `"`, `"base_branch":"main"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("JSON sem %s: %s", want, data)
+		}
+	}
+}

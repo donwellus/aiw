@@ -695,6 +695,15 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
   ficam no `run.json`. A base prefere `refs/remotes/<remote>/<branch>` quando
   existe e cai para a branch local. Branch configurada inexistente é erro (sem
   fallback).
+- Em run nova com `codebase.remote` configurado, o pipeline executa
+  `git fetch <remote> <branch>` no repositório principal antes de resolver a
+  base e criar a worktree. A base parte de `refs/remotes/<remote>/<branch>`
+  atualizado e cai para a branch local quando a ref remota não existe. O fetch
+  é best-effort, usa o mesmo lock de repositório da criação da worktree e
+  registra `base.fetched` (sucesso) ou `base.fetch.failed` (falha, com a run
+  seguindo pela base local). Sem remote (`vazio`/`none`) nada muda. O commit de
+  partida aparece em `base_commit`/`base_branch` no `run.json`, `run_show`,
+  `aiw report` e `situation`.
 - Warnings de codebase são persistidos em `codebase_warnings` **antes** de
   virarem evento `codebase.warning`/log, então o resume não duplica. O `doctor`
   mostra `ok/warn/fail codebase:` com path, remote, branch e provider.
@@ -901,6 +910,10 @@ tentativas, com backoff exponencial + jitter.
   `network.restored` (com `operation`, `error`, `attempt`, `next_retry_at`).
 - Erros permanentes (401/403/404, validação, `unknown flag`, conflito de base)
   continuam seguindo o fluxo normal (`failed`/`needs_input`).
+- O fetch inicial da base em run nova é best-effort e **não** entra em
+  `waiting_network`: se falhar, a run começa com o ref local disponível e
+  registra `base.fetch.failed`. A política de `waiting_network` continua valendo
+  para as demais operações de rede (PR/CI, logs, engine e write-back).
 - `network.enabled: false` preserva exatamente o comportamento anterior.
 - `aiw status`, `aiw report` e `aiw_situation` exibem runs `waiting_network` e o
   estado de rede do daemon.
