@@ -2,11 +2,15 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/source"
+	"github.com/donwellus/aiw/internal/telemetry"
+	"github.com/donwellus/aiw/internal/worktree"
 )
 
 func TestPendingExternalFeedbackFiltersBotsByDefault(t *testing.T) {
@@ -284,4 +288,269 @@ func TestParseExternalVerdictInitializesItemReplies(t *testing.T) {
 	if len(verdict.ItemReplies) != 0 {
 		t.Fatalf("ItemReplies = %+v; esperado vazio", verdict.ItemReplies)
 	}
+}
+
+func externalReviewHandlerScenario(t *testing.T, runID, replyPolicy string, rounds, maxRounds int) (*Pipeline, *config.Config, *RunState, *worktree.Worktree, *fakeReviewer, telemetry.Trace) {
+	t.Helper()
+	_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
+	cfg.Delivery.ExternalReply = replyPolicy
+	cfg.Delivery.MaxFixRounds = maxRounds
+	run, wt := seedDeliveryRun(t, cfg, task, ref, runID, DeliveryModeLocal)
+	run.ExternalReview = &ExternalReviewState{Rounds: rounds}
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: runID, Name: "test.external"})
+	t.Cleanup(func() { trace.End(nil, nil) })
+	return p, cfg, run, wt, &fakeReviewer{}, trace
+}
+
+func externalReviewConflictFeedback() []source.PullRequestFeedback {
+	return []source.PullRequestFeedback{
+		{ID: "thread-comment:C_external", ThreadID: "THREAD_open", Kind: "review_thread", Body: "force-conflict: cubra o timeout"},
+		{ID: "review:R_changes", Kind: "review", Body: "force-conflict: ajuste o parsing"},
+	}
+}
+
+func assertIDs(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("IDs = %v; esperado %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("IDs = %v; esperado %v", got, want)
+		}
+	}
+}
+
+func TestExternalReviewConflictRepliesWithAuto(t *testing.T) {
+	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-conflict-auto", "auto", 0, 3)
+	feedback := externalReviewConflictFeedback()
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-1.md"),
+		"DECISION: CONFLICT\nREPLY: conflito de escopo\n"+
+			"ITEM_REPLY: thread-comment:C_external | precisa decidir o timeout\n"+
+			"DETAILS: o pedido muda a spec\n")
+
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
+	}
+	if !outcome.Handled {
+		t.Fatalf("outcome = %+v; esperado Handled", outcome)
+	}
+
+	if len(reviewer.calls) != 2 {
+		t.Fatalf("chamadas = %+v; esperado 1 thread + 1 agregado", reviewer.calls)
+	}
+	threadCall := reviewer.calls[0]
+	if threadCall.feedback.ID != "thread-comment:C_external" || threadCall.feedback.ThreadID != "THREAD_open" {
+		t.Fatalf("resposta de thread = %+v", threadCall)
+	}
+	if threadCall.body != "precisa decidir o timeout" {
+		t.Fatalf("corpo da thread = %q; esperado o ITEM_REPLY", threadCall.body)
+	}
+	aggregate := reviewer.calls[1]
+	if aggregate.feedback.ID != externalAggregateFeedbackID || aggregate.feedback.ThreadID != "" {
+		t.Fatalf("item do agregado = %+v", aggregate.feedback)
+	}
+	for _, want := range []string{"review:R_changes", "o pedido muda a spec", "decisão humana"} {
+		if !strings.Contains(aggregate.body, want) {
+			t.Fatalf("agregado sem %q:\n%s", want, aggregate.body)
+		}
+	}
+	if strings.Contains(aggregate.body, "thread-comment:C_external") {
+		t.Fatalf("agregado não pode citar item com thread:\n%s", aggregate.body)
+	}
+
+	if run.ExternalReview.ConflictPath == "" {
+		t.Fatalf("ConflictPath vazio: %+v", run.ExternalReview)
+	}
+	if len(run.ExternalReview.Processed) != 0 {
+		t.Fatalf("conflito não pode marcar Processed: %+v", run.ExternalReview.Processed)
+	}
+	assertIDs(t, run.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
+
+	pending := p.pendingExternalFeedback(run, feedback)
+	if len(pending) != 2 {
+		t.Fatalf("pending = %+v; conflito não pode esvaziar a fila", pending)
+	}
+
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
+}
+
+func TestExternalReviewConflictReplyPolicy(t *testing.T) {
+	for _, policy := range []string{"auto_unless_conflict", "never"} {
+		t.Run(policy, func(t *testing.T) {
+			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-conflict-"+policy, policy, 0, 3)
+			feedback := externalReviewConflictFeedback()
+
+			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+			if !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
+			}
+			if len(reviewer.calls) != 0 || len(reviewer.replies) != 0 {
+				t.Fatalf("política %s publicou em conflito: %+v", policy, reviewer.calls)
+			}
+			if len(run.ExternalReview.Processed) != 0 {
+				t.Fatalf("conflito não pode marcar Processed: %+v", run.ExternalReview.Processed)
+			}
+			assertIDs(t, run.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
+			if pending := p.pendingExternalFeedback(run, feedback); len(pending) != 2 {
+				t.Fatalf("pending = %+v; conflito não pode esvaziar a fila", pending)
+			}
+		})
+	}
+}
+
+func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
+	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-auto", "auto", 2, 2)
+	feedback := externalReviewConflictFeedback()
+
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
+	}
+	if !outcome.Handled {
+		t.Fatalf("outcome = %+v; esperado Handled", outcome)
+	}
+	if len(reviewer.calls) != 2 {
+		t.Fatalf("chamadas = %+v; esperado 1 thread + 1 agregado", reviewer.calls)
+	}
+	if reviewer.calls[0].feedback.ThreadID != "THREAD_open" {
+		t.Fatalf("primeira chamada = %+v; esperado a thread", reviewer.calls[0])
+	}
+	if reviewer.calls[1].feedback.ID != externalAggregateFeedbackID || reviewer.calls[1].feedback.ThreadID != "" {
+		t.Fatalf("item do agregado = %+v", reviewer.calls[1].feedback)
+	}
+	for _, want := range []string{"review externo excedeu 2 rodada(s)", "decisão humana"} {
+		for _, call := range reviewer.calls {
+			if !strings.Contains(call.body, want) {
+				t.Fatalf("corpo sem %q:\n%s", want, call.body)
+			}
+		}
+	}
+	if !strings.Contains(reviewer.calls[1].body, "review:R_changes") {
+		t.Fatalf("agregado sem o ID sem thread:\n%s", reviewer.calls[1].body)
+	}
+	if run.ExternalReview.Rounds != 2 {
+		t.Fatalf("Rounds = %d; esperado 2", run.ExternalReview.Rounds)
+	}
+	if len(run.ExternalReview.Processed) != 0 {
+		t.Fatalf("limite não pode marcar Processed: %+v", run.ExternalReview.Processed)
+	}
+	assertIDs(t, run.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
+
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ExternalReview.Rounds != 2 {
+		t.Fatalf("Rounds persistido = %d; esperado 2", loaded.ExternalReview.Rounds)
+	}
+	assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
+
+	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem = %v; esperado ErrDeliveryPending", err)
+	}
+	if loaded.ExternalReview.Rounds != 2 {
+		t.Fatalf("Rounds = %d; limite não pode resetar", loaded.ExternalReview.Rounds)
+	}
+	if len(reviewer.calls) != 4 {
+		t.Fatalf("chamadas = %d; esperado 4 (respostas repetidas são consequência aceita)", len(reviewer.calls))
+	}
+	if pending := p.pendingExternalFeedback(loaded, feedback); len(pending) != 2 {
+		t.Fatalf("pending = %+v; limite não pode esvaziar a fila", pending)
+	}
+}
+
+func TestExternalReviewLimitReplyPolicy(t *testing.T) {
+	for _, policy := range []string{"auto_unless_conflict", "never"} {
+		t.Run(policy, func(t *testing.T) {
+			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-"+policy, policy, 2, 2)
+			feedback := externalReviewConflictFeedback()
+
+			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+			if !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
+			}
+			if len(reviewer.calls) != 0 || len(reviewer.replies) != 0 {
+				t.Fatalf("política %s publicou no limite: %+v", policy, reviewer.calls)
+			}
+			if run.ExternalReview.Rounds != 2 {
+				t.Fatalf("Rounds = %d; esperado 2", run.ExternalReview.Rounds)
+			}
+			if len(run.ExternalReview.Processed) != 0 {
+				t.Fatalf("limite não pode marcar Processed: %+v", run.ExternalReview.Processed)
+			}
+			assertIDs(t, run.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
+			if pending := p.pendingExternalFeedback(run, feedback); len(pending) != 2 {
+				t.Fatalf("pending = %+v; limite não pode esvaziar a fila", pending)
+			}
+		})
+	}
+}
+
+func TestExternalReviewNoPendingClearsPendingDecision(t *testing.T) {
+	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-no-pending", "auto_unless_conflict", 1, 3)
+	run.ExternalReview.PendingDecision = []string{"review:old"}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Handled {
+		t.Fatalf("outcome = %+v; sem feedback não deveria ser tratado", outcome)
+	}
+	if len(run.ExternalReview.PendingDecision) != 0 {
+		t.Fatalf("PendingDecision = %+v; esperado vazio", run.ExternalReview.PendingDecision)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.PendingDecision) != 0 {
+		t.Fatalf("PendingDecision persistido = %+v; esperado vazio", loaded.ExternalReview.PendingDecision)
+	}
+
+	t.Run("sem estado de review externo", func(t *testing.T) {
+		p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-no-external-state", "auto_unless_conflict", 0, 3)
+		run.ExternalReview = nil
+		if err := SaveRun(cfg, run); err != nil {
+			t.Fatal(err)
+		}
+		outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outcome.Handled {
+			t.Fatalf("outcome = %+v; sem feedback não deveria ser tratado", outcome)
+		}
+		loaded, err := LoadRun(cfg, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.ExternalReview != nil {
+			t.Fatalf("run sem review externo não deveria persistir estado: %+v", loaded.ExternalReview)
+		}
+	})
+}
+
+func TestSetExternalPendingDecisionFiltersSyntheticIDs(t *testing.T) {
+	p := &Pipeline{Cfg: &config.Config{}}
+	run := &RunState{}
+	p.setExternalPendingDecision(run, []source.PullRequestFeedback{
+		{ID: "review:R1"},
+		{ID: ""},
+		{ID: "   "},
+		{ID: externalAggregateFeedbackID},
+		{ID: "review:R1"},
+	})
+	assertIDs(t, run.ExternalReview.PendingDecision, []string{"review:R1"})
 }
