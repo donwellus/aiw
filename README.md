@@ -188,7 +188,7 @@ aiw resume <run-id>
 | `aiw pause <run-id>` | pausa uma execução |
 | `aiw release <run-id>` | libera claim/estado de uma execução morta |
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
-| `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`; com id: estado, estágios e custo |
+| `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`, com `¹`–`⁹`/`*` na célula `STATUS` quando há operação de controle enfileirada; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>] [--width N]` | relatório read-only de todas as tarefas, custos, claims e alertas |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
 | `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado (o daemon processa review/CI periodicamente, sem mergear); em `delegated` força uma passagem de review/CI e arma o auto-merge nativo (o daemon também faz essa passagem periodicamente) |
@@ -215,6 +215,7 @@ aiw status                    # tarefas em andamento/abertas (inclui failed e bl
 - `--all` (fonte `folder`) mostra tudo com colunas `STATUS` e `LOCAL`.
 - Status vem do estado por tarefa; localização (`inbox/doing/done/failed`) serve de fallback para tarefas antigas sem registro.
 - `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input/blocked/failed; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `failed` permanece visível até resume/rerun, cancel ou `close_issue`, **sem auto-retry**. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados; quando há `run.Error`, a coluna opcional `ERRO` mostra o erro da run se a largura permitir. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`. `aiw status <run-id>` detalha uma execução.
+- Sem id, a célula `STATUS` recebe `¹`–`⁹` conforme a posição **global** da primeira operação `queued` da run na fila de controle e `*` para posição ≥10 ou indisponível; a numeração reflete a fila real, então pode começar em `²` ou ter lacunas quando há operações de runs fora da tabela ou sem run. A legenda `¹²³ = posição na fila de controle; * = enfileirada (posição indisponível)` só aparece quando alguma linha recebeu sufixo. Operações `running` não entram na numeração.
 - Tarefas na fila do `work`/daemon aparecem como `queued` e sobrevivem a um restart: o próximo ciclo as reencontra e processa.
 - `aiw runs` mostra só a run atual de cada tarefa; tarefas queued/todo não exibem a run cancelada antiga como atual. `aiw runs --all` inclui tentativas antigas e marca `SUPERSEDIDA POR`.
 - Aliases `folder`/`wave-*` apontando para a mesma pasta compartilham o claim canônico `folder:<pasta>:<id>`, evitando runs duplicadas.
@@ -321,7 +322,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   OpenCode. O restart do daemon é uma etapa separada via `aiw_daemon_restart`.
 - `aiw_status` inclui `needs_approval`, `failed` e `blocked` na lista ativa; itens
   `failed` trazem `stage`, `error` e `run_id` e não são retomados
-  automaticamente.
+  automaticamente. Entradas de `active` e de cada bucket de `aiw_situation` cuja
+  run tem operação de controle `queued` expõem os campos aditivos
+  `control_queued_position` (posição global 1-based, inteiro real mesmo ≥10),
+  `control_queued_action` e `control_queued_operation_id`; sem operação, os três
+  campos são omitidos.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   `needs_approval` (autor/motivo) e demais buckets,
   operações de controle e capacidade real (`worker_slots` × runs ativas).

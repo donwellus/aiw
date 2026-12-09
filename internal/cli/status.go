@@ -113,10 +113,29 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 		}
 	}
 	rows := statusRowsFromTasks(active, runs)
+	queuedControl := map[string]control.QueuedControl{}
+	if operationStore, err := control.OpenOperationStore(cfg); err == nil {
+		queuedControl = control.QueuedByRun(operationStore)
+	}
+	hasQueuedControl := false
+	for i := range rows {
+		info, ok := queuedControl[rows[i].RunID]
+		if !ok {
+			continue
+		}
+		rows[i].ControlQueued = true
+		rows[i].ControlQueuedPosition = info.Position
+		rows[i].ControlQueuedAction = info.Action
+		rows[i].ControlQueuedOperationID = info.OperationID
+		hasQueuedControl = true
+	}
 	if width <= 0 {
 		width = terminalWidth(out)
 	}
 	renderStatusTable(out, rows, width)
+	if hasQueuedControl {
+		fmt.Fprintln(out, statusQueueLegend)
+	}
 	fmt.Fprintf(out, "\n%d tarefa(s) em andamento\n", len(active))
 	waitingNetwork := 0
 	for _, record := range active {

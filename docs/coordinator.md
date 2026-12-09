@@ -187,8 +187,8 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas, `config_warnings` e bloco `update` |
-| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry) |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `control_queued_position`, `control_queued_action` e `control_queued_operation_id` quando a run tem operação `queued` |
+| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position`, `control_queued_action` e `control_queued_operation_id` por run com operação `queued` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
@@ -723,6 +723,12 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `aiw_status` inclui `control_operations` (running/queued, até 20, com
   `run_id`) e `control_summary` (`active_control_operations`,
   `queued_control_operations`, `control_workers`).
+- Por run, `aiw_status` e `aiw_situation` expõem `control_queued_position`,
+  `control_queued_action` e `control_queued_operation_id` da primeira operação
+  `queued` (posição global 1-based na fila completa via `List(0)`); o limite de
+  20 de `control_operations` é apenas de exibição e não trunca a numeração. Sem
+  operação, os campos são omitidos. `running` não entra na contagem e `*` é
+  apenas a representação visual do `aiw status`.
 - Operações da mesma run nunca rodam ao mesmo tempo; `resume_all` bloqueia
   operações por run apenas durante o enfileiramento das filhas; depois cada
   filha tem o lease da própria run.

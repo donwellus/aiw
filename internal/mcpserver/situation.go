@@ -65,33 +65,36 @@ type situationCapacity struct {
 }
 
 type situationTask struct {
-	ID                    string                         `json:"id"`
-	Title                 string                         `json:"title,omitempty"`
-	Source                string                         `json:"source,omitempty"`
-	Status                string                         `json:"status"`
-	Stage                 string                         `json:"stage,omitempty"`
-	Delivery              string                         `json:"delivery,omitempty"`
-	BaseSync              *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
-	BaseCommit            string                         `json:"base_commit,omitempty"`
-	BaseBranch            string                         `json:"base_branch,omitempty"`
-	Network               *pipeline.NetworkState         `json:"network,omitempty"`
-	RunID                 string                         `json:"run_id,omitempty"`
-	Gate                  string                         `json:"gate,omitempty"`
-	Reason                string                         `json:"reason,omitempty"`
-	DependsOn             []string                       `json:"depends_on,omitempty"`
-	BlockedBy             []string                       `json:"blocked_by,omitempty"`
-	BlockedReason         string                         `json:"blocked_reason,omitempty"`
-	Author                string                         `json:"author,omitempty"`
-	ApprovalReason        string                         `json:"approval_reason,omitempty"`
-	Blockers              []string                       `json:"blockers,omitempty"`
-	PRURL                 string                         `json:"pr_url,omitempty"`
-	CILogs                map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
-	ExternalReviewPending []string                       `json:"external_review_pending,omitempty"`
-	CostUSD               float64                        `json:"cost_usd"`
-	LastEventAt           time.Time                      `json:"last_event_at,omitempty"`
-	ElapsedSeconds        int64                          `json:"elapsed_seconds,omitempty"`
-	UpdatedAt             time.Time                      `json:"updated_at,omitempty"`
-	DeliveryNextPollAt    time.Time                      `json:"delivery_next_poll_at,omitempty"`
+	ID                       string                         `json:"id"`
+	Title                    string                         `json:"title,omitempty"`
+	Source                   string                         `json:"source,omitempty"`
+	Status                   string                         `json:"status"`
+	Stage                    string                         `json:"stage,omitempty"`
+	Delivery                 string                         `json:"delivery,omitempty"`
+	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	BaseCommit               string                         `json:"base_commit,omitempty"`
+	BaseBranch               string                         `json:"base_branch,omitempty"`
+	Network                  *pipeline.NetworkState         `json:"network,omitempty"`
+	RunID                    string                         `json:"run_id,omitempty"`
+	Gate                     string                         `json:"gate,omitempty"`
+	Reason                   string                         `json:"reason,omitempty"`
+	DependsOn                []string                       `json:"depends_on,omitempty"`
+	BlockedBy                []string                       `json:"blocked_by,omitempty"`
+	BlockedReason            string                         `json:"blocked_reason,omitempty"`
+	Author                   string                         `json:"author,omitempty"`
+	ApprovalReason           string                         `json:"approval_reason,omitempty"`
+	Blockers                 []string                       `json:"blockers,omitempty"`
+	PRURL                    string                         `json:"pr_url,omitempty"`
+	CILogs                   map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
+	ExternalReviewPending    []string                       `json:"external_review_pending,omitempty"`
+	CostUSD                  float64                        `json:"cost_usd"`
+	LastEventAt              time.Time                      `json:"last_event_at,omitempty"`
+	ElapsedSeconds           int64                          `json:"elapsed_seconds,omitempty"`
+	UpdatedAt                time.Time                      `json:"updated_at,omitempty"`
+	DeliveryNextPollAt       time.Time                      `json:"delivery_next_poll_at,omitempty"`
+	ControlQueuedPosition    int                            `json:"control_queued_position,omitempty"`
+	ControlQueuedAction      string                         `json:"control_queued_action,omitempty"`
+	ControlQueuedOperationID string                         `json:"control_queued_operation_id,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -144,8 +147,14 @@ func (s *Server) toolSituation() (any, *rpcError) {
 		ConfigWarnings: mergeConfigWarnings(s.cfg.Warnings, daemonInfo.ConfigWarnings),
 		Update:         s.probeUpdate(daemonInfo, daemonActive),
 	}
+	queuedControl := s.queuedControlByRun()
 	for _, task := range built.Tasks {
 		entry := s.situationTask(task)
+		if info, ok := queuedControl[task.RunID]; ok {
+			entry.ControlQueuedPosition = info.Position
+			entry.ControlQueuedAction = info.Action
+			entry.ControlQueuedOperationID = info.OperationID
+		}
 		switch task.Status {
 		case "queued":
 			entry.Reason = firstNonEmpty(entry.Reason, "aguardando worker")
@@ -252,6 +261,18 @@ func (s *Server) controlWorkers(info control.DaemonInfo, active bool) int {
 	}
 	return workers
 }
+
+// queuedControlByRun devolve a posição/ação/operation_id da primeira operação
+// queued por run. Falhas de abertura/leitura degradam para mapa vazio; usa
+// List(0) e não o limite de exibição de situationOperations.
+func (s *Server) queuedControlByRun() map[string]control.QueuedControl {
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return map[string]control.QueuedControl{}
+	}
+	return control.QueuedByRun(store)
+}
+
 func (s *Server) situationOperations() ([]control.Operation, int, int) {
 	store, err := control.OpenOperationStore(s.cfg)
 	if err != nil {
