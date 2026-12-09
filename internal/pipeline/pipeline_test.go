@@ -978,6 +978,7 @@ func TestExternalReviewNoAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"old-id"}}
 	reviewer := &fakeReviewer{}
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.external"})
 	defer trace.End(nil, nil)
@@ -991,6 +992,9 @@ func TestExternalReviewNoAction(t *testing.T) {
 	}
 	if len(reviewer.replies) != 1 || len(run.ExternalReview.Processed) != 1 || run.ExternalReview.Processed[0] != "thread-comment:1" {
 		t.Fatalf("reviewer=%+v state=%+v", reviewer, run.ExternalReview)
+	}
+	if len(run.ExternalReview.PendingDecision) != 0 {
+		t.Fatalf("NO_ACTION deveria limpar PendingDecision: %+v", run.ExternalReview.PendingDecision)
 	}
 }
 
@@ -1009,15 +1013,35 @@ func TestExternalReviewConflictPauses(t *testing.T) {
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.external"})
 	defer trace.End(nil, nil)
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
-	_, err = p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "force-conflict: mude a spec"}}, 0)
+	feedback := []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "force-conflict: mude a spec"}}
+	_, err = p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("esperava ErrDeliveryPending, obtive %v", err)
 	}
 	if len(reviewer.replies) != 0 {
 		t.Fatalf("não deveria responder conflito: %+v", reviewer.replies)
 	}
-	if run.ExternalReview.ConflictPath == "" || len(run.ExternalReview.Processed) != 1 {
-		t.Fatalf("estado = %+v", run.ExternalReview)
+	if run.ExternalReview.ConflictPath == "" {
+		t.Fatalf("ConflictPath vazio: %+v", run.ExternalReview)
+	}
+	if len(run.ExternalReview.Processed) != 0 {
+		t.Fatalf("conflito não pode marcar Processed: %+v", run.ExternalReview)
+	}
+	if len(run.ExternalReview.PendingDecision) != 1 || run.ExternalReview.PendingDecision[0] != "review:1" {
+		t.Fatalf("PendingDecision = %+v", run.ExternalReview.PendingDecision)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.ExternalReview.Processed) != 0 || len(loaded.ExternalReview.PendingDecision) != 1 || loaded.ExternalReview.PendingDecision[0] != "review:1" {
+		t.Fatalf("estado persistido = %+v", loaded.ExternalReview)
+	}
+	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("segunda passagem deveria permanecer pendente, obtive %v", err)
+	}
+	if loaded.ExternalReview.Rounds != 2 {
+		t.Fatalf("Rounds = %d; esperado 2 (fila não pode ser ignorada)", loaded.ExternalReview.Rounds)
 	}
 }
 

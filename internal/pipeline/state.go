@@ -31,6 +31,11 @@ type ExternalReviewState struct {
 	LastDecision   string    `json:"last_decision,omitempty"`
 	LastFeedbackAt time.Time `json:"last_feedback_at,omitempty"`
 	ConflictPath   string    `json:"conflict_path,omitempty"`
+
+	// PendingDecision lista os itens de feedback que aguardam decisão humana
+	// (CONFLICT/limite de rodadas). É apenas observabilidade: a fila continua
+	// sendo Processed.
+	PendingDecision []string `json:"pending_decision,omitempty"`
 }
 
 type CILogState struct {
