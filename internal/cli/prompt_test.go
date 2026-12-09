@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/donwellus/aiw/internal/pause"
 )
 
 func writePromptTestConfig(t *testing.T, root, codebasePath string) {
@@ -105,6 +107,87 @@ func TestEntrypointsRejectInvalidPrompt(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), overridePath) {
 			t.Fatalf("erro deveria nomear o --repo (%s): %v", fmt.Sprint(overridePath), err)
+		}
+	})
+
+	t.Run("resume via codebase.path", func(t *testing.T) {
+		root := t.TempDir()
+		repo := t.TempDir()
+		writePromptTestConfig(t, root, repo)
+		promptPath := writeInvalidPrompt(t, repo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "resume", "run-inexistente"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("resume com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(root, ".aiw", "state")); !os.IsNotExist(statErr) {
+			t.Fatalf("state deveria permanecer inexistente, stat=%v", statErr)
+		}
+	})
+
+	t.Run("resume --all preserva pausa global", func(t *testing.T) {
+		root := t.TempDir()
+		repo := t.TempDir()
+		writePromptTestConfig(t, root, repo)
+		promptPath := writeInvalidPrompt(t, repo)
+		dataDir := filepath.Join(root, ".aiw")
+		if err := pause.Set(dataDir, "teste"); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "resume", "--all"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("resume --all com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
+		}
+		if !pause.Active(dataDir) {
+			t.Fatal("pausa global não deveria ser removida")
+		}
+		if _, statErr := os.Stat(filepath.Join(root, ".aiw", "state")); !os.IsNotExist(statErr) {
+			t.Fatalf("state deveria permanecer inexistente, stat=%v", statErr)
+		}
+	})
+
+	t.Run("merge via codebase.path", func(t *testing.T) {
+		root := t.TempDir()
+		repo := t.TempDir()
+		writePromptTestConfig(t, root, repo)
+		promptPath := writeInvalidPrompt(t, repo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "merge", "run-inexistente"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("merge com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
+		}
+	})
+
+	t.Run("pr adopt via codebase.path", func(t *testing.T) {
+		root := t.TempDir()
+		repo := t.TempDir()
+		writePromptTestConfig(t, root, repo)
+		promptPath := writeInvalidPrompt(t, repo)
+
+		cmd := NewRoot()
+		cmd.SetArgs([]string{"--root", root, "pr", "adopt", "run-inexistente", "https://github.com/owner/repo/pull/1"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("pr adopt com prompt inválido deveria falhar")
+		}
+		if !strings.Contains(err.Error(), promptPath) || !strings.Contains(err.Error(), "NaoExiste") {
+			t.Fatalf("erro sem caminho/motivo: %v", err)
 		}
 	})
 }

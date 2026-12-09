@@ -129,7 +129,7 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 		headers[i] = columns[i].Header
 	}
 	titleHeader := "TÍTULO"
-	if runeLen(titleHeader) > titleWidth {
+	if displayWidth(titleHeader) > titleWidth {
 		titleHeader = truncateStatusText(titleHeader, titleWidth)
 	}
 	headers[len(headers)-1] = titleHeader
@@ -282,8 +282,8 @@ func prLabel(url string) string {
 	return url
 }
 
-func runeLen(value string) int {
-	return table.RuneLen(value)
+func displayWidth(value string) int {
+	return table.DisplayWidth(value)
 }
 
 func terminalWidth(out io.Writer) int {

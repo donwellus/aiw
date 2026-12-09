@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rivo/uniseg"
+
 	"github.com/donwellus/aiw/internal/table"
 )
 
@@ -43,6 +45,51 @@ func renderString(t *testing.T, report *Report, format Format, width int) string
 	return out.String()
 }
 
+// takeDisplayCells consumes complete grapheme clusters from s until width
+// display cells are filled, returning the consumed prefix and the remainder.
+func takeDisplayCells(s string, width int) (string, string) {
+	if width <= 0 {
+		return "", s
+	}
+	rest := s
+	state := -1
+	used := 0
+	for rest != "" && used < width {
+		_, next, clusterWidth, newState := uniseg.FirstGraphemeClusterInString(rest, state)
+		if used+clusterWidth > width {
+			break
+		}
+		used += clusterWidth
+		rest = next
+		state = newState
+	}
+	return s[:len(s)-len(rest)], rest
+}
+
+// wholeGraphemePrefix reports whether prefix ends on a grapheme cluster
+// boundary of full.
+func wholeGraphemePrefix(prefix, full string) bool {
+	if !strings.HasPrefix(full, prefix) {
+		return false
+	}
+	rest := full
+	state := -1
+	used := 0
+	for rest != "" {
+		_, next, _, newState := uniseg.FirstGraphemeClusterInString(rest, state)
+		used += len(rest) - len(next)
+		switch {
+		case used == len(prefix):
+			return true
+		case used > len(prefix):
+			return false
+		}
+		rest = next
+		state = newState
+	}
+	return used == len(prefix)
+}
+
 // taskTableLines returns the header and task lines of the task table, excluding
 // the TAREFAS section line itself.
 func taskTableLines(t *testing.T, out string) []string {
@@ -68,6 +115,35 @@ func taskTableLines(t *testing.T, out string) []string {
 	return tableLines
 }
 
+// checkColumnAlignment verifies the non-title cells of a header and a row line,
+// returning the remaining title cell.
+func checkColumnAlignment(t *testing.T, header, row string, columns []table.Column[Task]) string {
+	t.Helper()
+	headerRest := header
+	rowRest := row
+	for _, column := range columns[:len(columns)-1] {
+		var headerCell, rowCell string
+		headerCell, headerRest = takeDisplayCells(headerRest, column.Width)
+		rowCell, rowRest = takeDisplayCells(rowRest, column.Width)
+		if got := strings.TrimRight(headerCell, " "); got != column.Header {
+			t.Fatalf("coluna %s: header %q", column.Header, got)
+		}
+		if strings.TrimRight(rowCell, " ") == "" {
+			t.Fatalf("coluna %s: célula vazia inesperada", column.Header)
+		}
+		var sep string
+		sep, headerRest = takeDisplayCells(headerRest, 2)
+		if sep != "  " {
+			t.Fatalf("coluna %s: separador %q", column.Header, sep)
+		}
+		sep, rowRest = takeDisplayCells(rowRest, 2)
+		if sep != "  " {
+			t.Fatalf("coluna %s: separador da linha %q", column.Header, sep)
+		}
+	}
+	return rowRest
+}
+
 func TestRenderTableWidth(t *testing.T) {
 	report := widthFixture()
 	for _, width := range []int{80, 120, 200} {
@@ -81,34 +157,43 @@ func TestRenderTableWidth(t *testing.T) {
 			t.Fatalf("width %d: largura final %d", width, got)
 		}
 		for _, line := range lines {
-			if got := table.RuneLen(line); got != width {
-				t.Fatalf("width %d: linha com %d runas: %q", width, got, line)
+			if got := table.DisplayWidth(line); got != width {
+				t.Fatalf("width %d: linha com %d células: %q", width, got, line)
 			}
 		}
 		// Header e linhas devem alinhar as colunas não-título.
-		headerRunes := []rune(lines[0])
-		rowRunes := []rune(lines[1])
-		offset := 0
+		headerRest := lines[0]
+		rowRest := lines[1]
 		for i, column := range columns[:len(columns)-1] {
-			headerCell := string(headerRunes[offset : offset+column.Width])
-			rowCell := string(rowRunes[offset : offset+column.Width])
+			headerCell, rest := takeDisplayCells(headerRest, column.Width)
+			headerRest = rest
+			rowCell, rest := takeDisplayCells(rowRest, column.Width)
+			rowRest = rest
 			if got := strings.TrimRight(rowCell, " "); got != column.Value(report.Tasks[0]) {
 				t.Fatalf("width %d coluna %s: célula %q", width, column.Header, got)
 			}
 			if got := strings.TrimRight(headerCell, " "); got != column.Header {
 				t.Fatalf("width %d coluna %d: header %q", width, i, got)
 			}
-			offset += column.Width + 2
+			var sep string
+			sep, headerRest = takeDisplayCells(headerRest, 2)
+			if sep != "  " {
+				t.Fatalf("width %d coluna %s: separador %q", width, column.Header, sep)
+			}
+			sep, rowRest = takeDisplayCells(rowRest, 2)
+			if sep != "  " {
+				t.Fatalf("width %d coluna %s: separador da linha %q", width, column.Header, sep)
+			}
 		}
 		if !strings.HasSuffix(strings.TrimRight(lines[0], " "), "TÍTULO") {
 			t.Fatalf("width %d: título não é a última coluna: %q", width, lines[0])
 		}
-		if !strings.HasSuffix(lines[1], "…") {
+		if !strings.HasSuffix(strings.TrimRight(lines[1], " "), "…") {
 			t.Fatalf("width %d: título longo deveria terminar em elipse: %q", width, lines[1])
 		}
-		titleCell := string(rowRunes[len(rowRunes)-titleWidth:])
-		if got := table.RuneLen(titleCell); got != titleWidth {
-			t.Fatalf("width %d: célula do título com %d runas", width, got)
+		titleCell := rowRest
+		if got := table.DisplayWidth(titleCell); got != titleWidth {
+			t.Fatalf("width %d: célula do título com %d células, esperado %d", width, got, titleWidth)
 		}
 	}
 }
@@ -154,7 +239,7 @@ func TestRenderTableOptionalColumns(t *testing.T) {
 }
 
 func TestRenderTableOptionalNoneFits(t *testing.T) {
-	// Um título mínimo de 20 runas deve permitir opcionais menores mesmo que
+	// Um título mínimo de 20 células deve permitir opcionais menores mesmo que
 	// uma opcional grande não caiba.
 	type row struct{}
 	essential := []table.Column[row]{
@@ -193,17 +278,137 @@ func TestRenderTableTitle(t *testing.T) {
 	report.Tasks = []Task{task}
 	out := renderString(t, report, FormatTable, 120)
 	lines = taskTableLines(t, out)
-	_, titleWidth := taskLayout(report.Tasks, 120)
-	lineRunes := []rune(lines[1])
-	titleCell := string(lineRunes[len(lineRunes)-titleWidth:])
+	columns, titleWidth := taskLayout(report.Tasks, 120)
+	titleCell := checkColumnAlignment(t, lines[0], lines[1], columns)
 	if !utf8.ValidString(titleCell) {
-		t.Fatalf("célula do título com runa inválida: %q", titleCell)
+		t.Fatalf("célula do título inválida: %q", titleCell)
 	}
-	if got := table.RuneLen(titleCell); got != titleWidth {
-		t.Fatalf("célula do título com %d runas, esperado %d", got, titleWidth)
+	if got := table.DisplayWidth(titleCell); got != titleWidth {
+		t.Fatalf("célula do título com %d células, esperado %d", got, titleWidth)
 	}
 	if !strings.HasSuffix(strings.TrimRight(titleCell, " "), "…") {
 		t.Fatalf("título longo deveria terminar em elipse: %q", titleCell)
+	}
+}
+
+func TestRenderTableEmojiWidth(t *testing.T) {
+	const title = "Proposta: aprovação de comentários não confiáveis por reações 👍👇"
+	report := widthFixture()
+	report.Tasks = []Task{{
+		ID:        "140",
+		Status:    "running",
+		Title:     title,
+		Source:    "github",
+		Stage:     "requirements",
+		RunID:     "20261209-150951-140-b16ff4",
+		CostUSD:   0.0018,
+		UpdatedAt: time.Date(2026, 12, 9, 15, 9, 51, 0, time.UTC),
+	}}
+	if got := table.DisplayWidth(title); got != 66 {
+		t.Fatalf("título do sintoma com %d células, esperado 66", got)
+	}
+	for _, width := range []int{80, 120, 200} {
+		lines := taskTableLines(t, renderString(t, report, FormatTable, width))
+		if len(lines) != 2 {
+			t.Fatalf("width %d: esperava header + tarefa, obtive %d", width, len(lines))
+		}
+		for _, line := range lines {
+			if got := table.DisplayWidth(line); got != width {
+				t.Fatalf("width %d: linha com %d células: %q", width, got, line)
+			}
+			if strings.Contains(line, "\n") {
+				t.Fatalf("width %d: quebra interna na linha", width)
+			}
+		}
+		if !strings.HasSuffix(strings.TrimRight(lines[0], " "), "TÍTULO") {
+			t.Fatalf("width %d: título não é a última coluna: %q", width, lines[0])
+		}
+		columns, titleWidth := taskLayout(report.Tasks, width)
+		titleCell := checkColumnAlignment(t, lines[0], lines[1], columns)
+		trimmed := strings.TrimRight(titleCell, " ")
+		if table.DisplayWidth(title) > titleWidth {
+			if !strings.HasSuffix(trimmed, "…") {
+				t.Fatalf("width %d: título truncado deveria terminar em elipse: %q", width, trimmed)
+			}
+		} else if strings.HasSuffix(trimmed, "…") {
+			t.Fatalf("width %d: título que cabe não deveria ter elipse: %q", width, trimmed)
+		}
+	}
+}
+
+func TestRenderTableEmojiTruncationKeepsGraphemes(t *testing.T) {
+	titles := []string{
+		strings.Repeat("👍", 200),
+		strings.Repeat("👨‍👩‍👧", 50),
+		strings.Repeat("e\u0301", 200),
+	}
+	for _, title := range titles {
+		report := widthFixture()
+		report.Tasks[0].Title = title
+		for _, width := range []int{80, 120} {
+			lines := taskTableLines(t, renderString(t, report, FormatTable, width))
+			if len(lines) != 2 {
+				t.Fatalf("width %d: esperava header + tarefa, obtive %d", width, len(lines))
+			}
+			for _, line := range lines {
+				if got := table.DisplayWidth(line); got != width {
+					t.Fatalf("width %d: linha com %d células", width, got)
+				}
+			}
+			columns, _ := taskLayout(report.Tasks, width)
+			titleCell := strings.TrimRight(checkColumnAlignment(t, lines[0], lines[1], columns), " ")
+			if !utf8.ValidString(titleCell) {
+				t.Fatalf("width %d: célula inválida %q", width, titleCell)
+			}
+			if !strings.HasSuffix(titleCell, "…") {
+				t.Fatalf("width %d: título deveria ser truncado: %q", width, titleCell)
+			}
+			content := strings.TrimSuffix(titleCell, "…")
+			if !wholeGraphemePrefix(content, title) {
+				t.Fatalf("width %d: cluster cortado no título: %q", width, titleCell)
+			}
+		}
+	}
+}
+
+func TestRenderTableTitleBoundaries(t *testing.T) {
+	for _, width := range []int{120, 200} {
+		report := widthFixture()
+		_, titleWidth := taskLayout(report.Tasks, width)
+
+		exact := strings.Repeat("x", titleWidth)
+		report.Tasks[0].Title = exact
+		lines := taskTableLines(t, renderString(t, report, FormatTable, width))
+		if strings.Contains(strings.TrimRight(lines[1], " "), "…") {
+			t.Fatalf("width %d: título no limite não deveria ter elipse: %q", width, lines[1])
+		}
+		if got := table.DisplayWidth(lines[1]); got != width {
+			t.Fatalf("width %d: linha com %d células", width, got)
+		}
+
+		// Título CJK com largura exata de células.
+		cjk := strings.Repeat("漢", titleWidth/2)
+		if titleWidth%2 == 1 {
+			cjk += "x"
+		}
+		report.Tasks[0].Title = cjk
+		lines = taskTableLines(t, renderString(t, report, FormatTable, width))
+		if strings.Contains(strings.TrimRight(lines[1], " "), "…") {
+			t.Fatalf("width %d: título CJK no limite não deveria ter elipse: %q", width, lines[1])
+		}
+		if got := table.DisplayWidth(lines[1]); got != width {
+			t.Fatalf("width %d: linha CJK com %d células", width, got)
+		}
+
+		report.Tasks[0].Title = strings.Repeat("x", titleWidth+1)
+		lines = taskTableLines(t, renderString(t, report, FormatTable, width))
+		trimmed := strings.TrimRight(lines[1], " ")
+		if !strings.HasSuffix(trimmed, "…") {
+			t.Fatalf("width %d: título acima do limite deveria ter elipse: %q", width, lines[1])
+		}
+		if got := table.DisplayWidth(lines[1]); got != width {
+			t.Fatalf("width %d: linha com %d células", width, got)
+		}
 	}
 }
 
@@ -215,8 +420,8 @@ func TestRenderTableEmptyTasks(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("width %d: esperava só o header, obtive %d linhas", width, len(lines))
 		}
-		if got := table.RuneLen(lines[0]); got != width {
-			t.Fatalf("width %d: header com %d runas", width, got)
+		if got := table.DisplayWidth(lines[0]); got != width {
+			t.Fatalf("width %d: header com %d células", width, got)
 		}
 	}
 }
@@ -239,14 +444,17 @@ func TestRenderWithOptionsZeroWidthUses120(t *testing.T) {
 }
 
 func TestRenderNonTextFormatsIgnoreWidth(t *testing.T) {
-	report := sampleReport()
-	for _, format := range []Format{FormatJSON, FormatYAML, FormatMD, FormatHTML} {
-		base := renderString(t, report, format, 0)
-		if got := renderString(t, report, format, 80); got != base {
-			t.Fatalf("%s mudou com width 80", format)
-		}
-		if got := renderString(t, report, format, 200); got != base {
-			t.Fatalf("%s mudou com width 200", format)
+	for _, title := range []string{"título comum", "Proposta: aprovação 👍👇 漢字 👨‍👩‍👧"} {
+		report := sampleReport()
+		report.Tasks = []Task{{ID: "1", Status: "todo", Title: title}}
+		for _, format := range []Format{FormatJSON, FormatYAML, FormatMD, FormatHTML} {
+			base := renderString(t, report, format, 0)
+			if got := renderString(t, report, format, 80); got != base {
+				t.Fatalf("%s mudou com width 80", format)
+			}
+			if got := renderString(t, report, format, 200); got != base {
+				t.Fatalf("%s mudou com width 200", format)
+			}
 		}
 	}
 }
