@@ -79,13 +79,17 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 
 	if remote != "" {
 		if err := wt.Fetch(ctx, remote, baseRef); err != nil {
-			return p.failConflict(ctx, run, wt, state, fmt.Errorf("fetch da base %s: %w", baseRef, err))
+			return p.failConflict(ctx, run, wt, "", state, fmt.Errorf("fetch da base %s: %w", baseRef, err))
 		}
 	}
-	targetRef := remoteRef(run, baseRef)
-	conflicts, err := wt.Merge(ctx, targetRef)
+	oldHead, err := wt.Head(ctx)
 	if err != nil {
-		return p.failConflict(ctx, run, wt, state, fmt.Errorf("merge da base %s: %w", baseRef, err))
+		return p.failConflict(ctx, run, wt, "", state, err)
+	}
+	targetRef := remoteRef(run, baseRef)
+	conflicts, err := wt.MergeNoCommit(ctx, targetRef)
+	if err != nil {
+		return p.failConflict(ctx, run, wt, oldHead, state, fmt.Errorf("merge da base %s: %w", baseRef, err))
 	}
 	if len(conflicts) > 0 {
 		state.Files = append([]string(nil), conflicts...)
@@ -93,13 +97,25 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 		for _, file := range conflicts {
 			if protectedConflictPath(file) {
 				message := "conflito em arquivo de requisitos/spec/plano; decisão humana necessária: " + file
-				p.abortMerge(ctx, wt)
-				return p.failConflict(ctx, run, wt, state, errors.New(message))
+				return p.failConflict(ctx, run, wt, oldHead, state, errors.New(message))
 			}
 		}
-		handled, err := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, conflicts, state, budget, nil)
+		handled, err := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, conflicts, state, budget, nil)
 		if err != nil {
 			return handled, err
+		}
+	} else {
+		if err := wt.AlignSubmodules(ctx); err != nil {
+			return p.failConflict(ctx, run, wt, oldHead, state, fmt.Errorf("alinhando submódulos após merge da base %s: %w", baseRef, err))
+		}
+		merging, mergeErr := wt.HasMergeHead(ctx)
+		if mergeErr != nil {
+			return p.failConflict(ctx, run, wt, oldHead, state, mergeErr)
+		}
+		if merging {
+			if err := wt.CommitMerge(ctx); err != nil {
+				return p.failConflict(ctx, run, wt, oldHead, state, err)
+			}
 		}
 	}
 
@@ -118,6 +134,9 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 		return p.failConflictNoAbort(run, state, fmt.Errorf("testes deixaram alterações não commitadas; push bloqueado: %w", err))
 	}
 	if remote != "" {
+		if err := p.checkPushPins(ctx, run, wt, baseRef); err != nil {
+			return p.failConflictNoAbort(run, state, fmt.Errorf("push da resolução de conflito: %w", err))
+		}
 		if err := wt.Push(ctx); err != nil {
 			return p.failConflictNoAbort(run, state, fmt.Errorf("push da resolução de conflito: %w", err))
 		}
@@ -139,11 +158,11 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 	return true, nil
 }
 
-func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, baseRef string, conflicts []string, state *ConflictState, budget float64, onFail func(error) (bool, error)) (bool, error) {
+func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, baseRef, oldHead string, conflicts []string, state *ConflictState, budget float64, onFail func(error) (bool, error)) (bool, error) {
 	defaultFail := onFail == nil
 	if onFail == nil {
 		onFail = func(err error) (bool, error) {
-			return p.failConflict(ctx, run, wt, state, err)
+			return p.failConflict(ctx, run, wt, oldHead, state, err)
 		}
 	}
 	afterCommitFail := onFail
@@ -159,60 +178,60 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	data.ConflictRound = round
 	prompt, err := p.renderPrompt(run, "conflict-correct", data)
 	if err != nil {
-		p.abortMerge(ctx, wt)
-		return onFail(err)
+		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
 	engineName, model := p.engineFor(run, "correct")
 	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "conflict", engineName, model, prompt, budget)
 	if err != nil {
-		p.abortMerge(ctx, wt)
-		return onFail(err)
+		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
 	artifactPath := data.ConflictPath
 	if _, statErr := os.Stat(artifactPath); statErr != nil {
 		if !errors.Is(statErr, os.ErrNotExist) {
-			p.abortMerge(ctx, wt)
-			return onFail(statErr)
+			return failAfterReset(p, ctx, wt, oldHead, statErr, onFail)
 		}
 		if strings.TrimSpace(res.Output) == "" {
-			p.abortMerge(ctx, wt)
-			return onFail(fmt.Errorf("engine %s não gerou %s", engineName, filepath.Base(artifactPath)))
+			return failAfterReset(p, ctx, wt, oldHead, fmt.Errorf("engine %s não gerou %s", engineName, filepath.Base(artifactPath)), onFail)
 		}
 		p.writeWork(run, fmt.Sprintf("conflict-round-%d.md", round), res.Output+"\n")
 	}
 	verdict := parseConflictVerdict(p.readWork(run, fmt.Sprintf("conflict-round-%d.md", round)))
 	if verdict.Decision != "RESOLVED" {
 		p.writeWork(run, "conflict.md", "# Conflito de merge exige decisão\n\nDECISION: "+verdict.Decision+"\n\n"+verdict.Details+"\n\n## Arquivos\n\n```\n"+strings.Join(conflicts, "\n")+"\n```\n")
-		p.abortMerge(ctx, wt)
-		return onFail(errors.New("resolvedor não concluiu o conflito: " + verdict.Decision))
+		return failAfterReset(p, ctx, wt, oldHead, errors.New("resolvedor não concluiu o conflito: "+verdict.Decision), onFail)
 	}
 	for _, file := range conflicts {
-		data, err := os.ReadFile(filepath.Join(run.Worktree, file))
+		fullPath := filepath.Join(run.Worktree, file)
+		info, statErr := os.Stat(fullPath)
+		if statErr == nil && !info.Mode().IsRegular() {
+			// Caminhos de submódulo (gitlink) aparecem como diretório no
+			// worktree; a resolução do conflito é o ajuste do índice, sem
+			// marcadores de conflito textuais para verificar.
+			continue
+		}
+		data, err := os.ReadFile(fullPath)
 		if err != nil {
-			p.abortMerge(ctx, wt)
-			return onFail(err)
+			return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 		}
 		if hasConflictMarkers(string(data)) {
-			p.abortMerge(ctx, wt)
-			return onFail(fmt.Errorf("marcadores de conflito permanecem em %s", file))
+			return failAfterReset(p, ctx, wt, oldHead, fmt.Errorf("marcadores de conflito permanecem em %s", file), onFail)
 		}
 	}
 	if err := wt.Add(ctx, conflicts...); err != nil {
-		p.abortMerge(ctx, wt)
-		return onFail(err)
+		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
 	remaining, err := wt.ConflictFiles(ctx)
 	if err != nil {
-		p.abortMerge(ctx, wt)
-		return onFail(err)
+		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
 	if len(remaining) > 0 {
-		p.abortMerge(ctx, wt)
-		return onFail(fmt.Errorf("conflitos ainda não resolvidos em %s", strings.Join(remaining, ", ")))
+		return failAfterReset(p, ctx, wt, oldHead, fmt.Errorf("conflitos ainda não resolvidos em %s", strings.Join(remaining, ", ")), onFail)
 	}
-	if err := wt.CommitMerge(ctx); err != nil {
-		p.abortMerge(ctx, wt)
-		return onFail(err)
+	if err := wt.AlignSubmodules(ctx, conflicts...); err != nil {
+		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
+	}
+	if err := wt.CommitMerge(ctx, conflicts...); err != nil {
+		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
 	if err := wt.RequireClean(ctx); err != nil {
 		return afterCommitFail(fmt.Errorf("commit de merge deixou alterações não commitadas: %w", err))
@@ -222,9 +241,18 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	return true, nil
 }
 
+func failAfterReset(p *Pipeline, ctx context.Context, wt *worktree.Worktree, oldHead string, err error, onFail func(error) (bool, error)) (bool, error) {
+	if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
+		err = errors.Join(err, rbErr)
+	}
+	return onFail(err)
+}
+
 // failConflict aborta o merge em andamento (falhas pré-commit) e finaliza a run.
-func (p *Pipeline) failConflict(ctx context.Context, run *RunState, wt *worktree.Worktree, state *ConflictState, err error) (bool, error) {
-	p.abortMerge(ctx, wt)
+func (p *Pipeline) failConflict(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead string, state *ConflictState, err error) (bool, error) {
+	if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
+		err = errors.Join(err, rbErr)
+	}
 	return p.finishConflictFailure(run, state, err)
 }
 
@@ -251,6 +279,17 @@ func (p *Pipeline) abortMerge(ctx context.Context, wt *worktree.Worktree) {
 	if err := wt.AbortMerge(ctx); err != nil {
 		p.Log.Warn("falha ao abortar merge de conflito", "error", err)
 	}
+}
+
+func (p *Pipeline) abortMergeAndReset(ctx context.Context, wt *worktree.Worktree, oldHead string) error {
+	if wt == nil || strings.TrimSpace(oldHead) == "" {
+		return nil
+	}
+	if err := wt.AbortMergeAndReset(ctx, oldHead); err != nil {
+		p.Log.Warn("falha ao abortar merge e restaurar HEAD", "error", err)
+		return err
+	}
+	return nil
 }
 
 func protectedConflictPath(path string) bool {

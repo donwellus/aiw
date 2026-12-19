@@ -225,6 +225,9 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		if worktree.NormalizeRemote(wt.Remote) == "" {
 			return false, p.pauseCIFix(run, checkLabel, "codebase local sem remote; correção de CI exige remote", logText)
 		}
+		if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
+			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI bloqueado: "+err.Error(), logText)
+		}
 		if err := wt.Push(ctx); err != nil {
 			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI falhou: "+err.Error(), logText)
 		}
