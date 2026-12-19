@@ -112,6 +112,16 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.CIFixRound |
 | prompts.Data.Attachments |
 | prompts.Data.TestCommands |
+| prompts.Data.DiffIndex |
+| prompts.Data.DiffTotalBytes |
+| prompts.Data.DiffLimitBytes |
+| prompts.Data.DiffOmitted |
+| prompts.Data.ReviewPartNumber |
+| prompts.Data.ReviewPartTotal |
+| prompts.Data.ReviewPartFiles |
+| prompts.Data.TestLogTruncated |
+| prompts.Data.TestLogShownBytes |
+| prompts.Data.TestLogTotalBytes |
 
 Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
 .Task.Description e .Task.ExternalID.

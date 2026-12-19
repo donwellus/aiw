@@ -81,7 +81,12 @@ type Defaults struct {
 	// DrainTimeout é o prazo do drain do daemon. nil preserva os defaults
 	// distintos por caminho (stop/SIGINT 5m, restart 15m).
 	DrainTimeout *Duration `yaml:"drain_timeout"`
+	// ReviewMaxDiffBytes é o limite em bytes do diff inline na revisão.
+	// nil usa DefaultReviewMaxDiffBytes; valor explícito <= 0 falha em Validate.
+	ReviewMaxDiffBytes *int `yaml:"review_max_diff_bytes"`
 }
+
+const DefaultReviewMaxDiffBytes = 60000
 
 type GateMode string
 
@@ -400,6 +405,15 @@ func (d Defaults) DrainTimeoutValue() (time.Duration, bool) {
 		return 0, false
 	}
 	return d.DrainTimeout.Std(), true
+}
+
+// ReviewMaxDiffBytesValue devolve o limite efetivo de bytes do diff na revisão.
+// Ausente usa DefaultReviewMaxDiffBytes.
+func (d Defaults) ReviewMaxDiffBytesValue() int {
+	if d.ReviewMaxDiffBytes == nil {
+		return DefaultReviewMaxDiffBytes
+	}
+	return *d.ReviewMaxDiffBytes
 }
 
 // PRMetaValue normaliza delivery.pr_meta. Somente "agent" (case-insensitive,
@@ -1032,6 +1046,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("defaults.drain_timeout não pode exceder 1h (recebido %s)", value)
 		}
 	}
+	if c.Defaults.ReviewMaxDiffBytes != nil && *c.Defaults.ReviewMaxDiffBytes <= 0 {
+		return fmt.Errorf("defaults.review_max_diff_bytes precisa ser > 0 (recebido %d)", *c.Defaults.ReviewMaxDiffBytes)
+	}
 	if len(c.Sources) != 1 {
 		return fmt.Errorf("config inválida: esperava exatamente 1 source, encontrados %d", len(c.Sources))
 	}
@@ -1327,6 +1344,7 @@ defaults:
   interval: 1m
   claim_ttl: 2h
   # drain_timeout: 10m   # >0 e <=1h; stop/SIGINT 5m, restart 15m sem o campo
+  # review_max_diff_bytes: 60000   # >0; bytes do diff inline na revisão
 
 stages:
   intake:

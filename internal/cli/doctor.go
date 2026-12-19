@@ -89,6 +89,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintln(out, cleanupLastSummary(cfg))
 			fmt.Fprintln(out, deliveryPollSummary(cfg))
 			fmt.Fprintln(out, drainTimeoutSummary(cfg))
+			ok("%s", reviewMaxDiffBytesSummary(cfg))
 			if cfg.Cleanup.Force {
 				message := "cleanup.force=true: a automação pode remover worktrees sujos"
 				if !cfg.Cleanup.Enabled {
