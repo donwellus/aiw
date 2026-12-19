@@ -181,9 +181,24 @@ func (p *Pipeline) mergedMethod(run *RunState, status prStatus) string {
 
 // recordPRMerged centraliza a gravação do merge do PR e a emissão única de
 // delivery.merged/pr.merged. Não altera run.Status nem emite run.succeeded.
-func (p *Pipeline) recordPRMerged(run *RunState, status prStatus) (bool, error) {
+func (p *Pipeline) recordPRMerged(ctx context.Context, run *RunState, status prStatus) (bool, error) {
 	if run == nil {
 		return false, errors.New("recordPRMerged: run ausente")
+	}
+	if run.Stacked {
+		observed := strings.TrimSpace(status.BaseRefName)
+		if observed == "" && strings.TrimSpace(run.PRURL) != "" {
+			if reread, rereadErr := p.checkProvider().Checks(ctx, run); rereadErr == nil {
+				observed = strings.TrimSpace(reread.BaseRefName)
+				if status.BaseRefName == "" {
+					status.BaseRefName = reread.BaseRefName
+				}
+			}
+		}
+		expected := strings.TrimSpace(codebaseBaseBranch(ctx, p.Cfg, run))
+		if observed == "" || expected == "" || observed != expected {
+			return false, p.applyStackMismerge(ctx, run, observed)
+		}
 	}
 	method := p.mergedMethod(run, status)
 	delivery := p.ensurePRDelivery(run)
@@ -192,6 +207,7 @@ func (p *Pipeline) recordPRMerged(run *RunState, status prStatus) (bool, error) 
 			run.MergedAt = delivery.MergedAt
 			p.save(run, p.runDir(run))
 		}
+		p.reconcileStackAfterParentMerged(ctx, run, status)
 		return false, nil
 	}
 	now := time.Now().UTC()
@@ -211,6 +227,7 @@ func (p *Pipeline) recordPRMerged(run *RunState, status prStatus) (bool, error) 
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "delivery.merged", map[string]any{"pr_url": run.PRURL, "method": method})
 	appendEvent(p.runDir(run), "pr.merged", map[string]any{"pr_url": run.PRURL, "method": method})
+	p.reconcileStackAfterParentMerged(ctx, run, status)
 	p.mirror(run)
 	return true, nil
 }
@@ -261,6 +278,10 @@ func autoMergeRequestMethod(status prStatus) string {
 // validadas. Nunca executa merge direto: o único comando é
 // `gh pr merge <url> --auto --<method>`.
 func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status prStatus) (delegatedOutcome, error) {
+	if StackMergeLocked(run) {
+		reason := stackMergeBlockedReason(run)
+		return delegatedOutcome{Result: DeliveryPollChecksPending, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+	}
 	if status.AutoMergeRequest != nil {
 		// Host é a fonte de verdade: não repetir o comando.
 		method := firstNonEmpty(
@@ -293,10 +314,13 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 		reread, rereadErr := p.checkProvider().Checks(ctx, run)
 		if rereadErr == nil {
 			if strings.EqualFold(strings.TrimSpace(reread.State), "MERGED") {
-				if _, recordErr := p.recordPRMerged(run, reread); recordErr != nil {
+				if _, recordErr := p.recordPRMerged(ctx, run, reread); recordErr != nil {
 					return delegatedOutcome{}, recordErr
 				}
 				return delegatedOutcome{Merged: true, AutoMergeEnabled: true, Result: DeliveryPollMerged, Reason: "PR mergeado pelo host"}, nil
+			}
+			if strings.EqualFold(strings.TrimSpace(reread.State), "CLOSED") {
+				p.recordPRClosed(ctx, run, reread)
 			}
 			if reread.AutoMergeRequest != nil {
 				observed := firstNonEmpty(
@@ -322,10 +346,13 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 	// Releitura best-effort: o host pode mergear imediatamente após o --auto.
 	if reread, rereadErr := p.checkProvider().Checks(ctx, run); rereadErr == nil {
 		if strings.EqualFold(strings.TrimSpace(reread.State), "MERGED") {
-			if _, recordErr := p.recordPRMerged(run, reread); recordErr != nil {
+			if _, recordErr := p.recordPRMerged(ctx, run, reread); recordErr != nil {
 				return delegatedOutcome{}, recordErr
 			}
 			return delegatedOutcome{Merged: true, AutoMergeEnabled: true, Result: DeliveryPollMerged, Reason: "PR mergeado pelo host"}, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(reread.State), "CLOSED") {
+			p.recordPRClosed(ctx, run, reread)
 		}
 	}
 	return delegatedOutcome{AutoMergeEnabled: true, Result: DeliveryPollAutoMerge, Reason: "auto-merge armado"}, nil
@@ -335,7 +362,7 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 // metadado resolvido antes do commit/push (pr.md com precedência ou pr.json).
 func (p *Pipeline) deliverPR(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, wt *worktree.Worktree, meta *deliveryMetadata) error {
 	if p.deliveryMerged(run) {
-		_, err := p.recordPRMerged(run, prStatus{})
+		_, err := p.recordPRMerged(ctx, run, prStatus{})
 		return err
 	}
 	prExisted := p.prExists(run)
@@ -374,8 +401,11 @@ func (p *Pipeline) deliverPRDelegated(ctx context.Context, run *RunState, trace 
 			return err
 		}
 		if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
-			_, recordErr := p.recordPRMerged(run, status)
+			_, recordErr := p.recordPRMerged(ctx, run, status)
 			return recordErr
+		}
+		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+			p.recordPRClosed(ctx, run, status)
 		}
 		p.ensurePRReview(run)
 		return fmt.Errorf("%w: PR %s aguardando review (delegated)", ErrDeliveryPending, run.PRURL)
@@ -409,7 +439,7 @@ func (p *Pipeline) deliverPRManual(ctx context.Context, run *RunState, trace tel
 			return err
 		}
 		if out.Merged {
-			_, recordErr := p.recordPRMerged(run, out.Status)
+			_, recordErr := p.recordPRMerged(ctx, run, out.Status)
 			return recordErr
 		}
 	}

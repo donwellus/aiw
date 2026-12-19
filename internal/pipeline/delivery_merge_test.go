@@ -132,7 +132,7 @@ func TestRecordPRMergedIdempotent(t *testing.T) {
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
 
-	changed, err := p.recordPRMerged(run, prStatus{})
+	changed, err := p.recordPRMerged(context.Background(), run, prStatus{})
 	if err != nil || !changed {
 		t.Fatalf("recordPRMerged = %v, %v", changed, err)
 	}
@@ -142,7 +142,7 @@ func TestRecordPRMergedIdempotent(t *testing.T) {
 	if run.Status == "succeeded" {
 		t.Fatal("recordPRMerged não deve marcar a run como succeeded")
 	}
-	changed, err = p.recordPRMerged(run, prStatus{})
+	changed, err = p.recordPRMerged(context.Background(), run, prStatus{})
 	if err != nil || changed {
 		t.Fatalf("segunda chamada = %v, %v; esperado idempotente", changed, err)
 	}

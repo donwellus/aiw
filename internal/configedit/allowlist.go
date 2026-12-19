@@ -50,6 +50,10 @@ var defaultsFields = map[string]fieldKind{
 	"drain_timeout":     kindDuration,
 }
 
+var dependenciesFields = map[string]fieldKind{
+	"start_after": kindString,
+}
+
 var cleanupFields = map[string]fieldKind{
 	"enabled":       kindBool,
 	"on_success":    kindBool,
@@ -115,6 +119,11 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 	}
 	if len(parts) == 2 && parts[0] == "defaults" {
 		if kind, ok := defaultsFields[parts[1]]; ok {
+			return fieldSpec{path: trimmed, kind: kind}, nil
+		}
+	}
+	if len(parts) == 2 && parts[0] == "dependencies" {
+		if kind, ok := dependenciesFields[parts[1]]; ok {
 			return fieldSpec{path: trimmed, kind: kind}, nil
 		}
 	}
@@ -199,6 +208,9 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		s, ok := value.(string)
 		if !ok {
 			return nil, fmt.Errorf("%s: esperado texto", spec.path)
+		}
+		if spec.path == "dependencies.start_after" {
+			return config.NormalizeStartAfter(s)
 		}
 		return s, nil
 	case kindDuration:

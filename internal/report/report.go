@@ -64,6 +64,7 @@ type Task struct {
 	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
 	BaseCommit     string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
 	BaseBranch     string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
+	StackParent    *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
 	Network        *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
 	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
 	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
@@ -347,6 +348,7 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.BaseSync = run.BaseSync
 	row.BaseCommit = run.BaseCommit
 	row.BaseBranch = run.BaseBranch
+	row.StackParent = run.StackParent
 	row.Network = run.Network
 	if row.Title == "" {
 		row.Title = run.Task.Title

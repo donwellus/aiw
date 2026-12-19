@@ -214,7 +214,7 @@ aiw status                    # tarefas em andamento/abertas (inclui failed e bl
 - `aiw list` sem `--all` é a fila de entrada; `doing/`, `done/` e `failed/` ficam fora.
 - `--all` (fonte `folder`) mostra tudo com colunas `STATUS` e `LOCAL`.
 - Status vem do estado por tarefa; localização (`inbox/doing/done/failed`) serve de fallback para tarefas antigas sem registro.
-- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input/blocked/failed; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `failed` permanece visível até resume/rerun, cancel ou `close_issue`, **sem auto-retry**. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados; quando há `run.Error`, a coluna opcional `ERRO` mostra o erro da run se a largura permitir. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`. `aiw status <run-id>` detalha uma execução.
+- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input/blocked/failed; quando há `base_branch` ou `stack_parent` nas runs ativas, as colunas opcionais `BASE` e `PAI` (task/run do pai) aparecem se couberem na largura; para `blocked`/`needs_input` o motivo (`blocked_reason`/erro da run) aparece na coluna opcional `ERRO`; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `failed` permanece visível até resume/rerun, cancel ou `close_issue`, **sem auto-retry**. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados; quando há `run.Error`, a coluna opcional `ERRO` mostra o erro da run se a largura permitir. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`. `aiw status <run-id>` detalha uma execução.
 - Sem id, a célula `STATUS` recebe `¹`–`⁹` conforme a posição **global** da primeira operação `queued` da run na fila de controle e `*` para posição ≥10 ou indisponível; a numeração reflete a fila real, então pode começar em `²` ou ter lacunas quando há operações de runs fora da tabela ou sem run. A legenda `¹²³ = posição na fila de controle; * = enfileirada (posição indisponível)` só aparece quando alguma linha recebeu sufixo. Operações `running` não entram na numeração.
 - Tarefas na fila do `work`/daemon aparecem como `queued` e sobrevivem a um restart: o próximo ciclo as reencontra e processa.
 - `aiw runs` mostra só a run atual de cada tarefa; tarefas queued/todo não exibem a run cancelada antiga como atual. `aiw runs --all` inclui tentativas antigas e marca `SUPERSEDIDA POR`.
@@ -378,6 +378,27 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   automaticamente quando a dependência conclui (GitHub: run succeeded/PR
   mergeado; folder: `done_dir`/succeeded; Linear: `tasks.done_state` ou estado
   com `type: completed`, nunca `canceled`). O hold continua sendo pausa manual.
+- `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`) define
+  quando a dependente começa. Em `done`, a dependência precisa estar concluída
+  (comportamento original). Em `pr_open`, exige exatamente uma dependência
+  pendente com PR aberto (`OPEN`, `PRMerged=false`) na mesma source/codebase;
+  em `pr_approved`, exige também `reviewDecision=APPROVED` (a checagem vale só
+  para liberar: depois de iniciada a run segue empilhada até o pai mergear ou
+  fechar). Mais de uma dependência pendente, cross-source/codebase, ciclo,
+  ausência ou erro de leitura mantêm `blocked` com motivo específico.
+- A dependente empilhada nasce na branch head do PR pai (fetch obrigatório do
+  remote, `BaseBranch`/`BaseCommit` do head remoto, `stack_parent`/`stacked`) e
+  abre o PR com `--base` na branch do pai. Commits novos do pai são propagados
+  por merge `--no-ff` sem force-push (`sync_branch` com `stack:true`,
+  `stack.synced`) e o retarget idempotente para a base do pai (`stack.retargeted`)
+  acontece em todo ponto de detecção de merge/fechamento, não só no poll. Pai
+  `CLOSED` sem merge leva o filho a `needs_input` (`stack.parent_closed`); filho
+  mergeado na base errada (por exemplo na branch do pai) também vai a
+  `needs_input` com `stack_mismerged` sem concluir. Enquanto houver vínculo de
+  pilha (`stack_parent`/`stack_retarget_base`/`stack_sync_pending`) o AIW não
+  mergeia nem arma auto-merge do PR empilhado em nenhum `delivery.merge`;
+  conflitos de propagação param em `needs_input` com `base_sync=conflict`, sem
+  push parcial.
 - Antes de retomar runs pré-implementação, o AIW verifica se o worktree contém
   a base atual. Se estiver atrasado, faz fetch/merge da base, registra
   `base_sync` e continua sem intervenção humana. Conflitos em requisitos,
@@ -433,7 +454,7 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   faz o merge de `.claude/settings.json` (read-only em `allow`, writes em `ask`)
   e de `.mcp.json`; detalhes em [docs/claude.md](docs/claude.md). Os dois
   installs são client-only: não leem `.aiw/config.yaml` nem iniciam daemon.
-- Ainda não expostos: prioridade e notificações proativas; dependências são
+- Ainda não expostos: prioridade e notificações proativas; dependências empilhadas não cruzam source/codebase e só aceitam um único pai com PR aberto; dependências em geral são
   same-source.
 
 ### Review, correção e merge
@@ -968,7 +989,12 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
 - O apply **não** reinicia o daemon. Use `aiw daemon restart` ou
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
   em execução ainda usa o hash antigo.
-- Allowlist resumida: `delivery.*` operacional (exceto `delivery.mode`),
+- `config get`/`aiw_config_get` sempre mostram o valor efetivo de
+  `dependencies.start_after` (default `done` mesmo sem a chave no arquivo,
+  valor explícito normalizado em trim/minúsculas e o valor novo após `apply`);
+  valores fora de `done|pr_open|pr_approved` são rejeitados no load/parse e no
+  preview/apply.
+- Allowlist resumida: `dependencies.start_after`, `delivery.*` operacional (exceto `delivery.mode`),
   incluindo `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins) e
   `delivery.external_review_bot_commands` (mapa login→comando),

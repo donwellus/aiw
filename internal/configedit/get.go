@@ -3,6 +3,7 @@ package configedit
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -31,6 +32,10 @@ func Get(cfg *config.Config, store *state.Store) (Info, error) {
 		return Info{}, fmt.Errorf("config inválida: %w", err)
 	}
 	redactSecrets(raw)
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	injectEffectiveDependencies(raw, cfg)
 	state := readDaemonState(cfg)
 	var mtime time.Time
 	if fileInfo, statErr := os.Stat(path); statErr == nil {
@@ -46,6 +51,35 @@ func Get(cfg *config.Config, store *state.Store) (Info, error) {
 		RestartRequired:  restartRequired(state, hash, hash, mtime, false),
 		Warnings:         append([]string(nil), cfg.Warnings...),
 	}, nil
+}
+
+// injectEffectiveDependencies garante que raw["dependencies"] exiba o modo
+// efetivo de dependencies.start_after: valor explícito normalizado do disco
+// quando presente; default efetivo ("done") quando ausente/vazio. Preserva as
+// demais chaves cruas e não modifica segredos já redigidos.
+func injectEffectiveDependencies(raw map[string]any, cfg *config.Config) {
+	if raw == nil {
+		return
+	}
+	dependencies, ok := raw["dependencies"].(map[string]any)
+	if !ok {
+		dependencies = map[string]any{}
+		raw["dependencies"] = dependencies
+	}
+	effective := ""
+	if value, ok := dependencies["start_after"].(string); ok {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			effective = strings.ToLower(trimmed)
+		}
+	}
+	if effective == "" {
+		effective = "done"
+		if cfg != nil {
+			effective = cfg.Dependencies.StartAfterValue()
+		}
+	}
+	dependencies["start_after"] = effective
 }
 
 func redactSecrets(raw map[string]any) {

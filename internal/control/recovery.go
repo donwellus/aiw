@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -17,12 +18,36 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	enqueued := 0
+	runIDs := make([]string, 0)
+	seen := map[string]bool{}
 	for _, record := range state.LatestByID(store.All()) {
-		if record.Status != "needs_input" || record.RunID == "" {
+		if record.Status != "needs_input" || record.RunID == "" || seen[record.RunID] {
 			continue
 		}
-		run, err := pipeline.LoadRun(cfg, record.RunID)
+		seen[record.RunID] = true
+		runIDs = append(runIDs, record.RunID)
+	}
+	// Runs com marcador de pilha em needs_input pré-implementação também são
+	// recuperadas mesmo que o TaskRecord ainda não esteja reconciliado.
+	for _, run := range loadRunsSorted(cfg) {
+		if run == nil || run.Status != "needs_input" || !pipeline.IsPreImplementationStage(run.Stage) {
+			continue
+		}
+		if run.StackParent == nil && strings.TrimSpace(run.StackRetargetBase) == "" && !run.StackSyncPending {
+			continue
+		}
+		if seen[run.ID] {
+			continue
+		}
+		seen[run.ID] = true
+		runIDs = append(runIDs, run.ID)
+	}
+	enqueued := 0
+	for _, runID := range runIDs {
+		if err := ctx.Err(); err != nil {
+			return enqueued, err
+		}
+		run, err := pipeline.LoadRun(cfg, runID)
 		if err != nil {
 			continue
 		}

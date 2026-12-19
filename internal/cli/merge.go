@@ -34,8 +34,21 @@ func newMergeCommand(opts *rootOptions) *cobra.Command {
 			}
 			p := pipeline.NewWithPrompts(cfg, set)
 			defer closeTelemetry(p)
-			if _, err := p.MergeRun(context.Background(), run.ID); err != nil {
-				return err
+			unlock, ok, lockErr := pipeline.LockRunMutation(cfg, run)
+			if lockErr != nil {
+				return lockErr
+			}
+			if !ok {
+				return fmt.Errorf("run %s ocupada por outra operação; tente novamente", run.ID)
+			}
+			_, mergeErr := p.MergeRun(context.Background(), run.ID)
+			recErr := pipeline.ReconcileStackTaskRecords(cfg, store, run.ID)
+			unlock()
+			if recErr != nil && mergeErr == nil {
+				mergeErr = recErr
+			}
+			if mergeErr != nil {
+				return mergeErr
 			}
 			run, err = pipeline.LoadRun(cfg, run.ID)
 			if err != nil {

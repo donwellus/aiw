@@ -147,42 +147,53 @@ type NetworkState struct {
 	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
+type StackParentState struct {
+	TaskID string `json:"task_id"`
+	RunID  string `json:"run_id"`
+}
+
 type RunState struct {
-	ID               string               `json:"id"`
-	Task             source.Task          `json:"task"`
-	Source           string               `json:"source"`
-	Ref              source.Ref           `json:"ref"`
-	Repo             string               `json:"repo"`
-	Worktree         string               `json:"worktree"`
-	Branch           string               `json:"branch"`
-	BaseCommit       string               `json:"base_commit"`
-	BaseBranch       string               `json:"base_branch,omitempty"`
-	CodebaseRemote   string               `json:"codebase_remote,omitempty"`
-	CodebaseProvider string               `json:"codebase_provider,omitempty"`
-	CodebaseWarnings []string             `json:"codebase_warnings,omitempty"`
-	DeliveryMode     string               `json:"delivery_mode,omitempty"`
-	Status           string               `json:"status"`
-	Stage            string               `json:"stage"`
-	EngineOverride   string               `json:"engine_override,omitempty"`
-	CreatePR         bool                 `json:"create_pr,omitempty"`
-	Stages           []StageState         `json:"stages"`
-	Gates            map[string]string    `json:"gates"`
-	Usage            engine.Usage         `json:"usage"`
-	Artifacts        map[string]string    `json:"artifacts"`
-	PRURL            string               `json:"pr_url,omitempty"`
-	PRMerged         bool                 `json:"pr_merged,omitempty"`
-	MergedAt         time.Time            `json:"merged_at,omitempty"`
-	PRJSONRetry      *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
-	BaseSync         *BaseSyncState       `json:"base_sync,omitempty"`
-	BranchSync       *BranchSyncState     `json:"branch_sync,omitempty"`
-	Delivery         *DeliveryState       `json:"delivery,omitempty"`
-	ExternalReview   *ExternalReviewState `json:"external_review,omitempty"`
-	CIFix            *CIFixState          `json:"ci_fix,omitempty"`
-	Conflict         *ConflictState       `json:"conflict,omitempty"`
-	Network          *NetworkState        `json:"network,omitempty"`
-	Error            string               `json:"error,omitempty"`
-	CreatedAt        time.Time            `json:"created_at"`
-	UpdatedAt        time.Time            `json:"updated_at"`
+	ID                 string               `json:"id"`
+	Task               source.Task          `json:"task"`
+	Source             string               `json:"source"`
+	Ref                source.Ref           `json:"ref"`
+	Repo               string               `json:"repo"`
+	Worktree           string               `json:"worktree"`
+	Branch             string               `json:"branch"`
+	BaseCommit         string               `json:"base_commit"`
+	BaseBranch         string               `json:"base_branch,omitempty"`
+	CodebaseRemote     string               `json:"codebase_remote,omitempty"`
+	CodebaseProvider   string               `json:"codebase_provider,omitempty"`
+	CodebaseWarnings   []string             `json:"codebase_warnings,omitempty"`
+	DeliveryMode       string               `json:"delivery_mode,omitempty"`
+	Status             string               `json:"status"`
+	Stage              string               `json:"stage"`
+	EngineOverride     string               `json:"engine_override,omitempty"`
+	CreatePR           bool                 `json:"create_pr,omitempty"`
+	Stages             []StageState         `json:"stages"`
+	Gates              map[string]string    `json:"gates"`
+	Usage              engine.Usage         `json:"usage"`
+	Artifacts          map[string]string    `json:"artifacts"`
+	PRURL              string               `json:"pr_url,omitempty"`
+	PRMerged           bool                 `json:"pr_merged,omitempty"`
+	MergedAt           time.Time            `json:"merged_at,omitempty"`
+	PRJSONRetry        *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
+	BaseSync           *BaseSyncState       `json:"base_sync,omitempty"`
+	BranchSync         *BranchSyncState     `json:"branch_sync,omitempty"`
+	Delivery           *DeliveryState       `json:"delivery,omitempty"`
+	ExternalReview     *ExternalReviewState `json:"external_review,omitempty"`
+	CIFix              *CIFixState          `json:"ci_fix,omitempty"`
+	Conflict           *ConflictState       `json:"conflict,omitempty"`
+	Network            *NetworkState        `json:"network,omitempty"`
+	StackParent        *StackParentState    `json:"stack_parent,omitempty"`
+	Stacked            bool                 `json:"stacked,omitempty"`
+	StackRetargetBase  string               `json:"stack_retarget_base,omitempty"`
+	StackSyncPending   bool                 `json:"stack_sync_pending,omitempty"`
+	StackResumePending bool                 `json:"stack_resume_pending,omitempty"`
+	StackMismerged     bool                 `json:"stack_mismerged,omitempty"`
+	Error              string               `json:"error,omitempty"`
+	CreatedAt          time.Time            `json:"created_at"`
+	UpdatedAt          time.Time            `json:"updated_at"`
 }
 
 var stageOrder = []string{"intake", "requirements", "architect", "implement", "test", "review", "deliver"}

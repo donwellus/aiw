@@ -293,7 +293,7 @@ aiw_daemon_restart {confirm: true}
   fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
-- Allowlist: `delivery.*` operacional (exceto `delivery.mode`), incluindo
+- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.*` operacional (exceto `delivery.mode`), incluindo
   `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
   de bots de review) e `delivery.external_review_bot_commands` (mapa
@@ -547,6 +547,30 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - Cada fatia tem critérios de aceite próprios e dependências declaradas?
 - O contexto comum é referenciado, não copiado como escopo executável?
 - Na dúvida entre uma issue coesa e várias, mantenha uma issue.
+
+## Dependências e pilha (`dependencies.start_after`)
+
+- `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`):
+  em `done` a dependência precisa estar concluída; em `pr_open`, uma única
+  dependência pendente com PR aberto (`OPEN`, `PRMerged=false`) na mesma
+  source/codebase libera a dependente empilhada na branch head do PR pai; em
+  `pr_approved`, exige também `reviewDecision=APPROVED` na liberação (depois de
+  iniciada, perder aprovação no pai não desempilha). Mais de uma dependência
+  pendente, cross-source/codebase, ciclo/ausência ou erro de leitura mantêm o
+  bloqueio com motivo específico em `blocked`.
+- A dependente empilhada (`stack_parent`/`stacked`) recebe commits do pai por
+  merge `--no-ff` sem force-push (`sync_branch` com `stack:true`,
+  `stack.synced`) e, quando o pai mergeia, é retargetada para a base do pai
+  (`stack.retargeted`) e sincronizada. Todo merge/fechamento é detectado
+  centralmente, não só no poll; pai `CLOSED` sem merge deixa o filho
+  `needs_input` (`stack.parent_closed`) e filho mergeado na base errada vai a
+  `needs_input` (`stack_mismerged`, sem concluir).
+- **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
+  `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
+  `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
+  poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
+  Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
+  push parcial; o daemon não reenfileira para o mesmo alvo.
 
 ## Segurança
 

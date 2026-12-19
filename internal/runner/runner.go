@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -347,7 +348,36 @@ func (r *Runner) Execute(ctx context.Context, req Request) (out Outcome) {
 	if src != nil {
 		r.applyWriteBack(ctx, src, req.Ref, req.Task.ExternalID, out.Status, result != nil, runErr)
 	}
+	r.reconcileStackTaskRecords(out.RunID)
 	return out
+}
+
+func (r *Runner) reconcileStackTaskRecords(targetRunID string) {
+	if r == nil || r.store == nil || strings.TrimSpace(targetRunID) == "" {
+		return
+	}
+	reconcile := func(run *pipeline.RunState) {
+		if err := pipeline.ReconcileRunTaskRecord(r.store, run); err != nil {
+			r.warn("falha ao reconciliar estado de tarefa da pilha", "run_id", run.ID, "error", err)
+		}
+	}
+	if run, err := pipeline.LoadRun(r.cfg, targetRunID); err == nil {
+		reconcile(run)
+	}
+	entries, err := os.ReadDir(r.cfg.RunsDir())
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		run, err := pipeline.LoadRun(r.cfg, entry.Name())
+		if err != nil || run == nil || run.StackParent == nil || run.StackParent.RunID != targetRunID {
+			continue
+		}
+		reconcile(run)
+	}
 }
 
 func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options) (Outcome, error) {
@@ -510,6 +540,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 	if src != nil {
 		r.applyWriteBack(ctx, src, run.Ref, run.Task.ExternalID, out.Status, result != nil, runErr)
 	}
+	r.reconcileStackTaskRecords(run.ID)
 	return out, runErr
 }
 

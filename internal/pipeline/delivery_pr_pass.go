@@ -97,6 +97,9 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		out.Reason = "PR mergeado pelo host"
 		return out, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+		p.recordPRClosed(ctx, run, status)
+	}
 	if state := strings.TrimSpace(status.State); state != "" && !strings.EqualFold(state, "OPEN") {
 		out.Result = DeliveryPollClosed
 		out.Reason = "PR está " + state
@@ -231,6 +234,12 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return out, nil
 	}
 	if ready {
+		if StackMergeLocked(run) {
+			out.Ready = false
+			out.Result = DeliveryPollChecksPending
+			out.Reason = stackMergeBlockedReason(run)
+			return out, nil
+		}
 		out.Ready = true
 		out.Result = DeliveryPollAutoMerge
 		return out, nil
@@ -254,7 +263,7 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 		return delegatedOutcome{}, err
 	}
 	if out.Merged {
-		if _, err := p.recordPRMerged(run, out.Status); err != nil {
+		if _, err := p.recordPRMerged(ctx, run, out.Status); err != nil {
 			return delegatedOutcome{}, err
 		}
 		return delegatedOutcome{Merged: true, Result: DeliveryPollMerged, Reason: "PR mergeado pelo host"}, nil
@@ -268,6 +277,11 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 			reason = "nova passagem necessária"
 		}
 		return delegatedOutcome{Result: DeliveryPollChanged, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+	}
+	if StackMergeLocked(run) && (out.Ready || out.AlreadyArmed) {
+		p.ensurePRReview(run)
+		reason := stackMergeBlockedReason(run)
+		return delegatedOutcome{Result: DeliveryPollChecksPending, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 	}
 	if out.AlreadyArmed && out.Ready {
 		return p.enableAutoMerge(ctx, run, out.Status)

@@ -16,9 +16,23 @@ import (
 )
 
 type Candidate struct {
-	Task *source.Task
-	Ref  source.Ref
-	Repo string
+	Task  *source.Task
+	Ref   source.Ref
+	Repo  string
+	Stack *dependency.StackDecision
+}
+
+// PipelineStack converte a decisão do resolver de dependências para o request
+// de empilhamento do pipeline (nil quando não há pilha).
+func PipelineStack(decision *dependency.StackDecision) *pipeline.StackRequest {
+	if decision == nil {
+		return nil
+	}
+	return &pipeline.StackRequest{
+		ParentTaskID: decision.ParentTaskID,
+		ParentRunID:  decision.ParentRunID,
+		ParentBranch: decision.ParentBranch,
+	}
 }
 
 func (r *Runner) MarkQueued(candidates []Candidate) error {
@@ -203,7 +217,11 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			})
 			continue
 		}
-		dependencyResult := resolver.Evaluate(ctx, tasks, task)
+		sourceName := task.Source
+		if sourceName == "" {
+			sourceName = src.Name()
+		}
+		dependencyResult := resolver.EvaluateScoped(ctx, tasks, task, dependency.Scope{Source: sourceName, Repo: repo})
 		if dependencyResult.Blocked {
 			if err := r.markBlocked(task, dependencyResult); err != nil {
 				r.pipe.Log.Warn("falha ao registrar bloqueio", "task", task.ExternalID, "error", err)
@@ -223,7 +241,7 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 		if maxTasks > 0 && len(candidates) >= maxTasks {
 			continue
 		}
-		candidates = append(candidates, Candidate{Task: task, Ref: item.ref, Repo: repo})
+		candidates = append(candidates, Candidate{Task: task, Ref: item.ref, Repo: repo, Stack: dependencyResult.Stack})
 	}
 	return candidates, skips, nil
 }

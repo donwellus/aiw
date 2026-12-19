@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/dependency"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
@@ -42,8 +43,9 @@ func (s *Server) syncDependencies(ctx context.Context, src source.Source, source
 		target.ClaimKey = current.Key
 	}
 
-	result := dependency.New(s.cfg, s.store, src).Evaluate(
-		ctx, map[string]*source.Task{issueID: target}, target)
+	result := dependency.New(s.cfg, s.store, src).EvaluateScoped(
+		ctx, map[string]*source.Task{issueID: target}, target,
+		dependency.Scope{Source: sourceName, Repo: codebase.SelectPath(s.cfg, "")})
 
 	record := applyDependencyResult(current, result, deps, fetched, sourceName, issueID)
 	if found && sameTaskRecord(current, record) {

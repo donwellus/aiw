@@ -482,6 +482,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				} else if recovered > 0 {
 					fmt.Fprintf(logOut, "[daemon] %d recuperação(ões) de base enfileirada(s)\n", recovered)
 				}
+				if propagated, stackErr := control.EnqueueStackPropagations(ctx, cfg, store, ops); stackErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: propagação de pilha: %v\n", stackErr)
+				} else if propagated > 0 {
+					fmt.Fprintf(logOut, "[daemon] %d propagação(ões) de pilha enfileirada(s)\n", propagated)
+				}
 				candidates, skips, collectErr := run.Collect(ctx, src, filter, repoFlag, force, maxTasks)
 				if collectErr != nil {
 					if ctx.Err() != nil {
@@ -537,6 +542,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 							Drain:            drain.drain,
 							DrainFile:        true,
 						},
+					}
+					if candidate.Stack != nil {
+						job.Options.Stack = runner.PipelineStack(candidate.Stack)
 					}
 					scheduledMu.Lock()
 					scheduled[key] = true
