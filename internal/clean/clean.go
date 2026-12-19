@@ -470,7 +470,10 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 			if opts.DryRun {
 				action.WorktreeAction = "remove"
 			} else {
-				if err := wt.Remove(ctx, opts.Force); err != nil {
+				// A remoção técnica é sempre forçada para permitir submódulos e
+				// diretórios somente leitura; o portão de segurança é o status
+				// validado acima (e opts.Force para worktree suja).
+				if err := wt.Remove(ctx, true); err != nil {
 					action.Error = err.Error()
 					action.WorktreeAction = "skip"
 					action.BranchAction = "skip"
