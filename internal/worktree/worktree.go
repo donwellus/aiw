@@ -1410,10 +1410,7 @@ func resolveSubmoduleURL(ctx context.Context, parentDir, rawURL string) (string,
 		baseRef.Path = strings.TrimSuffix(dir, "/") + "/"
 		return baseRef.ResolveReference(ref).String(), nil
 	}
-	basePath := base
-	if strings.HasPrefix(basePath, "file://") {
-		basePath = strings.TrimPrefix(basePath, "file://")
-	}
+	basePath := strings.TrimPrefix(base, "file://")
 	dir := filepath.Dir(basePath)
 	joined := filepath.Clean(filepath.Join(dir, filepath.FromSlash(rawURL)))
 	return joined, nil

@@ -272,15 +272,6 @@ func (p *Pipeline) finishConflictFailure(run *RunState, state *ConflictState, er
 	return true, fmt.Errorf("%w: conflito de merge: %v", ErrDeliveryPending, err)
 }
 
-func (p *Pipeline) abortMerge(ctx context.Context, wt *worktree.Worktree) {
-	if wt == nil {
-		return
-	}
-	if err := wt.AbortMerge(ctx); err != nil {
-		p.Log.Warn("falha ao abortar merge de conflito", "error", err)
-	}
-}
-
 func (p *Pipeline) abortMergeAndReset(ctx context.Context, wt *worktree.Worktree, oldHead string) error {
 	if wt == nil || strings.TrimSpace(oldHead) == "" {
 		return nil
