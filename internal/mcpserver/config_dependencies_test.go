@@ -11,7 +11,7 @@ import (
 
 func TestMCPConfigGetDependenciesStartAfter(t *testing.T) {
 	// default sem a chave
-	server, cfg := newConfigTestServer(t, false, mcpConfigBase)
+	server, _ := newConfigTestServer(t, false, mcpConfigBase)
 	result := callToolResponse(t, server, "config_get", `{}`)
 	if deps, ok := result["config"].(map[string]any)["dependencies"].(map[string]any); !ok || deps["start_after"] != "done" {
 		t.Fatalf("config_get default = %#v", result["config"])
@@ -24,7 +24,7 @@ func TestMCPConfigGetDependenciesStartAfter(t *testing.T) {
 	}
 
 	// preview + apply e config_get subsequente com cfg em memória desatualizado
-	server, cfg = newConfigTestServer(t, true, mcpConfigBase)
+	server, _ = newConfigTestServer(t, true, mcpConfigBase)
 	preview := callToolResponse(t, server, "config_preview", `{"set":{"dependencies.start_after":"PR_OPEN"}}`)
 	previewID, _ := preview["preview_id"].(string)
 	if !strings.HasPrefix(previewID, "cp-") {
@@ -38,7 +38,6 @@ func TestMCPConfigGetDependenciesStartAfter(t *testing.T) {
 	if deps, ok := result["config"].(map[string]any)["dependencies"].(map[string]any); !ok || deps["start_after"] != "pr_open" {
 		t.Fatalf("config_get pós-apply = %#v", result["config"])
 	}
-	_ = cfg
 }
 
 func TestMCPSituationAndRunShowStackFields(t *testing.T) {

@@ -3,13 +3,13 @@ package control
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/worktree"
-	"strings"
 )
 
 const maxBaseSyncAttempts = 3
