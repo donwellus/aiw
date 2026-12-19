@@ -299,7 +299,7 @@ aiw_daemon_restart {confirm: true}
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
   de bots de review) e `delivery.external_review_bot_commands` (mapa
   login→comando de re-review),
-  `defaults.workers/budget_usd/timeout/drain_timeout/max_*/claim_ttl`,
+  `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
 - Negados: `engines.*` (incluindo MCP/headers/segredos), `telemetry.*`,

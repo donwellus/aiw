@@ -41,14 +41,15 @@ var deliveryFields = map[string]fieldKind{
 }
 
 var defaultsFields = map[string]fieldKind{
-	"workers":           kindInt,
-	"budget_usd":        kindNumber,
-	"timeout":           kindDuration,
-	"max_test_retries":  kindInt,
-	"max_review_rounds": kindInt,
-	"max_gate_rounds":   kindInt,
-	"claim_ttl":         kindDuration,
-	"drain_timeout":     kindDuration,
+	"workers":               kindInt,
+	"budget_usd":            kindNumber,
+	"timeout":               kindDuration,
+	"max_test_retries":      kindInt,
+	"max_review_rounds":     kindInt,
+	"max_gate_rounds":       kindInt,
+	"claim_ttl":             kindDuration,
+	"drain_timeout":         kindDuration,
+	"review_max_diff_bytes": kindInt,
 }
 
 var dependenciesFields = map[string]fieldKind{

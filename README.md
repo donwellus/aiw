@@ -847,6 +847,7 @@ defaults:
   control_workers: 1
   claim_ttl: 2h
   # drain_timeout: 10m   # >0 e <=1h; stop/SIGINT 5m, restart 15m sem o campo
+  # review_max_diff_bytes: 60000   # >0; bytes do diff inline na revisão
 
 stages:
   intake:       {engine: claude}
@@ -1000,7 +1001,7 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   incluindo `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins) e
   `delivery.external_review_bot_commands` (mapa login→comando),
-  `defaults.workers/budget_usd/timeout/drain_timeout/max_*`/`claim_ttl`,
+  `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` (o gate de processo `size` não é configurável em `workspace.gates`; decorre de `delivery.max_added_lines`) e
   `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`,

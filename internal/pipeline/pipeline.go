@@ -1626,40 +1626,116 @@ func (p *Pipeline) correctWithFeedback(ctx context.Context, run *RunState, trace
 }
 
 func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry.Trace, testLog string, round int, budget float64) (string, error) {
-	data := p.promptData(run)
-	data.TestLog = truncateForPrompt(testLog, 30000)
-	data.Diff = truncateForPrompt(p.readWork(run, "diff.patch"), 60000)
-	data.ReviewRound = round
-	if round > 0 {
-		data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
-	}
-	prompt, err := p.renderPrompt(run, "review", data)
-	if err != nil {
-		return "", err
-	}
+	diff := p.readWork(run, "diff.patch")
+	limit := p.Cfg.Defaults.ReviewMaxDiffBytesValue()
+	files := sortDiffFiles(parseDiffFiles(diff))
 	engineName, model := p.engineFor(run, "review")
-	res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
+
+	baseData := func() prompts.Data {
+		data := p.promptData(run)
+		applyReviewTestLog(&data, testLog)
+		data.ReviewRound = round
+		if round > 0 {
+			data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
+		}
+		data.DiffTotalBytes = len(diff)
+		data.DiffLimitBytes = limit
+		return data
+	}
+
+	if len(diff) <= limit {
+		data := baseData()
+		data.Diff = diff
+		data.DiffOmitted = false
+		prompt, err := p.renderPrompt(run, "review", data)
+		if err != nil {
+			return "", err
+		}
+		if err := p.removeReviewArtifact(run, "review.md"); err != nil {
+			return "", err
+		}
+		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
+		if err != nil {
+			return "", err
+		}
+		p.writeWork(run, "review.output.md", res.Output+"\n")
+		engineContent, err := p.finalizeReviewArtifact(run, "review.md", res.Output, engineName)
+		if err != nil {
+			return "", err
+		}
+		var coverage string
+		if len(files) == 0 {
+			coverage, err = renderCoverageTable(files, nil)
+		} else {
+			paths := make([]string, 0, len(files))
+			for _, f := range files {
+				paths = append(paths, f.Path)
+			}
+			coverage, err = renderCoverageTable(files, []reviewPart{{Number: 1, Files: paths}})
+		}
+		if err != nil {
+			return "", err
+		}
+		final := assembleReviewFinal(engineContent, coverage)
+		p.writeWork(run, "review.md", final)
+		p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
+		p.mirror(run)
+		return final, nil
+	}
+
+	parts := partitionReviewParts(files, limit)
+	if len(files) == 0 || len(parts) == 0 {
+		return "", errors.New("diff acima do limite sem seções de arquivo parseáveis para revisão por partes")
+	}
+	index := formatDiffIndex(files)
+	partContents := make([]string, 0, len(parts))
+	for _, part := range parts {
+		data := baseData()
+		data.Diff = ""
+		data.DiffOmitted = true
+		data.DiffIndex = index
+		data.ReviewPartNumber = part.Number
+		data.ReviewPartTotal = len(parts)
+		data.ReviewPartFiles = append([]string(nil), part.Files...)
+		partName := fmt.Sprintf("review-part-%d.md", part.Number)
+		data.ReviewPath = p.workArtifact(run, partName)
+		prompt, err := p.renderPrompt(run, "review", data)
+		if err != nil {
+			return "", err
+		}
+		if err := p.removeReviewArtifact(run, partName); err != nil {
+			return "", err
+		}
+		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
+		if err != nil {
+			return "", err
+		}
+		p.writeWork(run, fmt.Sprintf("review-part-%d.output.md", part.Number), res.Output+"\n")
+		content, err := p.finalizeReviewArtifact(run, partName, res.Output, engineName)
+		if err != nil {
+			return "", err
+		}
+		partContents = append(partContents, content)
+		p.mirror(run)
+	}
+
+	var blockers []string
+	for _, content := range partContents {
+		blockers = append(blockers, parseBlocking(content)...)
+	}
+	baseBody := "APROVADO"
+	if len(blockers) > 0 {
+		baseBody = strings.Join(blockers, "\n")
+	}
+	coverage, err := renderCoverageTable(files, parts)
 	if err != nil {
 		return "", err
 	}
-	p.writeWork(run, "review.output.md", res.Output+"\n")
-	artifactPath := p.workArtifact(run, "review.md")
-	if _, statErr := os.Stat(artifactPath); statErr != nil {
-		if !errors.Is(statErr, os.ErrNotExist) {
-			return "", statErr
-		}
-		if strings.TrimSpace(res.Output) == "" {
-			return "", errors.New("revisão vazia: engine não gerou review.md nem retornou saída")
-		}
-		p.writeWork(run, "review.md", res.Output+"\n")
-	}
-	review := p.readWork(run, "review.md")
-	if strings.TrimSpace(review) == "" {
-		return "", errors.New("revisão vazia")
-	}
-	p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), review+"\n")
+	final := assembleReviewFinal(baseBody, coverage)
+	p.writeWork(run, "review.md", final)
+	p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 	p.mirror(run)
-	return review, nil
+	return final, nil
 }
 
 func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {
