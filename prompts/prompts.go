@@ -57,4 +57,5 @@ type Data struct {
 	CIFixRound       int
 	Attachments      []string
 	TestCommands     []string
+	MaxAddedLines    int
 }

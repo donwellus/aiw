@@ -68,6 +68,18 @@ RISK: LOW
 		}
 		return Result{Output: "DECISION: APPROVED\n"}, nil
 	case "plan-validator":
+		if strings.Contains(strings.ToLower(req.Prompt), "validator-splits") {
+			return Result{Output: `DECISION: SPLIT
+ESTIMATE: 1800
+BLOCKING: estimativa de 1800 linhas adicionadas sem testes excede o limite de 1000
+SPLIT:
+PART P1: Base do recurso
+  ESCOPO: Implementar a base do recurso
+PART P2: Integração
+  ESCOPO: Integrar a base ao fluxo
+  DEPENDS_ON: P1
+`}, nil
+		}
 		return Result{Output: "DECISION: APPROVED\n"}, nil
 	case "requirements":
 		return Result{Output: "# Spec (fake)\n\n## Contexto\n\nGerado pelo engine fake para validar o pipeline.\n\n## Critérios de aceite\n\n- Pipeline executa todos os estágios.\n"}, nil
