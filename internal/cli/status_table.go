@@ -148,30 +148,30 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 
 func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	columns := []statusColumn{
-		{Header: "TAREFA", Width: 6, Value: func(row statusRow) string { return row.ID }},
-		{Header: "STATUS", Width: 8, Value: func(row statusRow) string { return statusCellValue(row) }},
-		{Header: "ESTÁGIO", Width: 9, Value: func(row statusRow) string { return formatStatusStage(row) }},
-		{Header: "CUSTO", Width: 10, Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
+		{Header: "TAREFA", Value: func(row statusRow) string { return row.ID }},
+		{Header: "STATUS", Value: func(row statusRow) string { return statusCellValue(row) }},
+		{Header: "ESTÁGIO", Value: func(row statusRow) string { return formatStatusStage(row) }},
+		{Header: "CUSTO", Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
 	}
 	table.MeasureColumns(columns, rows)
 	optional := make([]statusColumn, 0, 8)
 	if statusHasDependencies(rows) {
-		optional = append(optional, statusColumn{Header: "DEPS", Optional: "deps", Width: 4, Value: func(row statusRow) string { return row.DependsOn }})
+		optional = append(optional, statusColumn{Header: "DEPS", Optional: "deps", Value: func(row statusRow) string { return row.DependsOn }})
 	}
 	if statusHasAuthor(rows) {
-		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Width: 6, Value: func(row statusRow) string { return statusCell(row.Author) }})
+		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Value: func(row statusRow) string { return statusCell(row.Author) }})
 	}
 	if statusHasApprovalReason(rows) {
-		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
+		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
 	if statusHasError(rows) {
-		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
+		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
 	}
 	optional = append(optional,
-		statusColumn{Header: "RUN", Optional: "run", Width: 34, Value: func(row statusRow) string { return row.RunID }},
-		statusColumn{Header: "PR", Optional: "pr", Width: 6, Value: func(row statusRow) string { return statusCell(row.PR) }},
-		statusColumn{Header: "FONTE", Optional: "source", Width: 8, Value: func(row statusRow) string { return row.Source }},
-		statusColumn{Header: "ATUALIZADO", Optional: "updated", Width: 16, Value: func(row statusRow) string {
+		statusColumn{Header: "RUN", Optional: "run", Value: func(row statusRow) string { return row.RunID }},
+		statusColumn{Header: "PR", Optional: "pr", Value: func(row statusRow) string { return statusCell(row.PR) }},
+		statusColumn{Header: "FONTE", Optional: "source", Value: func(row statusRow) string { return row.Source }},
+		statusColumn{Header: "ATUALIZADO", Optional: "updated", Value: func(row statusRow) string {
 			if row.UpdatedAt.IsZero() {
 				return "-"
 			}
