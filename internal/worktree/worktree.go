@@ -807,6 +807,7 @@ func (w *Worktree) Remove(ctx context.Context, force bool) error {
 	}
 	args := []string{"worktree", "remove"}
 	if force {
+		makeTreeWritable(w.Path)
 		args = append(args, "--force")
 	}
 	args = append(args, w.Path)
@@ -817,8 +818,93 @@ func (w *Worktree) Remove(ctx context.Context, force bool) error {
 		if _, statErr := os.Stat(w.Path); os.IsNotExist(statErr) {
 			return nil
 		}
+		if _, statErr := os.Stat(w.Path); statErr == nil {
+			if orphan, listErr := w.isOrphanedDir(ctx); listErr == nil && orphan {
+				abs := w.Path
+				if resolved, absErr := filepath.Abs(w.Path); absErr == nil {
+					abs = resolved
+				}
+				return fmt.Errorf("worktree removida do git, mas diretório ficou órfão em %s: %w", abs, err)
+			}
+		}
 	}
 	return err
+}
+
+// makeTreeWritable adiciona o bit de escrita do usuário (u+w) a diretórios e
+// arquivos regulares sob root, preservando os demais bits e sem seguir
+// symlinks. Erros individuais são ignorados (best-effort).
+func makeTreeWritable(root string) {
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil
+		}
+		mode := info.Mode().Perm()
+		if mode&0o200 != 0 {
+			return nil
+		}
+		_ = os.Chmod(path, mode|0o200)
+		return nil
+	})
+}
+
+// isOrphanedDir informa se w.Path existe mas não está mais registrado em
+// git worktree list --porcelain do repositório.
+func (w *Worktree) isOrphanedDir(ctx context.Context) (bool, error) {
+	out, err := git(ctx, w.Repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	target := w.Path
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "worktree ") {
+			continue
+		}
+		listed := strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		if sameWorktreePath(listed, target) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func sameWorktreePath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && filepath.Clean(absA) == filepath.Clean(absB) {
+		return true
+	}
+	canonA := canonicalWorktreePath(a, absA, errA)
+	canonB := canonicalWorktreePath(b, absB, errB)
+	return canonA != "" && canonA == canonB
+}
+
+func canonicalWorktreePath(original, abs string, absErr error) string {
+	candidates := []string{}
+	if absErr == nil {
+		candidates = append(candidates, abs)
+	}
+	candidates = append(candidates, original)
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(candidate)
+	}
+	return ""
 }
 
 func BranchExists(ctx context.Context, repo, branch string) (bool, error) {
