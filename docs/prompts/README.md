@@ -107,6 +107,7 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.CIFixRound |
 | prompts.Data.Attachments |
 | prompts.Data.TestCommands |
+| prompts.Data.MaxAddedLines |
 | prompts.Data.DiffIndex |
 | prompts.Data.DiffTotalBytes |
 | prompts.Data.DiffLimitBytes |

@@ -57,6 +57,7 @@ type Data struct {
 	CIFixRound        int
 	Attachments       []string
 	TestCommands      []string
+	MaxAddedLines     int
 	DiffIndex         string
 	DiffTotalBytes    int
 	DiffLimitBytes    int

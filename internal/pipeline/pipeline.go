@@ -1072,13 +1072,17 @@ func (p *Pipeline) runValidatedStage(ctx context.Context, run *RunState, trace t
 		if err := p.runArtifactStage(ctx, run, trace, stage, artifact, budget, feedback); err != nil {
 			return err
 		}
-		approved, blockers, err := p.runValidator(ctx, run, trace, stage, validator, budget)
+		decision, err := p.runValidator(ctx, run, trace, stage, validator, budget)
 		if err != nil {
 			return err
 		}
-		if approved {
+		if decision.Kind == validatorApproved {
 			return p.gate(ctx, run, gateName, trace, opts.AutoApprove)
 		}
+		if decision.Kind == validatorSplit {
+			return p.escalateSplitDecision(run, trace, stage, gateName, validator, decision)
+		}
+		blockers := decision.Blockers
 		feedback = strings.Join(blockers, "\n")
 		if strings.TrimSpace(feedback) == "" {
 			feedback = "validador rejeitou o artefato sem lista de bloqueios"
@@ -1097,59 +1101,274 @@ func (p *Pipeline) runValidatedStage(ctx context.Context, run *RunState, trace t
 	return fmt.Errorf("%w: %s não passou na validação após %d tentativa(s); aprove manualmente", ErrPaused, artifact, attempts)
 }
 
-func (p *Pipeline) runValidator(ctx context.Context, run *RunState, trace telemetry.Trace, targetStage, validator string, budget float64) (bool, []string, error) {
+func (p *Pipeline) runValidator(ctx context.Context, run *RunState, trace telemetry.Trace, targetStage, validator string, budget float64) (validatorDecision, error) {
 	data := p.promptData(run)
 	prompt, err := p.renderPrompt(run, validator, data)
 	if err != nil {
-		return false, nil, err
+		return validatorDecision{}, err
 	}
 	engineName, model := p.engineFor(run, targetStage)
 	res, err := p.callEngineNamed(ctx, run, trace, targetStage, validator, engineName, model, prompt, budget)
 	if err != nil {
-		return false, nil, err
+		return validatorDecision{}, err
 	}
 	p.writeWork(run, validator+".output.md", res.Output+"\n")
 	artifact := validatorArtifact(validator)
 	artifactPath := p.workArtifact(run, artifact)
 	if _, statErr := os.Stat(artifactPath); statErr != nil {
 		if !errors.Is(statErr, os.ErrNotExist) {
-			return false, nil, statErr
+			return validatorDecision{}, statErr
 		}
 		if strings.TrimSpace(res.Output) == "" {
-			return false, nil, fmt.Errorf("%s não gerou %s nem retornou saída", validator, artifact)
+			return validatorDecision{}, fmt.Errorf("%s não gerou %s nem retornou saída", validator, artifact)
 		}
 		p.writeWork(run, artifact, res.Output+"\n")
 	}
 	p.mirror(run)
-	approved, blockers := parseValidatorDecision(p.readWork(run, artifact))
-	return approved, blockers, nil
+	decision := parseValidatorDecision(p.readWork(run, artifact))
+	return decision, nil
 }
 
-func parseValidatorDecision(text string) (bool, []string) {
-	approved := false
+type validatorDecisionKind int
+
+const (
+	validatorApproved validatorDecisionKind = iota
+	validatorRejected
+	validatorSplit
+)
+
+type validatorPart struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Scope     string   `json:"scope"`
+	DependsOn []string `json:"depends_on,omitempty"`
+}
+
+type validatorDecision struct {
+	Kind     validatorDecisionKind
+	Blockers []string
+	Parts    []validatorPart
+	Estimate int
+}
+
+func normalizeValidatorLine(raw string) string {
+	line := strings.TrimSpace(raw)
+	for {
+		switch {
+		case strings.HasPrefix(line, "- "):
+			line = strings.TrimSpace(line[2:])
+		case strings.HasPrefix(line, "* "):
+			line = strings.TrimSpace(line[2:])
+		default:
+			return line
+		}
+	}
+}
+
+// validatorKeyValue reconhece "CHAVE:" no início da linha (tolerante a caixa e
+// a espaços antes dos dois-pontos) e devolve o valor à direita.
+func validatorKeyValue(line, key string) (string, bool) {
+	upper := strings.ToUpper(line)
+	if !strings.HasPrefix(upper, key) {
+		return "", false
+	}
+	rest := strings.TrimLeft(line[len(key):], " \t")
+	if !strings.HasPrefix(rest, ":") {
+		return "", false
+	}
+	return strings.TrimSpace(rest[1:]), true
+}
+
+func parseValidatorPartLine(line string) (string, string, bool) {
+	upper := strings.ToUpper(line)
+	if len(line) <= len("PART") || !strings.HasPrefix(upper, "PART") {
+		return "", "", false
+	}
+	if line[len("PART")] != ' ' && line[len("PART")] != '\t' {
+		return "", "", false
+	}
+	rest := strings.TrimSpace(line[len("PART"):])
+	idx := strings.Index(rest, ":")
+	if idx < 0 {
+		return "", "", false
+	}
+	return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+1:]), true
+}
+
+func splitValidatorRefs(raw string) []string {
+	raw = strings.ReplaceAll(raw, ",", " ")
+	return strings.Fields(raw)
+}
+
+func parseValidatorDecision(text string) validatorDecision {
+	decision := validatorDecision{Kind: validatorRejected}
 	decisionSeen := false
+	decisionValue := ""
+	estimate := 0
 	var blockers []string
+	var rawParts []validatorPart
+	var rawDeps [][]string
+	inSplit := false
+	currentPart := -1
+
 	for _, rawLine := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(rawLine)
-		line = strings.TrimPrefix(line, "- ")
-		line = strings.TrimPrefix(line, "* ")
-		upper := strings.ToUpper(line)
-		if strings.HasPrefix(upper, "DECISION:") {
-			decisionSeen = true
-			value := cleanDecision(strings.TrimSpace(line[len("DECISION:"):]))
-			approved = value == "APPROVED"
+		line := normalizeValidatorLine(rawLine)
+		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(upper, "BLOCKING:") {
+		if value, ok := validatorKeyValue(line, "DECISION"); ok {
+			decisionSeen = true
+			decisionValue = cleanDecision(value)
+			continue
+		}
+		if _, ok := validatorKeyValue(line, "BLOCKING"); ok {
 			blockers = append(blockers, line)
+			continue
+		}
+		if value, ok := validatorKeyValue(line, "ESTIMATE"); ok {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(strings.Trim(value, "`*_ "))); err == nil && parsed > 0 {
+				estimate = parsed
+			}
+			continue
+		}
+		if _, ok := validatorKeyValue(line, "SPLIT"); ok {
+			inSplit = true
+			currentPart = -1
+			continue
+		}
+		if !inSplit {
+			continue
+		}
+		if id, title, ok := parseValidatorPartLine(line); ok {
+			if id == "" || title == "" {
+				currentPart = -1
+				continue
+			}
+			rawParts = append(rawParts, validatorPart{ID: id, Title: title})
+			rawDeps = append(rawDeps, nil)
+			currentPart = len(rawParts) - 1
+			continue
+		}
+		if value, ok := validatorKeyValue(line, "ESCOPO"); ok {
+			if currentPart >= 0 {
+				rawParts[currentPart].Scope = value
+			}
+			continue
+		}
+		if value, ok := validatorKeyValue(line, "DEPENDS_ON"); ok {
+			if currentPart >= 0 {
+				rawDeps[currentPart] = append(rawDeps[currentPart], splitValidatorRefs(value)...)
+			}
+			continue
 		}
 	}
-	if !decisionSeen {
-		blockers = append(blockers, "validador não retornou DECISION")
-	} else if !approved && len(blockers) == 0 {
-		blockers = append(blockers, "validador rejeitou sem BLOCKING detalhado")
+
+	for i := range rawParts {
+		part := rawParts[i]
+		seen := map[string]bool{}
+		for _, ref := range rawDeps[i] {
+			if ref == "" || strings.EqualFold(ref, part.ID) {
+				continue
+			}
+			canonical := ""
+			for j := range rawParts {
+				if strings.EqualFold(ref, rawParts[j].ID) {
+					canonical = rawParts[j].ID
+					break
+				}
+			}
+			if canonical == "" || strings.EqualFold(canonical, part.ID) {
+				continue
+			}
+			key := strings.ToUpper(canonical)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			part.DependsOn = append(part.DependsOn, canonical)
+		}
+		decision.Parts = append(decision.Parts, part)
 	}
-	return approved && len(blockers) == 0, blockers
+	decision.Blockers = blockers
+	decision.Estimate = estimate
+
+	if !decisionSeen {
+		decision.Kind = validatorRejected
+		decision.Blockers = append(decision.Blockers, "validador não retornou DECISION")
+		return decision
+	}
+	switch decisionValue {
+	case "APPROVED":
+		if len(blockers) == 0 {
+			decision.Kind = validatorApproved
+		} else {
+			decision.Kind = validatorRejected
+		}
+	case "SPLIT":
+		decision.Kind = validatorSplit
+		if len(decision.Parts) < 2 {
+			decision.Blockers = append(decision.Blockers, "proposta de SPLIT inválida: exige seção SPLIT: com ao menos 2 partes (PART/ESCOPO)")
+		}
+		if len(blockers) == 0 {
+			decision.Blockers = append(decision.Blockers, "validador propôs split sem BLOCKING detalhado")
+		}
+	default:
+		decision.Kind = validatorRejected
+		if len(blockers) == 0 {
+			decision.Blockers = append(decision.Blockers, "validador rejeitou sem BLOCKING detalhado")
+		}
+	}
+	return decision
+}
+
+func (p *Pipeline) escalateSplitDecision(run *RunState, trace telemetry.Trace, stage, gateName, validator string, decision validatorDecision) error {
+	artifact := validatorArtifact(validator)
+	limit := p.Cfg.Delivery.MaxAddedLinesValue()
+	if run.Gates == nil {
+		run.Gates = map[string]string{}
+	}
+	run.Gates[gateName] = "escalated"
+	p.mirror(run)
+	p.save(run, p.runDir(run))
+
+	parts := decision.Parts
+	if parts == nil {
+		parts = []validatorPart{}
+	}
+	detail := fmt.Sprintf("%d partes", len(parts))
+	if decision.Estimate > 0 && limit > 0 {
+		detail = fmt.Sprintf("estimativa %d linhas > limite %d; %d partes", decision.Estimate, limit, len(parts))
+	} else if decision.Estimate > 0 {
+		detail = fmt.Sprintf("estimativa %d linhas; %d partes", decision.Estimate, len(parts))
+	} else if limit > 0 {
+		detail = fmt.Sprintf("limite %d linhas; %d partes", limit, len(parts))
+	}
+	message := fmt.Sprintf(
+		"split proposto pelo %s (%s): leia %s; o coordenador/humano deve criar as issues filhas com depends_on (e start_after/empilhamento quando aplicável) e encerrar/substituir a run original %s; a pipeline não cria issues automaticamente",
+		validator, detail, artifact, run.ID,
+	)
+	meta := map[string]any{
+		"stage":    stage,
+		"gate":     gateName,
+		"limit":    limit,
+		"parts":    parts,
+		"blockers": decision.Blockers,
+		"artifact": artifact,
+		"message":  message,
+	}
+	if decision.Estimate > 0 {
+		meta["estimate"] = decision.Estimate
+	}
+	appendEvent(p.runDir(run), "plan.split_proposed", meta)
+	if trace != nil {
+		trace.Event("plan.split_proposed", map[string]any{
+			"gate":     gateName,
+			"parts":    len(parts),
+			"limit":    limit,
+			"artifact": artifact,
+		})
+	}
+	return fmt.Errorf("%w: %s", ErrPaused, message)
 }
 
 func validatorArtifact(validator string) string {
@@ -2476,6 +2695,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		TestCommands:   p.Cfg.TestCommands(),
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
+		MaxAddedLines:  p.Cfg.Delivery.MaxAddedLinesValue(),
 	}
 }
 
