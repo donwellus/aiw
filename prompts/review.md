@@ -33,8 +33,21 @@ Regras:
 - Em re-revisão, verifique cada resposta do corretor e só aceite um DISPUTED se houver evidência técnica real.
 - Responda em português.
 
+{{if .DiffOmitted}}
+Diff inline omitido: o diff completo tem {{.DiffTotalBytes}} bytes e excede o limite de {{.DiffLimitBytes}} bytes.
+Leia o diff completo em {{.DiffPath}} para inspecionar os arquivos/hunks necessários.
+{{if .ReviewPartTotal}}Esta é a revisão da parte {{.ReviewPartNumber}} de {{.ReviewPartTotal}}.
+Arquivos desta parte:
+{{range .ReviewPartFiles}}- {{.}}
+{{end}}Foque a revisão nos arquivos desta parte, lendo {{.DiffPath}}.
+{{end}}
+Índice completo de arquivos do diff:
+{{.DiffIndex}}
+{{else}}
 Diff atual:
 {{.Diff}}
+{{end}}
 
-Log de testes:
-{{.TestLog}}
+{{if .TestLogTruncated}}Log de testes truncado: {{.TestLogShownBytes}} de {{.TestLogTotalBytes}} bytes exibidos; leia o log completo em {{.TestLogPath}} se necessário.
+{{.TestLog}}{{else}}Log de testes:
+{{.TestLog}}{{end}}
