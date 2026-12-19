@@ -110,6 +110,7 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 		if strings.TrimSpace(row.Title) == "" {
 			row.Title = "-"
 		}
+		row.PR = statusCell(row.PR)
 		rows = append(rows, row)
 	}
 	return rows
@@ -168,6 +169,7 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	}
 	optional = append(optional,
 		statusColumn{Header: "RUN", Optional: "run", Width: 34, Value: func(row statusRow) string { return row.RunID }},
+		statusColumn{Header: "PR", Optional: "pr", Width: 6, Value: func(row statusRow) string { return statusCell(row.PR) }},
 		statusColumn{Header: "FONTE", Optional: "source", Width: 8, Value: func(row statusRow) string { return row.Source }},
 		statusColumn{Header: "ATUALIZADO", Optional: "updated", Width: 16, Value: func(row statusRow) string {
 			if row.UpdatedAt.IsZero() {
@@ -175,7 +177,6 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 			}
 			return row.UpdatedAt.Local().Format("2006-01-02 15:04")
 		}},
-		statusColumn{Header: "PR", Optional: "pr", Width: 6, Value: func(row statusRow) string { return row.PR }},
 	)
 	table.MeasureColumns(optional, rows)
 	columns = table.SelectOptional(columns, optional, width, 60)
