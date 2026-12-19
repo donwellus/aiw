@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -194,6 +195,203 @@ func TestPartitionReviewPartsDeterministic(t *testing.T) {
 		if part.Bytes != wantBytes[i] {
 			t.Fatalf("parte %d Bytes = %d, quer %d", i+1, part.Bytes, wantBytes[i])
 		}
+	}
+
+	again := partitionReviewParts(files, 60)
+	reversed := []diffFile{files[4], files[3], files[2], files[1], files[0]}
+	shuffled := partitionReviewParts(reversed, 60)
+	for _, other := range [][]reviewPart{again, shuffled} {
+		if len(other) != len(parts) {
+			t.Fatalf("partes = %d, quer %d: %+v", len(other), len(parts), other)
+		}
+		for i := range parts {
+			if other[i].Number != parts[i].Number ||
+				strings.Join(other[i].Files, ",") != strings.Join(parts[i].Files, ",") ||
+				other[i].Bytes != parts[i].Bytes {
+				t.Fatalf("partição não determinística na parte %d: %+v vs %+v", i+1, other[i], parts[i])
+			}
+		}
+	}
+}
+
+func assertValidPartition(t *testing.T, files []diffFile, parts []reviewPart) {
+	t.Helper()
+	if err := validateCoverage(files, parts); err != nil {
+		t.Fatalf("cobertura inválida: %v (partes: %+v)", err, parts)
+	}
+	bytesByPath := make(map[string]int, len(files))
+	for _, f := range files {
+		bytesByPath[f.Path] = f.Bytes
+	}
+	seen := map[string]int{}
+	for i, part := range parts {
+		if part.Number != i+1 {
+			t.Fatalf("parte %d Number = %d, quer %d", i+1, part.Number, i+1)
+		}
+		sum := 0
+		for _, p := range part.Files {
+			seen[p]++
+			sum += bytesByPath[p]
+		}
+		if part.Bytes != sum {
+			t.Fatalf("parte %d Bytes = %d, soma dos arquivos = %d", part.Number, part.Bytes, sum)
+		}
+	}
+	for _, f := range files {
+		if seen[f.Path] != 1 {
+			t.Fatalf("arquivo %s aparece %d vez(es) nas partes", f.Path, seen[f.Path])
+		}
+	}
+	if len(seen) != len(files) {
+		t.Fatalf("partes cobrem %d arquivos, diff tem %d", len(seen), len(files))
+	}
+}
+
+func TestPartitionReviewPartsMergesSmallConsecutiveDirs(t *testing.T) {
+	files := []diffFile{
+		{Path: "d03/f.go", Bytes: 40},
+		{Path: "d01/f.go", Bytes: 30},
+		{Path: "d02/f.go", Bytes: 20},
+	}
+	parts := partitionReviewParts(files, 100)
+	assertValidPartition(t, files, parts)
+	if len(parts) != 1 || parts[0].Bytes != 90 ||
+		strings.Join(parts[0].Files, ",") != "d01/f.go,d02/f.go,d03/f.go" {
+		t.Fatalf("partes = %+v, quer 1 parte de 90 B com todos os arquivos", parts)
+	}
+
+	exact := partitionReviewParts(files, 90)
+	assertValidPartition(t, files, exact)
+	if len(exact) != 1 || exact[0].Bytes != 90 {
+		t.Fatalf("limite exato deveria gerar 1 parte: %+v", exact)
+	}
+
+	withExtra := append(append([]diffFile{}, files...), diffFile{Path: "d04/f.go", Bytes: 1})
+	overflow := partitionReviewParts(withExtra, 90)
+	assertValidPartition(t, withExtra, overflow)
+	if len(overflow) != 2 || overflow[0].Bytes != 90 || overflow[1].Bytes != 1 {
+		t.Fatalf("partes = %+v, quer [90, 1]", overflow)
+	}
+}
+
+func TestPartitionReviewPartsReferenceThirteenDirs(t *testing.T) {
+	sizes := []int{13323, 765, 1402, 534, 25960, 19537, 724, 1141, 3998, 2778, 52578, 5560, 2327}
+	var files []diffFile
+	for i, size := range sizes {
+		files = append(files, diffFile{Path: fmt.Sprintf("d%02d/f.go", i+1), Bytes: size})
+	}
+	parts := partitionReviewParts(files, 60000)
+	assertValidPartition(t, files, parts)
+	if len(parts) != 4 {
+		t.Fatalf("partes = %d, quer 4: %+v", len(parts), parts)
+	}
+	wantBytes := []int{41984, 28178, 58138, 2327}
+	wantDirs := []int{5, 5, 2, 1}
+	total := 0
+	idx := 0
+	for i, part := range parts {
+		if part.Bytes != wantBytes[i] {
+			t.Fatalf("parte %d Bytes = %d, quer %d", i+1, part.Bytes, wantBytes[i])
+		}
+		if part.Bytes > 60000 {
+			t.Fatalf("parte %d excede o limite: %d", i+1, part.Bytes)
+		}
+		if len(part.Files) != wantDirs[i] {
+			t.Fatalf("parte %d arquivos = %d, quer %d", i+1, len(part.Files), wantDirs[i])
+		}
+		for j := 0; j < wantDirs[i]; j++ {
+			wantPath := files[idx].Path
+			if part.Files[j] != wantPath {
+				t.Fatalf("parte %d arquivo %d = %s, quer %s", i+1, j, part.Files[j], wantPath)
+			}
+			idx++
+		}
+		total += part.Bytes
+	}
+	if total != 130627 {
+		t.Fatalf("soma dos Bytes = %d, quer 130627", total)
+	}
+	table, err := renderCoverageTable(files, parts)
+	if err != nil {
+		t.Fatalf("renderCoverageTable: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(table), "\n")
+	if len(lines) != 4+len(files) {
+		t.Fatalf("linhas da tabela = %d, quer %d:\n%s", len(lines), 4+len(files), table)
+	}
+	for _, want := range []string{
+		"| d01/f.go | 1 |",
+		"| d05/f.go | 1 |",
+		"| d06/f.go | 2 |",
+		"| d10/f.go | 2 |",
+		"| d11/f.go | 3 |",
+		"| d12/f.go | 3 |",
+		"| d13/f.go | 4 |",
+	} {
+		if !strings.Contains(table, want) {
+			t.Fatalf("tabela sem %q:\n%s", want, table)
+		}
+	}
+}
+
+func TestPartitionReviewPartsSplitsLargeDirAndIsolatesNeighbors(t *testing.T) {
+	files := []diffFile{
+		{Path: "small.txt", Bytes: 30},
+		{Path: "aa/small.txt", Bytes: 25},
+		{Path: "b/1", Bytes: 60},
+		{Path: "b/2", Bytes: 40},
+		{Path: "b/3", Bytes: 20},
+		{Path: "c/small.txt", Bytes: 35},
+		{Path: "d/small.txt", Bytes: 40},
+	}
+	parts := partitionReviewParts(files, 100)
+	assertValidPartition(t, files, parts)
+	wantBytes := []int{55, 100, 20, 75}
+	wantFiles := [][]string{
+		{"small.txt", "aa/small.txt"},
+		{"b/1", "b/2"},
+		{"b/3"},
+		{"c/small.txt", "d/small.txt"},
+	}
+	if len(parts) != len(wantBytes) {
+		t.Fatalf("partes = %d, quer %d: %+v", len(parts), len(wantBytes), parts)
+	}
+	for i, part := range parts {
+		if part.Bytes != wantBytes[i] {
+			t.Fatalf("parte %d Bytes = %d, quer %d", i+1, part.Bytes, wantBytes[i])
+		}
+		if strings.Join(part.Files, ",") != strings.Join(wantFiles[i], ",") {
+			t.Fatalf("parte %d Files = %v, quer %v", i+1, part.Files, wantFiles[i])
+		}
+	}
+}
+
+func TestPartitionReviewPartsSingleFileOverLimit(t *testing.T) {
+	files := []diffFile{
+		{Path: "small.txt", Bytes: 10},
+		{Path: "a/grande.go", Bytes: 150},
+		{Path: "b/small.txt", Bytes: 20},
+	}
+	parts := partitionReviewParts(files, 100)
+	assertValidPartition(t, files, parts)
+	if len(parts) != 3 || parts[0].Bytes != 10 || parts[1].Bytes != 150 || parts[2].Bytes != 20 {
+		t.Fatalf("partes = %+v, quer [10, 150, 20]", parts)
+	}
+	if strings.Join(parts[1].Files, ",") != "a/grande.go" {
+		t.Fatalf("parte do arquivo grande = %v", parts[1].Files)
+	}
+	for _, part := range parts {
+		if part.Bytes > 100 && strings.Join(part.Files, ",") != "a/grande.go" {
+			t.Fatalf("parte acima do limite inesperada: %+v", part)
+		}
+	}
+
+	isolated := []diffFile{{Path: "a/grande.go", Bytes: 150}}
+	isolatedParts := partitionReviewParts(isolated, 100)
+	assertValidPartition(t, isolated, isolatedParts)
+	if len(isolatedParts) != 1 || isolatedParts[0].Bytes != 150 ||
+		strings.Join(isolatedParts[0].Files, ",") != "a/grande.go" {
+		t.Fatalf("partes isoladas = %+v", isolatedParts)
 	}
 }
 

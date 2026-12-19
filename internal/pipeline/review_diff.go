@@ -328,6 +328,17 @@ func partitionReviewParts(files []diffFile, limit int) []reviewPart {
 		parts = append(parts, part)
 	}
 
+	var accumulated []diffFile
+	accumulatedBytes := 0
+	flushAccumulated := func() {
+		if len(accumulated) == 0 {
+			return
+		}
+		addPart(accumulated)
+		accumulated = nil
+		accumulatedBytes = 0
+	}
+
 	for _, dir := range dirs {
 		group := groups[dir]
 		groupBytes := 0
@@ -335,9 +346,14 @@ func partitionReviewParts(files []diffFile, limit int) []reviewPart {
 			groupBytes += f.Bytes
 		}
 		if groupBytes <= limit {
-			addPart(group)
+			if len(accumulated) > 0 && accumulatedBytes+groupBytes > limit {
+				flushAccumulated()
+			}
+			accumulated = append(accumulated, group...)
+			accumulatedBytes += groupBytes
 			continue
 		}
+		flushAccumulated()
 		var current []diffFile
 		currentBytes := 0
 		for _, f := range group {
@@ -351,6 +367,7 @@ func partitionReviewParts(files []diffFile, limit int) []reviewPart {
 		}
 		addPart(current)
 	}
+	flushAccumulated()
 	return parts
 }
 
