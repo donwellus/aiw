@@ -21,9 +21,10 @@ const (
 )
 
 type SyncBranchOptions struct {
-	Strategy  SyncBranchStrategy
-	Force     bool
-	BudgetUSD float64
+	Strategy         SyncBranchStrategy
+	Force            bool
+	BudgetUSD        float64
+	StackPropagation bool
 }
 
 type SyncBranchResult struct {
@@ -89,6 +90,20 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 		result.Result = "failed"
 		result.Error = err.Error()
 		return result, err
+	}
+	if opts.StackPropagation {
+		if strategy != SyncBranchMerge {
+			err := errors.New("sync de pilha exige strategy=merge")
+			result.Result = "failed"
+			result.Error = err.Error()
+			return result, err
+		}
+		if opts.Force {
+			err := errors.New("sync de pilha não aceita force")
+			result.Result = "failed"
+			result.Error = err.Error()
+			return result, err
+		}
 	}
 
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
@@ -200,6 +215,12 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 		return result, err
 	}
 	if current {
+		if stackSyncMode(run, opts) {
+			p.completeStackAlreadyCurrent(run, oldHead, baseCommit, baseRef, string(strategy))
+			result.Result = "already_current"
+			result.NewHead = oldHead
+			return result, nil
+		}
 		now := time.Now().UTC()
 		run.BranchSync = &BranchSyncState{
 			Status:    "already_current",
@@ -250,7 +271,80 @@ func (p *Pipeline) syncBranchAlreadyMerged(ctx context.Context, run *RunState, r
 	return result, nil
 }
 
+func stackSyncMode(run *RunState, opts SyncBranchOptions) bool {
+	if opts.StackPropagation {
+		return true
+	}
+	if run == nil {
+		return false
+	}
+	return run.StackParent != nil ||
+		strings.TrimSpace(run.StackRetargetBase) != "" ||
+		run.StackSyncPending
+}
+
+func stackParentIDs(run *RunState) (string, string) {
+	if run == nil || run.StackParent == nil {
+		return "", ""
+	}
+	return run.StackParent.TaskID, run.StackParent.RunID
+}
+
+func (p *Pipeline) persistSyncConflict(run *RunState, result *SyncBranchResult, baseRef, baseCommit string, conflicts []string, err error, stack bool) {
+	if stack {
+		p.persistStackSyncConflict(run, result, baseRef, baseCommit, conflicts, err)
+		return
+	}
+	p.persistBranchSyncConflict(run, result, baseRef, conflicts, err)
+}
+
+func (p *Pipeline) persistStackSyncConflict(run *RunState, result *SyncBranchResult, baseRef, baseCommit string, conflicts []string, err error) {
+	now := time.Now().UTC()
+	attempts := 1
+	if run.BaseSync != nil {
+		attempts = run.BaseSync.Attempts + 1
+	}
+	run.BranchSync = &BranchSyncState{
+		Status:        "conflict",
+		Strategy:      result.Strategy,
+		BaseRef:       baseRef,
+		FromHead:      result.OldHead,
+		ToHead:        result.OldHead,
+		FromCommit:    run.BaseCommit,
+		ToCommit:      baseCommit,
+		ConflictFiles: append([]string(nil), conflicts...),
+		LastError:     err.Error(),
+		UpdatedAt:     now,
+	}
+	run.BaseSync = &BaseSyncState{
+		Status:        "conflict",
+		BaseRef:       baseRef,
+		FromCommit:    run.BaseCommit,
+		ToCommit:      baseCommit,
+		Attempts:      attempts,
+		ConflictFiles: append([]string(nil), conflicts...),
+		LastError:     err.Error(),
+		UpdatedAt:     now,
+	}
+	run.Status = "needs_input"
+	run.Error = fmt.Sprintf("conflito ao sincronizar base empilhada %s: %v", baseRef, err)
+	p.save(run, p.runDir(run))
+	appendEvent(p.runDir(run), "branch.sync.conflict", map[string]any{
+		"base_ref":       baseRef,
+		"conflict_files": conflicts,
+		"strategy":       result.Strategy,
+		"error":          err.Error(),
+	})
+	appendEvent(p.runDir(run), "base.conflict", map[string]any{
+		"base":  baseRef,
+		"error": err.Error(),
+		"files": conflicts,
+	})
+	p.mirror(run)
+}
+
 func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace) (*SyncBranchResult, error) {
+	stackSync := stackSyncMode(run, opts)
 	mergeRef := remoteRef(run, baseRef)
 	conflicts, err := wt.Merge(ctx, mergeRef)
 	if err != nil && len(conflicts) == 0 {
@@ -269,7 +363,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 				err := fmt.Errorf("conflito em arquivo de requisitos/spec/plano; decisão humana necessária: %s", file)
 				result.Result = "conflict"
 				result.Error = err.Error()
-				p.persistBranchSyncConflict(run, result, baseRef, conflicts, err)
+				p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, err, stackSync)
 				return result, err
 			}
 		}
@@ -280,7 +374,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 				_ = wt.ResetHard(ctx, oldHead)
 				result.Result = "conflict"
 				result.Error = failErr.Error()
-				p.persistBranchSyncConflict(run, result, baseRef, conflicts, failErr)
+				p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, failErr, stackSync)
 				return true, failErr
 			}
 			handled, resolveErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, conflicts, state, opts.BudgetUSD, onFail)
@@ -293,7 +387,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 				err := errors.New("conflito de integração não resolvido")
 				result.Result = "conflict"
 				result.Error = err.Error()
-				p.persistBranchSyncConflict(run, result, baseRef, conflicts, err)
+				p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, err, stackSync)
 				return result, err
 			}
 		} else {
@@ -302,7 +396,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 			err := errors.New("conflito de merge; resolução automática desabilitada")
 			result.Result = "conflict"
 			result.Error = err.Error()
-			p.persistBranchSyncConflict(run, result, baseRef, conflicts, err)
+			p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, err, stackSync)
 			return result, err
 		}
 	}
@@ -404,6 +498,8 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 }
 
 func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions) (*SyncBranchResult, error) {
+	stackSync := stackSyncMode(run, opts)
+	parentTask, parentRun := stackParentIDs(run)
 	newHead, err := wt.Head(ctx)
 	if err != nil {
 		result.Result = "failed"
@@ -442,7 +538,12 @@ func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *wo
 		ToCommit:   baseCommit,
 		UpdatedAt:  now,
 	}
-	p.updateDeliveryAfterSync(run)
+	if stackSync {
+		run.StackSyncPending = false
+		p.updateDeliveryAfterStackSync(run)
+	} else {
+		p.updateDeliveryAfterSync(run)
+	}
 	p.save(run, p.runDir(run))
 	p.mirror(run)
 
@@ -456,6 +557,19 @@ func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *wo
 		"force":            opts.Force,
 		"ready_for_resume": true,
 	})
+	if stackSync {
+		appendEvent(p.runDir(run), "stack.synced", map[string]any{
+			"old_head":        oldHead,
+			"new_head":        newHead,
+			"base_ref":        baseRef,
+			"base_commit":     baseCommit,
+			"commits":         commits,
+			"parent_task_id":  parentTask,
+			"parent_run_id":   parentRun,
+			"already_current": false,
+			"run_id":          run.ID,
+		})
+	}
 	result.Result = "synced"
 	return result, nil
 }

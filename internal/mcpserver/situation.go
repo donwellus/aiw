@@ -74,6 +74,7 @@ type situationTask struct {
 	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
 	BaseCommit               string                         `json:"base_commit,omitempty"`
 	BaseBranch               string                         `json:"base_branch,omitempty"`
+	StackParent              *pipeline.StackParentState     `json:"stack_parent,omitempty"`
 	Network                  *pipeline.NetworkState         `json:"network,omitempty"`
 	RunID                    string                         `json:"run_id,omitempty"`
 	Gate                     string                         `json:"gate,omitempty"`
@@ -306,6 +307,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		BaseSync:           task.BaseSync,
 		BaseCommit:         task.BaseCommit,
 		BaseBranch:         task.BaseBranch,
+		StackParent:        task.StackParent,
 		Network:            task.Network,
 		RunID:              task.RunID,
 		DependsOn:          append([]string(nil), task.DependsOn...),
@@ -327,6 +329,12 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 			if result.Network == nil {
 				result.Network = run.Network
+			}
+			if result.StackParent == nil {
+				result.StackParent = run.StackParent
+			}
+			if strings.TrimSpace(result.BaseBranch) == "" {
+				result.BaseBranch = run.BaseBranch
 			}
 			if result.Reason == "" && run.Status == "paused" {
 				result.Reason = pausedReason(s.cfg, run)

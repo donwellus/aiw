@@ -60,7 +60,7 @@ func (p *Pipeline) AdoptPR(ctx context.Context, runID, prURL string) (*RunState,
 	run.Delivery.URL = prURL
 	run.Delivery.Branch = run.Branch
 	if status.State == "MERGED" {
-		if _, err := p.recordPRMerged(run, status); err != nil {
+		if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 			return nil, err
 		}
 	} else {

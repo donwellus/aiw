@@ -354,6 +354,13 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 	}
 	outcome, runErr := e.runner.Resume(ctx, operation.RunID, e.options(operation.Args))
 	result := outcomeResult(outcome, runErr)
+	if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
+		if runErr == nil {
+			runErr = recErr
+			result["error"] = recErr.Error()
+		}
+	}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
@@ -482,6 +489,13 @@ func (e *Executor) runRerun(ctx context.Context, operation *Operation) (map[stri
 	})
 	runErr := outcome.Err
 	result := outcomeResult(outcome, runErr)
+	if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
+		if runErr == nil {
+			runErr = recErr
+			result["error"] = recErr.Error()
+		}
+	}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
@@ -565,12 +579,20 @@ func (e *Executor) runSyncBranch(ctx context.Context, operation *Operation) (map
 	defer stopHeartbeat()
 
 	trace := e.tel.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
+	stack, _ := operation.Args["stack"].(bool)
 	res, runErr := e.newPipeline().SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
-		Strategy:  strategy,
-		Force:     force,
-		BudgetUSD: operationBudget(operation.Args),
+		Strategy:         strategy,
+		Force:            force,
+		BudgetUSD:        operationBudget(operation.Args),
+		StackPropagation: stack,
 	})
 	result := syncBranchResultMap(run.ID, res)
+	if recErr := e.reconcileStackTaskRecords(run.ID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", run.ID, "error", recErr)
+		if runErr == nil {
+			runErr = recErr
+		}
+	}
 	trace.End(map[string]any{"run_id": run.ID}, runErr)
 	if res == nil {
 		if runErr == nil {
@@ -657,8 +679,15 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 			return map[string]any{"run_id": operation.RunID, "pr_url": prURL}, err
 		}
 	}
-	if _, err := p.MergeRun(ctx, operation.RunID); err != nil {
-		return map[string]any{"run_id": operation.RunID, "pr_url": prURL}, err
+	_, mergeErr := p.MergeRun(ctx, operation.RunID)
+	if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
+		if mergeErr == nil {
+			mergeErr = recErr
+		}
+	}
+	if mergeErr != nil {
+		return map[string]any{"run_id": operation.RunID, "pr_url": prURL}, mergeErr
 	}
 	run, err := pipeline.LoadRun(e.cfg, operation.RunID)
 	if err != nil {
@@ -717,6 +746,30 @@ func (e *Executor) completeTaskRecord(run *pipeline.RunState) error {
 	return nil
 }
 
+// reconcileStackTaskRecords mantém o TaskRecord coerente quando a run alvo ou
+// filhos empilhados entram em needs_input (pai fechado, merge errado, conflito).
+func (e *Executor) reconcileStackTaskRecords(targetRunID string) error {
+	if e == nil || e.store == nil || targetRunID == "" {
+		return nil
+	}
+	var firstErr error
+	reconcile := func(run *pipeline.RunState) {
+		if err := pipeline.ReconcileRunTaskRecord(e.store, run); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if run, err := pipeline.LoadRun(e.cfg, targetRunID); err == nil {
+		reconcile(run)
+	}
+	for _, run := range loadRunsSorted(e.cfg) {
+		if run == nil || run.StackParent == nil || run.StackParent.RunID != targetRunID {
+			continue
+		}
+		reconcile(run)
+	}
+	return firstErr
+}
+
 // runDeliveryPoll executa a passagem leve periódica de uma run manual/delegated.
 // A operação é succeeded mesmo quando a run segue paused; apenas erros reais
 // finalizam a operação como failed.
@@ -730,6 +783,12 @@ func (e *Executor) runDeliveryPoll(ctx context.Context, operation *Operation) (m
 		poller = p.PollDelivery
 	}
 	poll, err := poller(ctx, operation.RunID)
+	if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
+		if err == nil {
+			err = recErr
+		}
+	}
 	if err != nil {
 		result := deliveryPollResultMap(operation.RunID, poll)
 		if result["result"] == "" {

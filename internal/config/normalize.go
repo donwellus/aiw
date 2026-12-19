@@ -180,6 +180,10 @@ func (c *Config) normalizeTestCommands() {
 }
 
 func (c *Config) normalizeDelivery() {
+	c.Dependencies.StartAfter = strings.ToLower(strings.TrimSpace(c.Dependencies.StartAfter))
+	if c.Dependencies.StartAfter == "" {
+		c.Dependencies.StartAfter = "done"
+	}
 	mode := strings.ToLower(strings.TrimSpace(c.Delivery.Mode))
 	derived := ""
 	if c.Delivery.PR != nil {

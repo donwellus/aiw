@@ -255,7 +255,7 @@ func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result
 	}
 
 	if out.Merged {
-		if _, err := p.recordPRMerged(run, out.Status); err != nil {
+		if _, err := p.recordPRMerged(ctx, run, out.Status); err != nil {
 			p.fillDeliveryPollResult(result, run)
 			result.Result = DeliveryPollError
 			result.Reason = err.Error()
@@ -384,8 +384,14 @@ func (p *Pipeline) finishDeliverySuccess(ctx context.Context, run *RunState, opt
 	if run == nil {
 		return errors.New("finishDeliverySuccess: run ausente")
 	}
+	if run.StackMismerged {
+		return errors.New("conclusão recusada: PR de run empilhada foi mergeado na base errada (needs_input)")
+	}
 	if run.Status == "succeeded" && run.PRMerged {
 		return nil
+	}
+	if run.PRMerged {
+		p.reconcileStackAfterParentMerged(ctx, run, prStatus{})
 	}
 	if err := p.validateCompletion(run); err != nil {
 		return err

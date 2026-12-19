@@ -46,6 +46,26 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintf(out, "tarefa:   %s (%s)\n", run.Task.Title, run.Task.ExternalID)
 			fmt.Fprintf(out, "repo:     %s\n", run.Repo)
 			fmt.Fprintf(out, "branch:   %s\n", run.Branch)
+			base := strings.TrimSpace(run.BaseBranch)
+			if base == "" {
+				base = "-"
+			}
+			fmt.Fprintf(out, "base:     %s\n", base)
+			if run.StackParent != nil {
+				fmt.Fprintf(out, "pai:      %s (run %s)\n", run.StackParent.TaskID, run.StackParent.RunID)
+			}
+			if strings.TrimSpace(run.StackRetargetBase) != "" {
+				fmt.Fprintf(out, "stack_retarget_base: %s\n", run.StackRetargetBase)
+			}
+			if run.StackSyncPending {
+				fmt.Fprintln(out, "stack_sync_pending: true")
+			}
+			if run.StackResumePending {
+				fmt.Fprintln(out, "stack_resume_pending: true")
+			}
+			if run.StackMismerged {
+				fmt.Fprintln(out, "stack_mismerged: true")
+			}
 			fmt.Fprintf(out, "worktree: %s\n", run.Worktree)
 			fmt.Fprintf(out, "custo:    US$ %.4f (%d in / %d out tokens)\n", run.Usage.CostUSD, run.Usage.InputTokens, run.Usage.OutputTokens)
 			if run.PRURL != "" {

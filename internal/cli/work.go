@@ -118,18 +118,12 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 			}
 			jobs := make([]runner.Job, 0, len(candidates))
 			for _, candidate := range candidates {
-				jobs = append(jobs, runner.Job{
-					Task:  candidate.Task,
-					Ref:   candidate.Ref,
-					Repo:  candidate.Repo,
-					Force: force,
-					Options: pipeline.Options{
-						AutoApprove:      auto,
-						EngineOverride:   engineName,
-						BudgetUSD:        budget,
-						DisableWriteBack: noWriteBack,
-					},
-				})
+				jobs = append(jobs, buildWorkJob(candidate, force, pipeline.Options{
+					AutoApprove:      auto,
+					EngineOverride:   engineName,
+					BudgetUSD:        budget,
+					DisableWriteBack: noWriteBack,
+				}))
 			}
 
 			if dryRun {
@@ -204,6 +198,17 @@ func newWorkCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&drainTimeout, "drain-timeout", 0, "tempo máximo para drenar runs após SIGINT (default: defaults.drain_timeout; 5m sem o campo)")
 	cmd.Flags().DurationVar(&pausePoll, "pause-poll", 10*time.Second, "intervalo de checagem da pausa global")
 	return cmd
+}
+
+func buildWorkJob(candidate runner.Candidate, force bool, options pipeline.Options) runner.Job {
+	options.Stack = runner.PipelineStack(candidate.Stack)
+	return runner.Job{
+		Task:    candidate.Task,
+		Ref:     candidate.Ref,
+		Repo:    candidate.Repo,
+		Force:   force,
+		Options: options,
+	}
 }
 
 func printWorkOutcome(out io.Writer, asJSON bool, outcome runner.Outcome) {

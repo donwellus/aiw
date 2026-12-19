@@ -129,6 +129,34 @@ func (g *GateMode) UnmarshalYAML(node *yaml.Node) error {
 	return fmt.Errorf("valor de gate inválido")
 }
 
+type DependenciesConfig struct {
+	StartAfter string `yaml:"start_after"`
+}
+
+// StartAfterValue devolve o modo efetivo de liberação de dependências.
+// Vazio usa o default seguro "done".
+func (d DependenciesConfig) StartAfterValue() string {
+	value := strings.ToLower(strings.TrimSpace(d.StartAfter))
+	if value == "" {
+		return "done"
+	}
+	return value
+}
+
+// NormalizeStartAfter normaliza trim/minúsculas e valida os valores aceitos.
+func NormalizeStartAfter(value string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	if normalized == "" {
+		return "done", nil
+	}
+	switch normalized {
+	case "done", "pr_open", "pr_approved":
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("dependencies.start_after inválido %q (use done, pr_open ou pr_approved)", value)
+	}
+}
+
 type DeliveryConfig struct {
 	Mode                      string            `yaml:"mode"` // auto|pr|local|none
 	PR                        *bool             `yaml:"pr"`
@@ -659,6 +687,7 @@ type Config struct {
 	Workspace     WorkspaceConfig         `yaml:"workspace"`
 	Intake        IntakeConfig            `yaml:"intake"`
 	Delivery      DeliveryConfig          `yaml:"delivery"`
+	Dependencies  DependenciesConfig      `yaml:"dependencies"`
 	Cleanup       CleanupConfig           `yaml:"cleanup"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
@@ -919,6 +948,10 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.Delivery.ResumePolicy) == "" {
 		c.Delivery.ResumePolicy = "refresh"
 	}
+	c.Dependencies.StartAfter = strings.ToLower(strings.TrimSpace(c.Dependencies.StartAfter))
+	if c.Dependencies.StartAfter == "" {
+		c.Dependencies.StartAfter = "done"
+	}
 	c.Delivery.PRMeta = strings.TrimSpace(c.Delivery.PRMeta)
 	if c.Delivery.PRMeta == "" {
 		c.Delivery.PRMeta = "fixed"
@@ -1077,6 +1110,11 @@ func (c *Config) Validate() error {
 	case "", "aiw", "type":
 	default:
 		return fmt.Errorf("delivery.branch_prefix inválido %q (use aiw ou type)", c.Delivery.BranchPrefix)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Dependencies.StartAfter)) {
+	case "", "done", "pr_open", "pr_approved":
+	default:
+		return fmt.Errorf("dependencies.start_after inválido %q (use done, pr_open ou pr_approved)", c.Dependencies.StartAfter)
 	}
 	if c.Delivery.PollInterval != nil && c.Delivery.PollInterval.Std() < 0 {
 		return fmt.Errorf("delivery.poll_interval não pode ser negativo")
@@ -1390,6 +1428,9 @@ workspace:
     intake: policy
     spec: auto
     plan: auto
+
+dependencies:
+  start_after: done    # done|pr_open|pr_approved
 
 delivery:
   mode: local

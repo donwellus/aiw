@@ -42,12 +42,20 @@ var (
 const PauseMarker = "PAUSE"
 const CancelMarker = "CANCEL"
 
+type StackRequest struct {
+	ParentTaskID string `json:"parent_task_id"`
+	ParentRunID  string `json:"parent_run_id"`
+	ParentBranch string `json:"parent_branch"`
+}
+
 type Options struct {
 	RunID          string
 	AutoApprove    bool
 	EngineOverride string
 	BudgetUSD      float64
 	CreatePR       bool
+	// Stack, quando presente, cria a run empilhada na branch head do PR pai.
+	Stack *StackRequest
 	// DeliveryModeOverride é um modo já resolvido (pr|local|none) herdado de
 	// uma run anterior. Vazio = usar a config. Nunca aceita "auto".
 	DeliveryModeOverride string
@@ -100,6 +108,9 @@ type Pipeline struct {
 	// reviewerFn é seam de teste do reviewer externo; nil = reviewer do host
 	// do codebase (GitHub).
 	reviewerFn func(*RunState) (source.PullRequestReviewer, error)
+	// editPRBaseFn é seam de teste do `gh pr edit --base`; nil = implementação
+	// default via exec.CommandContext.
+	editPRBaseFn func(ctx context.Context, dir, prURL, base string) error
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -181,6 +192,37 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 		return nil, err
 	}
 
+	stacked := opts.Stack != nil
+	stackParentBranch := ""
+	stackBaseCommit := ""
+	if stacked {
+		stackParentBranch = strings.TrimSpace(opts.Stack.ParentBranch)
+		if stackParentBranch == "" {
+			return nil, errors.New("empilhamento exige parent_branch")
+		}
+		if strings.TrimSpace(resolved.Remote) == "" {
+			return nil, errors.New("empilhamento exige codebase.remote configurado com remote efetivo")
+		}
+		if err := worktree.FetchBranch(ctx, resolved.Path, resolved.Remote, stackParentBranch); err != nil {
+			if netErr := netcheck.WrapNetwork("stack.fetch", err); netErr != nil {
+				return nil, netErr
+			}
+			return nil, fmt.Errorf("fetch obrigatório da branch do pai %s/%s: %w", resolved.Remote, stackParentBranch, err)
+		}
+		remoteRefName := "refs/remotes/" + resolved.Remote + "/" + stackParentBranch
+		exists, err := worktree.RefExists(ctx, resolved.Path, remoteRefName)
+		if err != nil {
+			return nil, fmt.Errorf("verificando branch do pai %s: %w", remoteRefName, err)
+		}
+		if !exists {
+			return nil, fmt.Errorf("branch do pai %q não encontrada no remote %q", stackParentBranch, resolved.Remote)
+		}
+		stackBaseCommit, err = worktree.ResolveCommit(ctx, resolved.Path, remoteRefName)
+		if err != nil {
+			return nil, fmt.Errorf("resolvendo head da branch do pai %s: %w", remoteRefName, err)
+		}
+	}
+
 	runID := opts.RunID
 	if runID == "" {
 		runID = p.newRunID(task)
@@ -189,8 +231,15 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	run.EngineOverride = opts.EngineOverride
 	run.DeliveryMode = mode
 	run.CreatePR = mode == DeliveryModePR
-	run.BaseBranch = resolved.Branch
-	run.BaseCommit = resolved.BaseCommit // commit de partida; vale também se a worktree falhar
+	if stacked {
+		run.BaseBranch = stackParentBranch
+		run.BaseCommit = stackBaseCommit
+		run.StackParent = &StackParentState{TaskID: opts.Stack.ParentTaskID, RunID: opts.Stack.ParentRunID}
+		run.Stacked = true
+	} else {
+		run.BaseBranch = resolved.Branch
+		run.BaseCommit = resolved.BaseCommit // commit de partida; vale também se a worktree falhar
+	}
 	run.CodebaseRemote = resolved.Remote
 	run.CodebaseProvider = resolved.Provider
 	run.CodebaseWarnings = append([]string(nil), resolved.Warnings...)
@@ -201,10 +250,16 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	if err := writeJSON(filepath.Join(dir, "task.json"), task); err != nil {
 		return nil, err
 	}
-	p.emitBaseFetch(dir, baseFetch)
+	if !stacked {
+		p.emitBaseFetch(dir, baseFetch)
+	}
 
-	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, resolved.BaseCommit,
-		worktree.BranchForRun(p.Cfg.Delivery.BranchPrefixValue(), runID, task.Title))
+	branch := worktree.BranchForRun(p.Cfg.Delivery.BranchPrefixValue(), runID, task.Title)
+	baseRef := resolved.BaseCommit
+	if stacked {
+		baseRef = stackBaseCommit
+	}
+	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, baseRef, branch)
 	if err != nil {
 		run.Status = "failed"
 		run.Error = err.Error()
@@ -224,6 +279,16 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 		return nil, err
 	}
 	p.emitCodebaseWarnings(dir, resolved.Warnings)
+	if stacked {
+		appendEvent(dir, "stack.started", map[string]any{
+			"parent_task_id": opts.Stack.ParentTaskID,
+			"parent_run_id":  opts.Stack.ParentRunID,
+			"parent_branch":  stackParentBranch,
+			"base_commit":    run.BaseCommit,
+			"child_branch":   run.Branch,
+			"run_id":         run.ID,
+		})
+	}
 	appendEvent(dir, "run.start", map[string]any{"task": run.Task.ExternalID, "repo": run.Repo, "branch": run.Branch, "engine": opts.EngineOverride})
 	return p.runPipeline(ctx, run, opts)
 }
@@ -300,8 +365,11 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 	if strings.TrimSpace(run.PRURL) != "" && !merged && state == "" {
 		state = "desconhecido"
 	}
+	if !merged && strings.EqualFold(strings.TrimSpace(state), "CLOSED") {
+		p.recordPRClosed(ctx, run, status)
+	}
 	if merged {
-		if _, err := p.recordPRMerged(run, status); err != nil {
+		if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 			return nil, err
 		}
 		run.Status = "running"
@@ -395,10 +463,15 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			return res, runErr
 		}
 		if errors.Is(runErr, ErrNeedsInput) {
+			alreadyNeedsInput := run.Status == "needs_input"
 			run.Status = "needs_input"
-			run.Error = runErr.Error()
+			if !alreadyNeedsInput || strings.TrimSpace(run.Error) == "" {
+				run.Error = runErr.Error()
+			}
 			p.save(run, dir)
-			appendEvent(dir, "run.needs_input", map[string]any{"stage": run.Stage, "error": runErr.Error()})
+			if !alreadyNeedsInput {
+				appendEvent(dir, "run.needs_input", map[string]any{"stage": run.Stage, "error": runErr.Error()})
+			}
 			return p.result(run, "aguardando input"), runErr
 		}
 		if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
@@ -476,6 +549,9 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 	base.FromCommit = run.BaseCommit
 	base.Status = "syncing"
 	base.UpdatedAt = time.Now().UTC()
+	oldHead, _ := wt.Head(ctx)
+	stackMarker := run.StackParent != nil || strings.TrimSpace(run.StackRetargetBase) != "" || run.StackSyncPending
+	parentTask, parentRun := stackParentIDs(run)
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "base.sync.start", map[string]any{"base": baseRef, "from": run.BaseCommit})
 	trace.Event("base.sync.start", map[string]any{"base": baseRef, "from": run.BaseCommit})
@@ -543,6 +619,26 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 	if result.Merged {
 		_ = os.Remove(p.workArtifact(run, "questions.md"))
 		_ = os.Remove(filepath.Join(p.runDir(run), "questions.md"))
+	}
+	if stackMarker {
+		newHead, _ := wt.Head(ctx)
+		commits := []string(nil)
+		if oldHead != "" && newHead != "" && oldHead != newHead {
+			commits, _ = wt.LogOneline(ctx, oldHead, newHead, 50)
+		}
+		run.StackSyncPending = false
+		p.updateDeliveryAfterStackSync(run)
+		appendEvent(p.runDir(run), "stack.synced", map[string]any{
+			"old_head":        oldHead,
+			"new_head":        newHead,
+			"base_ref":        baseRef,
+			"base_commit":     run.BaseCommit,
+			"commits":         commits,
+			"parent_task_id":  parentTask,
+			"parent_run_id":   parentRun,
+			"already_current": !result.Merged,
+			"run_id":          run.ID,
+		})
 	}
 	p.save(run, p.runDir(run))
 	p.mirror(run)
@@ -1459,8 +1555,12 @@ type prStatus struct {
 
 func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool) error {
 	if p.deliveryMerged(run) {
-		_, err := p.recordPRMerged(run, prStatus{})
+		_, err := p.recordPRMerged(ctx, run, prStatus{})
 		return err
+	}
+	if StackMergeLocked(run) {
+		reason := stackMergeBlockedReason(run)
+		return fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 	}
 	poll := p.Cfg.Delivery.CIPollInterval.Std()
 	if poll <= 0 {
@@ -1491,6 +1591,14 @@ retry:
 		status, err := provider.Checks(ctx, run)
 		if err != nil {
 			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+			p.recordPRClosed(ctx, run, status)
+			return fmt.Errorf("%w: entrega bloqueada: PR está CLOSED", ErrDeliveryPending)
+		}
+		if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
+			_, recordErr := p.recordPRMerged(ctx, run, status)
+			return recordErr
 		}
 		external, err := p.reconcileHead(ctx, run, status, seenHeads)
 		if err != nil {
@@ -1671,6 +1779,16 @@ retry:
 		release()
 		return err
 	}
+	if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+		release()
+		p.recordPRClosed(ctx, run, status)
+		return fmt.Errorf("%w: entrega bloqueada: PR está CLOSED", ErrDeliveryPending)
+	}
+	if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
+		release()
+		_, recordErr := p.recordPRMerged(ctx, run, status)
+		return recordErr
+	}
 	external, err := p.reconcileHead(ctx, run, status, seenHeads)
 	if err != nil {
 		release()
@@ -1691,6 +1809,10 @@ retry:
 	if reason != "" || !ready {
 		release()
 		p.setDeliveryStatus(run, "waiting_ci")
+		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+			p.recordPRClosed(ctx, run, status)
+			return fmt.Errorf("%w: entrega bloqueada: PR está CLOSED", ErrDeliveryPending)
+		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timeout aguardando PR %s", ErrDeliveryPending, run.PRURL)
 		}
@@ -1719,7 +1841,7 @@ retry:
 		status = merged
 	}
 	release()
-	if _, err := p.recordPRMerged(run, status); err != nil {
+	if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 		return err
 	}
 	return nil
@@ -1737,7 +1859,7 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 		return err
 	}
 	if p.deliveryMerged(run) {
-		if _, err := p.recordPRMerged(run, prStatus{}); err != nil {
+		if _, err := p.recordPRMerged(ctx, run, prStatus{}); err != nil {
 			return err
 		}
 		return p.finishDeliverySuccess(ctx, run, Options{}, "manual")
@@ -1747,11 +1869,19 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 
 	switch p.mergeMode() {
 	case MergeModeAuto:
-		if status, err := p.checkProvider().Checks(ctx, run); err == nil && strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
-			if _, err := p.recordPRMerged(run, status); err != nil {
+		status, statusErr := p.checkProvider().Checks(ctx, run)
+		if statusErr == nil && strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+			p.recordPRClosed(ctx, run, status)
+			return fmt.Errorf("%w: PR %s está CLOSED; não há merge a reconciliar", ErrDeliveryPending, run.PRURL)
+		}
+		if statusErr == nil && strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
+			if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 				return err
 			}
 			return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
+		}
+		if StackMergeLocked(run) {
+			return fmt.Errorf("%w: %s", ErrDeliveryPending, stackMergeBlockedReason(run))
 		}
 		if err := p.awaitAndMergePR(ctx, run, trace, 0, true); err != nil {
 			return err
@@ -1778,12 +1908,13 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 			return err
 		}
 		if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
-			if _, err := p.recordPRMerged(run, status); err != nil {
+			if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 				return err
 			}
 			return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 		}
 		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
+			p.recordPRClosed(ctx, run, status)
 			return fmt.Errorf("%w: PR %s está CLOSED; não há merge a reconciliar", ErrDeliveryPending, run.PRURL)
 		}
 		return fmt.Errorf("%w: PR %s aberto; faça merge no host e rode aiw merge novamente para reconciliar", ErrDeliveryPending, run.PRURL)

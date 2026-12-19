@@ -28,7 +28,10 @@ type statusRow struct {
 	PR                       string
 	Author                   string
 	ApprovalReason           string
+	BlockedReason            string
 	Error                    string
+	BaseBranch               string
+	StackParent              string
 	UpdatedAt                time.Time
 	Title                    string
 	ControlQueued            bool
@@ -76,6 +79,7 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			RunID:          record.RunID,
 			Author:         record.Author,
 			ApprovalReason: record.ApprovalReason,
+			BlockedReason:  record.BlockedReason,
 			Title:          record.Title,
 			UpdatedAt:      record.UpdatedAt,
 		}
@@ -83,6 +87,8 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			row.Status = run.Status
 			row.Stage = run.Stage
 			row.Error = run.Error
+			row.BaseBranch = run.BaseBranch
+			row.StackParent = formatStatusStackParent(run.StackParent)
 			if run.Delivery != nil {
 				row.Delivery = run.Delivery.Status
 			}
@@ -153,9 +159,15 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 		{Header: "CUSTO", Width: 10, Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
 	}
 	table.MeasureColumns(columns, rows)
-	optional := make([]statusColumn, 0, 8)
+	optional := make([]statusColumn, 0, 10)
 	if statusHasDependencies(rows) {
 		optional = append(optional, statusColumn{Header: "DEPS", Optional: "deps", Width: 4, Value: func(row statusRow) string { return row.DependsOn }})
+	}
+	if statusHasBaseBranch(rows) {
+		optional = append(optional, statusColumn{Header: "BASE", Optional: "base", Width: 8, Value: func(row statusRow) string { return statusCell(row.BaseBranch) }})
+	}
+	if statusHasStackParent(rows) {
+		optional = append(optional, statusColumn{Header: "PAI", Optional: "parent", Width: 8, Value: func(row statusRow) string { return statusCell(row.StackParent) }})
 	}
 	if statusHasAuthor(rows) {
 		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Width: 6, Value: func(row statusRow) string { return statusCell(row.Author) }})
@@ -164,7 +176,7 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
 	if statusHasError(rows) {
-		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.Error, 48) }})
+		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Width: 8, Value: func(row statusRow) string { return truncateStatusText(statusErrorText(row), 48) }})
 	}
 	optional = append(optional,
 		statusColumn{Header: "RUN", Optional: "run", Width: 34, Value: func(row statusRow) string { return row.RunID }},
@@ -215,6 +227,50 @@ func statusHasDependencies(rows []statusRow) bool {
 	return false
 }
 
+func statusHasBaseBranch(rows []statusRow) bool {
+	for _, row := range rows {
+		if strings.TrimSpace(row.BaseBranch) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func statusHasStackParent(rows []statusRow) bool {
+	for _, row := range rows {
+		if strings.TrimSpace(row.StackParent) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func formatStatusStackParent(parent *pipeline.StackParentState) string {
+	if parent == nil {
+		return ""
+	}
+	taskID := strings.TrimSpace(parent.TaskID)
+	runID := strings.TrimSpace(parent.RunID)
+	switch {
+	case taskID != "" && runID != "":
+		return fmt.Sprintf("%s (run %s)", taskID, runID)
+	case taskID != "":
+		return taskID
+	default:
+		return runID
+	}
+}
+
+func statusErrorText(row statusRow) string {
+	if row.Status == "blocked" && strings.TrimSpace(row.BlockedReason) != "" {
+		return row.BlockedReason
+	}
+	if strings.TrimSpace(row.Error) != "" {
+		return row.Error
+	}
+	return row.BlockedReason
+}
+
 func statusHasAuthor(rows []statusRow) bool {
 	for _, row := range rows {
 		if strings.TrimSpace(row.Author) != "" {
@@ -235,7 +291,7 @@ func statusHasApprovalReason(rows []statusRow) bool {
 
 func statusHasError(rows []statusRow) bool {
 	for _, row := range rows {
-		if strings.TrimSpace(row.Error) != "" {
+		if strings.TrimSpace(statusErrorText(row)) != "" {
 			return true
 		}
 	}

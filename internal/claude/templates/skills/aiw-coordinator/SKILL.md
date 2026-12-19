@@ -184,6 +184,19 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
 - `mcp__aiw__unpause` remove apenas a pausa global e não retoma runs. Use-o
   somente após pedido explícito; nunca use `resume all` como atalho para
   despausar.
+- `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`) define quando a
+  tarefa dependente começa. Em `pr_open`, uma única dependência pendente com
+  PR aberto libera a dependente empilhada na branch head do PR pai; em
+  `pr_approved`, exige `reviewDecision=APPROVED` na liberação (depois de
+  iniciada, a run segue empilhada mesmo se o pai perder a aprovação). Mais de
+  uma dependência pendente, source/codebase diferente, PR fechado/mergeado ou
+  erro de leitura mantêm o bloqueio. A dependente recebe commits do pai por
+  merge sem force-push (`stack.synced`), abre o PR contra a branch do pai e,
+  quando o pai é mergeado, é retargetada para a base do codebase e sincronizada
+  (`stack.retargeted`). Enquanto houver vínculo/pendência de pilha, o AIW não
+  mergeia nem arma auto-merge do PR empilhado, em nenhum `delivery.merge`. Pai
+  fechado sem merge deixa o filho `needs_input` (`stack.parent_closed`); filho
+  mergeado na base do pai vai a `needs_input` (`stack_mismerged`, sem concluir).
 - Para fases sequenciais, use `depends_on` em vez de hold. Crie a fase seguinte
   e defina dependências com `mcp__aiw__set_dependencies`; o daemon a mantém
   bloqueada até a dependência concluir. `mcp__aiw__hold`/`mcp__aiw__unhold`
@@ -206,6 +219,7 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `mcp__aiw__merge` após confirmação humana; no manual ele apenas reconcilia PR
   já `MERGED` (PR aberto retorna pendência/erro claro). O merge faz merge de PR
   ou integração local conforme a source.
+- PRs empilhados por dependências ficam travados: `delivery.merge` não executa `gh pr merge`/auto-merge enquanto houver `stack_parent`, `stack_retarget_base` ou `stack_sync_pending`; após o merge do pai e o sync, a run volta ao poll (ou resume automático no `auto`).
 - Em `delivery.merge: delegated`, o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga): arma/rearma o auto-merge
   nativo e conclui a run com write-back quando o host mergeia.
