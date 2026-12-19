@@ -306,6 +306,9 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		if changed, err := wt.Changed(ctx); err == nil && !changed {
 			if remote := remoteEfetivo(run); remote != "" {
 				if ahead, err := wt.BranchAheadOfRemote(ctx, remote, run.Branch); err == nil && ahead {
+					if err := p.checkPushPins(ctx, run, wt, baseBranch(ctx, run)); err != nil {
+						return p.pauseRefreshFailure(run, localHead, "push", err)
+					}
 					if err := wt.Push(ctx); err != nil {
 						return p.pauseRefreshFailure(run, localHead, "push", err)
 					}

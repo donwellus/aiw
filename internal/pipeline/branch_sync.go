@@ -358,8 +358,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 		result.ConflictFiles = append([]string(nil), conflicts...)
 		for _, file := range conflicts {
 			if protectedConflictPath(file) {
-				_ = wt.AbortMerge(ctx)
-				_ = wt.ResetHard(ctx, oldHead)
+				_ = wt.AbortMergeAndReset(ctx, oldHead)
 				err := fmt.Errorf("conflito em arquivo de requisitos/spec/plano; decisão humana necessária: %s", file)
 				result.Result = "conflict"
 				result.Error = err.Error()
@@ -370,20 +369,18 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 		if p.resolveConflictsEnabled() {
 			state := &ConflictState{Attempts: 1, BaseRef: baseRef, BaseCommit: baseCommit, Files: append([]string(nil), conflicts...)}
 			onFail := func(failErr error) (bool, error) {
-				_ = wt.AbortMerge(ctx)
-				_ = wt.ResetHard(ctx, oldHead)
+				_ = wt.AbortMergeAndReset(ctx, oldHead)
 				result.Result = "conflict"
 				result.Error = failErr.Error()
 				p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, failErr, stackSync)
 				return true, failErr
 			}
-			handled, resolveErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, conflicts, state, opts.BudgetUSD, onFail)
+			handled, resolveErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, conflicts, state, opts.BudgetUSD, onFail)
 			if resolveErr != nil {
 				return result, resolveErr
 			}
 			if !handled {
-				_ = wt.AbortMerge(ctx)
-				_ = wt.ResetHard(ctx, oldHead)
+				_ = wt.AbortMergeAndReset(ctx, oldHead)
 				err := errors.New("conflito de integração não resolvido")
 				result.Result = "conflict"
 				result.Error = err.Error()
@@ -391,8 +388,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 				return result, err
 			}
 		} else {
-			_ = wt.AbortMerge(ctx)
-			_ = wt.ResetHard(ctx, oldHead)
+			_ = wt.AbortMergeAndReset(ctx, oldHead)
 			err := errors.New("conflito de merge; resolução automática desabilitada")
 			result.Result = "conflict"
 			result.Error = err.Error()
@@ -428,6 +424,13 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 	}
 
 	if remoteEfetivo(run) != "" {
+		if err := p.checkPushPins(ctx, run, wt, baseRef); err != nil {
+			_ = wt.ResetHard(ctx, oldHead)
+			result.Result = "failed"
+			result.Error = err.Error()
+			p.persistBranchSyncFailure(run, result, "push", err)
+			return result, err
+		}
 		if err := wt.Push(ctx); err != nil {
 			_ = wt.ResetHard(ctx, oldHead)
 			result.Result = "failed"
@@ -486,6 +489,13 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 	}
 
 	if remoteEfetivo(run) != "" {
+		if err := p.checkPushPins(ctx, run, wt, baseRef); err != nil {
+			_ = wt.ResetHard(ctx, oldHead)
+			result.Result = "failed"
+			result.Error = err.Error()
+			p.persistBranchSyncFailure(run, result, "push", err)
+			return result, err
+		}
 		if err := wt.PushForceWithLease(ctx); err != nil {
 			_ = wt.ResetHard(ctx, oldHead)
 			result.Result = "failed"

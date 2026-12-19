@@ -116,6 +116,7 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 		if strings.TrimSpace(row.Title) == "" {
 			row.Title = "-"
 		}
+		row.PR = statusCell(row.PR)
 		rows = append(rows, row)
 	}
 	return rows
@@ -153,41 +154,41 @@ func renderStatusTable(out io.Writer, rows []statusRow, width int) {
 
 func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	columns := []statusColumn{
-		{Header: "TAREFA", Width: 6, Value: func(row statusRow) string { return row.ID }},
-		{Header: "STATUS", Width: 8, Value: func(row statusRow) string { return statusCellValue(row) }},
-		{Header: "ESTÁGIO", Width: 9, Value: func(row statusRow) string { return formatStatusStage(row) }},
-		{Header: "CUSTO", Width: 10, Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
+		{Header: "TAREFA", Value: func(row statusRow) string { return row.ID }},
+		{Header: "STATUS", Value: func(row statusRow) string { return statusCellValue(row) }},
+		{Header: "ESTÁGIO", Value: func(row statusRow) string { return formatStatusStage(row) }},
+		{Header: "CUSTO", Value: func(row statusRow) string { return fmt.Sprintf("US$ %.4f", row.CostUSD) }},
 	}
 	table.MeasureColumns(columns, rows)
 	optional := make([]statusColumn, 0, 10)
 	if statusHasDependencies(rows) {
-		optional = append(optional, statusColumn{Header: "DEPS", Optional: "deps", Width: 4, Value: func(row statusRow) string { return row.DependsOn }})
+		optional = append(optional, statusColumn{Header: "DEPS", Optional: "deps", Value: func(row statusRow) string { return row.DependsOn }})
 	}
 	if statusHasBaseBranch(rows) {
-		optional = append(optional, statusColumn{Header: "BASE", Optional: "base", Width: 8, Value: func(row statusRow) string { return statusCell(row.BaseBranch) }})
+		optional = append(optional, statusColumn{Header: "BASE", Optional: "base", Value: func(row statusRow) string { return statusCell(row.BaseBranch) }})
 	}
 	if statusHasStackParent(rows) {
-		optional = append(optional, statusColumn{Header: "PAI", Optional: "parent", Width: 8, Value: func(row statusRow) string { return statusCell(row.StackParent) }})
+		optional = append(optional, statusColumn{Header: "PAI", Optional: "parent", Value: func(row statusRow) string { return statusCell(row.StackParent) }})
 	}
 	if statusHasAuthor(rows) {
-		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Width: 6, Value: func(row statusRow) string { return statusCell(row.Author) }})
+		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Value: func(row statusRow) string { return statusCell(row.Author) }})
 	}
 	if statusHasApprovalReason(rows) {
-		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Width: 8, Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
+		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
 	}
 	if statusHasError(rows) {
-		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Width: 8, Value: func(row statusRow) string { return truncateStatusText(statusErrorText(row), 48) }})
+		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Value: func(row statusRow) string { return truncateStatusText(statusErrorText(row), 48) }})
 	}
 	optional = append(optional,
-		statusColumn{Header: "RUN", Optional: "run", Width: 34, Value: func(row statusRow) string { return row.RunID }},
-		statusColumn{Header: "FONTE", Optional: "source", Width: 8, Value: func(row statusRow) string { return row.Source }},
-		statusColumn{Header: "ATUALIZADO", Optional: "updated", Width: 16, Value: func(row statusRow) string {
+		statusColumn{Header: "RUN", Optional: "run", Value: func(row statusRow) string { return row.RunID }},
+		statusColumn{Header: "PR", Optional: "pr", Value: func(row statusRow) string { return statusCell(row.PR) }},
+		statusColumn{Header: "FONTE", Optional: "source", Value: func(row statusRow) string { return row.Source }},
+		statusColumn{Header: "ATUALIZADO", Optional: "updated", Value: func(row statusRow) string {
 			if row.UpdatedAt.IsZero() {
 				return "-"
 			}
 			return row.UpdatedAt.Local().Format("2006-01-02 15:04")
 		}},
-		statusColumn{Header: "PR", Optional: "pr", Width: 6, Value: func(row statusRow) string { return row.PR }},
 	)
 	table.MeasureColumns(optional, rows)
 	columns = table.SelectOptional(columns, optional, width, 60)

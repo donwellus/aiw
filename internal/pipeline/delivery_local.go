@@ -43,6 +43,10 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 		return nil, err
 	}
 	if !contains {
+		oldHead, err := wt.Head(ctx)
+		if err != nil {
+			return nil, err
+		}
 		conflicts, err := wt.Merge(ctx, mainRef)
 		if err != nil && len(conflicts) == 0 {
 			return nil, fmt.Errorf("integrando %s na branch da run: %w", mainRef, err)
@@ -50,19 +54,29 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 		if len(conflicts) > 0 {
 			for _, file := range conflicts {
 				if protectedConflictPath(file) {
-					p.abortMerge(ctx, wt)
-					return nil, p.failLocalConflict(ctx, run, fmt.Errorf("conflito em arquivo de requisitos/spec/plano: %s", file))
+					err := fmt.Errorf("conflito em arquivo de requisitos/spec/plano: %s", file)
+					if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
+						err = errors.Join(err, rbErr)
+					}
+					return nil, p.failLocalConflict(ctx, run, err)
 				}
 			}
 			conflict := &ConflictState{Attempts: 1, BaseRef: mainRef, BaseCommit: mainSHA, Files: conflicts}
-			handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, mainRef, conflicts, conflict, budget, func(err error) (bool, error) {
+			handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, mainRef, oldHead, conflicts, conflict, budget, func(err error) (bool, error) {
+				if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
+					err = errors.Join(err, rbErr)
+				}
 				return true, p.failLocalConflict(ctx, run, err)
 			})
 			if conflictErr != nil {
 				return nil, conflictErr
 			}
 			if !handled {
-				return nil, p.failLocalConflict(ctx, run, errors.New("conflito de integração não resolvido"))
+				err := errors.New("conflito de integração não resolvido")
+				if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
+					err = errors.Join(err, rbErr)
+				}
+				return nil, p.failLocalConflict(ctx, run, err)
 			}
 		}
 		appendEvent(p.runDir(run), "delivery.integrated", map[string]any{"main": mainRef, "commit": mainSHA})
@@ -128,6 +142,11 @@ func (p *Pipeline) finishLocalDelivery(ctx context.Context, run *RunState, mainR
 	head, err := wt.Head(ctx)
 	if err != nil {
 		return err
+	}
+	if err := worktree.CheckPushGitlinks(ctx, wt.Path, "", mainRef); err != nil {
+		p.ensureLocalDelivery(run).Status = "push_failed"
+		p.save(run, p.runDir(run))
+		return fmt.Errorf("%w: push de %s bloqueado: %v; a task não foi concluída", ErrDeliveryPending, mainRef, err)
 	}
 	if err := worktree.FastForward(ctx, run.Repo, mainRef, head); err != nil {
 		p.ensureLocalDelivery(run).Status = "needs_clean_main"

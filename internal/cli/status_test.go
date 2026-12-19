@@ -257,9 +257,9 @@ func wholeGraphemePrefix(prefix, full string) bool {
 
 func TestStatusTableEmojiWidth(t *testing.T) {
 	titles := []string{
-		strings.Repeat("👨‍👩‍👧", 60),
-		strings.Repeat("漢字", 80),
-		strings.Repeat("👨‍👩‍👧漢", 40),
+		strings.Repeat("👨‍👩‍👧", 90),
+		strings.Repeat("漢字", 100),
+		strings.Repeat("👨‍👩‍👧漢", 70),
 	}
 	for _, title := range titles {
 		row := statusRow{ID: "140", Status: "running", Stage: "implement", CostUSD: 0.0018, Title: title}
@@ -572,6 +572,346 @@ func TestShowActiveFailedDisappearsAfterTerminal(t *testing.T) {
 				t.Fatalf("mensagem de lista vazia ausente:\n%s", out.String())
 			}
 		})
+	}
+}
+
+func TestStatusTablePRPrioritizedOverSource(t *testing.T) {
+	row := statusRow{
+		ID:      "1",
+		Status:  "running",
+		Stage:   "test",
+		CostUSD: 0.0018,
+		RunID:   "run-1",
+		Source:  "github",
+		PR:      "#62",
+		Title:   "Tarefa",
+	}
+
+	columns, _ := statusLayout([]statusRow{row}, 200)
+	idxPR, idxFonte := -1, -1
+	for i, column := range columns {
+		switch column.Header {
+		case "PR":
+			idxPR = i
+		case "FONTE":
+			idxFonte = i
+		}
+	}
+	if idxPR < 0 || idxFonte < 0 {
+		t.Fatalf("esperava colunas PR e FONTE em width 200: %+v", columns)
+	}
+	if idxPR >= idxFonte {
+		t.Fatalf("PR deveria aparecer antes de FONTE: PR=%d FONTE=%d", idxPR, idxFonte)
+	}
+
+	var wide strings.Builder
+	renderStatusTable(&wide, []statusRow{row}, 200)
+	headerFields := strings.Fields(strings.Split(strings.TrimSuffix(wide.String(), "\n"), "\n")[0])
+	posPR, posFonte := -1, -1
+	for i, field := range headerFields {
+		switch field {
+		case "PR":
+			posPR = i
+		case "FONTE":
+			posFonte = i
+		}
+	}
+	if posPR < 0 || posFonte < 0 || posPR >= posFonte {
+		t.Fatalf("cabeçalho deveria ter PR antes de FONTE: %q", headerFields)
+	}
+
+	narrowColumns, _ := statusLayout([]statusRow{row}, 115)
+	hasPR, hasFonte := false, false
+	for _, column := range narrowColumns {
+		switch column.Header {
+		case "PR":
+			hasPR = true
+		case "FONTE":
+			hasFonte = true
+		}
+	}
+	if !hasPR || hasFonte {
+		t.Fatalf("width 115 deveria manter PR e omitir FONTE: PR=%v FONTE=%v", hasPR, hasFonte)
+	}
+
+	var narrow strings.Builder
+	renderStatusTable(&narrow, []statusRow{row}, 115)
+	lines := strings.Split(strings.TrimSuffix(narrow.String(), "\n"), "\n")
+	if !strings.Contains(lines[0], "PR") || strings.Contains(lines[0], "FONTE") {
+		t.Fatalf("cabeçalho em width 115 deveria conter PR e omitir FONTE: %q", lines[0])
+	}
+	if !strings.Contains(lines[1], "#62") {
+		t.Fatalf("linha de dados em width 115 deveria conter a célula #62: %q", lines[1])
+	}
+}
+
+func statusColumnByHeader(t *testing.T, columns []statusColumn, header string) (int, statusColumn) {
+	t.Helper()
+	for i, column := range columns {
+		if column.Header == header {
+			return i, column
+		}
+	}
+	t.Fatalf("coluna %q ausente: %+v", header, columns)
+	return -1, statusColumn{}
+}
+
+func TestStatusLayoutContentDrivenWidths(t *testing.T) {
+	runID := "20261219-014353-159-97bad6"
+	row := statusRow{
+		ID:      "1",
+		Status:  "running",
+		Stage:   "test",
+		CostUSD: 0.0018,
+		RunID:   runID,
+		Source:  "github",
+		PR:      "#62",
+		Title:   "Tarefa",
+	}
+	columns, _ := statusLayout([]statusRow{row}, 200)
+	_, statusCol := statusColumnByHeader(t, columns, "STATUS")
+	if statusCol.Width != 7 {
+		t.Fatalf("largura STATUS = %d, esperado 7", statusCol.Width)
+	}
+	_, runCol := statusColumnByHeader(t, columns, "RUN")
+	if runCol.Width != len(runID) {
+		t.Fatalf("largura RUN = %d, esperado %d", runCol.Width, len(runID))
+	}
+	_, prCol := statusColumnByHeader(t, columns, "PR")
+	if prCol.Width != 3 {
+		t.Fatalf("largura PR = %d, esperado 3", prCol.Width)
+	}
+	for _, column := range columns[:len(columns)-1] {
+		want := displayWidth(column.Header)
+		if got := displayWidth(column.Value(row)); got > want {
+			want = got
+		}
+		if column.Width != want {
+			t.Fatalf("coluna %s: largura %d, esperado %d (conteúdo)", column.Header, column.Width, want)
+		}
+	}
+
+	var out strings.Builder
+	renderStatusTable(&out, []statusRow{row}, 200)
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("esperava header + linha de dados, obtive %d: %q", len(lines), lines)
+	}
+	if !strings.Contains(lines[1], "running  test") {
+		t.Fatalf("running deveria ser seguido de exatamente 2 espaços até a próxima coluna: %q", lines[1])
+	}
+	if strings.Contains(lines[1], "running   test") {
+		t.Fatalf("running não deveria ter padding de alinhamento: %q", lines[1])
+	}
+	if !strings.Contains(lines[1], runID+"  #62") {
+		t.Fatalf("RunID deveria ser seguido de exatamente 2 espaços até PR: %q", lines[1])
+	}
+}
+
+func TestStatusLayoutPRDashWidth(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "102",
+		Source: "folder",
+		Status: "blocked",
+		Title:  "Bloqueada",
+	}}, nil)
+	if len(rows) != 1 || rows[0].PR != "-" {
+		t.Fatalf("row.PR de tarefa bloqueada sem run = %+v", rows)
+	}
+	columns, _ := statusLayout(rows, 200)
+	prIndex, prCol := statusColumnByHeader(t, columns, "PR")
+	fonteIndex := indexOfStatusColumn(columns, "FONTE")
+	if fonteIndex < 0 {
+		t.Fatalf("coluna FONTE ausente em width 200: %+v", columns)
+	}
+	if prCol.Width != 2 {
+		t.Fatalf("largura PR = %d, esperado 2 (cabeçalho PR)", prCol.Width)
+	}
+	if got := prCol.Value(rows[0]); got != "-" {
+		t.Fatalf("Value da coluna PR = %q, esperado -", got)
+	}
+	if prIndex >= fonteIndex {
+		t.Fatalf("PR deveria aparecer antes de FONTE: PR=%d FONTE=%d", prIndex, fonteIndex)
+	}
+
+	var out strings.Builder
+	renderStatusTable(&out, rows, 200)
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("esperava header + linha de dados, obtive %d: %q", len(lines), lines)
+	}
+	rest := lines[1]
+	for _, column := range columns[:prIndex] {
+		_, rest = takeDisplayCells(rest, column.Width)
+		_, rest = takeDisplayCells(rest, 2)
+	}
+	cell, rest := takeDisplayCells(rest, prCol.Width)
+	if cell != "- " {
+		t.Fatalf("célula PR renderizada = %q, esperado %q", cell, "- ")
+	}
+	sep, _ := takeDisplayCells(rest, 2)
+	if sep != "  " {
+		t.Fatalf("separador após PR = %q, esperado \"  \"", sep)
+	}
+	if !strings.Contains(lines[1], "-   ") {
+		t.Fatalf("PR com - deveria ser seguido de 1 espaço de padding + 2 de separador: %q", lines[1])
+	}
+}
+
+func indexOfStatusColumn(columns []statusColumn, header string) int {
+	for i, column := range columns {
+		if column.Header == header {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestStatusTableColumnSeparatorIsTwoSpaces(t *testing.T) {
+	row := statusRow{
+		ID:      "1",
+		Status:  "running",
+		Stage:   "test",
+		CostUSD: 0.0018,
+		RunID:   "run-1",
+		Source:  "github",
+		PR:      "#62",
+		Title:   "Tarefa",
+	}
+	for _, width := range []int{200, 145, 115} {
+		columns, _ := statusLayout([]statusRow{row}, width)
+		var out strings.Builder
+		renderStatusTable(&out, []statusRow{row}, width)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("width %d: esperava header + linha de dados, obtive %d: %q", width, len(lines), lines)
+		}
+		headerWants := make([]string, len(columns))
+		dataWants := make([]string, len(columns))
+		for i, column := range columns {
+			headerWants[i] = column.Header
+			dataWants[i] = column.Value(row)
+		}
+		for lineIndex, line := range lines {
+			kind := "header"
+			wants := headerWants
+			if lineIndex == 1 {
+				kind = "dados"
+				wants = dataWants
+			}
+			rest := line
+			for i, column := range columns[:len(columns)-1] {
+				var cell string
+				cell, rest = takeDisplayCells(rest, column.Width)
+				if got := strings.TrimRight(cell, " "); got != wants[i] {
+					t.Fatalf("width %d %s coluna %s: célula %q, esperado %q", width, kind, column.Header, got, wants[i])
+				}
+				var sep string
+				sep, rest = takeDisplayCells(rest, 2)
+				if sep != "  " {
+					t.Fatalf("width %d %s coluna %s: separador %q, esperado \"  \"", width, kind, column.Header, sep)
+				}
+			}
+			if got := strings.TrimRight(rest, " "); got != wants[len(wants)-1] {
+				t.Fatalf("width %d %s última coluna: célula %q, esperado %q", width, kind, got, wants[len(wants)-1])
+			}
+		}
+	}
+}
+
+func TestStatusRowsPRFallbackToDash(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "102",
+		Source: "folder",
+		Status: "blocked",
+		Title:  "Bloqueada",
+	}}, nil)
+	if len(rows) != 1 {
+		t.Fatalf("esperava 1 linha, obtive %d", len(rows))
+	}
+	if rows[0].PR != "-" {
+		t.Fatalf("row.PR de tarefa bloqueada sem run = %q, esperado -", rows[0].PR)
+	}
+
+	columns, _ := statusLayout(rows, 200)
+	prIndex := -1
+	for i, column := range columns {
+		if column.Header == "PR" {
+			prIndex = i
+			if got := column.Value(rows[0]); got != "-" {
+				t.Fatalf("Value da coluna PR = %q, esperado -", got)
+			}
+		}
+	}
+	if prIndex < 0 {
+		t.Fatalf("coluna PR ausente em width 200: %+v", columns)
+	}
+	var rendered strings.Builder
+	renderStatusTable(&rendered, rows, 200)
+	lines := strings.Split(strings.TrimSuffix(rendered.String(), "\n"), "\n")
+	if !strings.Contains(lines[0], "PR") {
+		t.Fatalf("cabeçalho deveria conter PR: %q", lines[0])
+	}
+	rest := lines[1]
+	for _, column := range columns[:prIndex] {
+		_, rest = takeDisplayCells(rest, column.Width)
+		_, rest = takeDisplayCells(rest, 2)
+	}
+	cell, _ := takeDisplayCells(rest, columns[prIndex].Width)
+	if got := strings.TrimSpace(cell); got != "-" {
+		t.Fatalf("célula PR renderizada = %q, esperado -", got)
+	}
+
+	direct := statusRow{ID: "103", Status: "blocked", Stage: "-", Title: "Sem PR"}
+	directColumns, _ := statusLayout([]statusRow{direct}, 200)
+	directPRIndex := -1
+	for i, column := range directColumns {
+		if column.Header == "PR" {
+			directPRIndex = i
+			if got := column.Value(direct); got != "-" {
+				t.Fatalf("Value da coluna PR para linha direta = %q, esperado -", got)
+			}
+		}
+	}
+	if directPRIndex < 0 {
+		t.Fatalf("coluna PR ausente para linha direta: %+v", directColumns)
+	}
+	var directRendered strings.Builder
+	renderStatusTable(&directRendered, []statusRow{direct}, 200)
+	directLines := strings.Split(strings.TrimSuffix(directRendered.String(), "\n"), "\n")
+	rest = directLines[1]
+	for _, column := range directColumns[:directPRIndex] {
+		_, rest = takeDisplayCells(rest, column.Width)
+		_, rest = takeDisplayCells(rest, 2)
+	}
+	cell, _ = takeDisplayCells(rest, directColumns[directPRIndex].Width)
+	if got := strings.TrimSpace(cell); got != "-" {
+		t.Fatalf("célula PR renderizada para linha direta = %q, esperado -", got)
+	}
+
+	if got := prLabel("https://github.com/owner/repo/pull/123"); got != "#123" {
+		t.Fatalf("prLabel URL = %q, esperado #123", got)
+	}
+	if got := prLabel(""); got != "-" {
+		t.Fatalf("prLabel vazio = %q, esperado -", got)
+	}
+
+	withRun := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "104",
+		Source: "folder",
+		Status: "running",
+		RunID:  "run-pr",
+		Title:  "Com PR",
+	}}, map[string]*pipeline.RunState{
+		"run-pr": {
+			ID:     "run-pr",
+			Status: "running",
+			Stage:  "deliver",
+			PRURL:  "https://github.com/owner/repo/pull/123",
+		},
+	})
+	if len(withRun) != 1 || withRun[0].PR != "#123" {
+		t.Fatalf("rows com PR = %+v", withRun)
 	}
 }
 

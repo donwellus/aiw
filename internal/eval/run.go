@@ -19,6 +19,7 @@ import (
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/runner"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
@@ -399,13 +400,21 @@ func prepareRepo(ctx context.Context, src, dst, baseRef string) error {
 	return nil
 }
 
+var (
+	verifyKillGrace = process.DefaultKillGrace
+	verifyWaitDelay = process.DefaultWaitDelay
+)
+
 func runVerify(ctx context.Context, dir, command string) (string, int, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = dir
 	var buffer bytes.Buffer
 	cmd.Stdout = &buffer
 	cmd.Stderr = &buffer
-	if err := cmd.Run(); err != nil {
+	cleanup := process.ConfigureCommand(cmd, verifyKillGrace, verifyWaitDelay)
+	err := cmd.Run()
+	cleanup()
+	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			return buffer.String(), exitErr.ExitCode(), nil
 		}
