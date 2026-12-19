@@ -194,7 +194,7 @@ aiw resume <run-id>
 | `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado (o daemon processa review/CI periodicamente, sem mergear); em `delegated` força uma passagem de review/CI e arma o auto-merge nativo (o daemon também faz essa passagem periodicamente) |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
 | `aiw cancel <run-id>` | cancela uma run em andamento/pausada/needs_input |
-| `aiw approve <run-id> <gate>` | aprova `intake`, `spec` ou `plan` |
+| `aiw approve <run-id> <gate>` | aprova `intake`, `spec`, `plan` ou `size` |
 | `aiw resume <run-id>` | retoma execução pausada/falha |
 | `aiw resume --all` | remove a pausa global e retoma runs paused/canceladas |
 
@@ -515,6 +515,7 @@ implement → test → review
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
 - A passagem periódica é leve: não faz o sync preventivo de base (`syncBaseIfNeeded`/`ensureBaseInBranch`) nem o push decorrente dele. Ela mantém a mesma `resume_policy` do `resume` e pode resolver conflito real, aplicar `update-branch`/rerun e corrigir CI/review externo — ações que podem dar push como resposta observada, não como sync preventivo.
 - Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.pr_json_retry`/`delivery.pr_json_blocked` na regeneração única e no bloqueio por metadado, `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`). `delivery.pr_json_fallback` não existe mais.
+- Limite de tamanho da entrega (`delivery.max_added_lines`): default `1000` linhas adicionadas; `0` explícito desativa o enforcement e valor negativo é inválido. A contagem usa o `.aiw-run/diff.patch` gerado por `snapshotDiff` (também espelhado em `.aiw/runs/<run-id>/`), soma apenas linhas `+` de hunks (sem cabeçalhos `+++ `/`--- `, contexto, remoções, metadados `diff --git`/`index`/`@@` ou payload binário de `Binary files ... differ`/`GIT binary patch`) e exclui arquivos de teste: basename com sufixo `_test.go`, `*.test.*` ou `*.spec.*`, e qualquer segmento de diretório igual a `test`, `tests`, `testdata`, `__tests__`, `spec` ou `specs` (case-insensitive e em qualquer nível, inclusive na raiz). Acima do limite sem `Gates["size"] == "approved"`, a run pausa após implement/testes antes do review e revalida no início do `deliver` (inclusive correções pós-review e PR existente) antes de qualquer commit, push ou criação/atualização de PR: grava `.aiw-run/delivery-size-blocked.md` espelhado em `.aiw/runs/<run-id>/` com total, limite, quebra por arquivo e instruções, registra `Gates["size"] = "escalated"` em `run.json`, emite `delivery_size.blocked` (com `added_lines`, `limit`, `files` e `artifact`) e mantém o estágio `pending` para que `resume` não peça aprovação do gate de review/deliver. Decisão humana: `aiw approve <run-id> size` (ou MCP `aiw_approve` com `gate: "size"`) + `aiw resume <run-id>`, emitindo `gate.approved` (`gate: "size"`) e `delivery_size.approved` com a última contagem/limite; a aprovação persiste para todas as checagens seguintes da run. Alternativamente, divida manualmente ou pelo coordenador em issues/PRs empilhados via `depends_on`/`start_after` (a pipeline não cria issues automaticamente). `aiw doctor` exibe `delivery.max_added_lines: <N> (ativo)` ou `delivery.max_added_lines: 0 (desativado)`.
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
 - Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
 - `delivery.reviewers` pede review no PR recém-criado: aceita lista de logins de usuários (`[alice, bob]`) ou o escalar `auto`. Times (`org/team`, qualquer `/`) são rejeitados; `delivery.reviewers_count` (default 2) só limita o `auto`. O pedido ocorre depois de abrir o PR, somente a usuários, e não é refeito em resume, correções nem para PR adotado.
@@ -903,6 +904,7 @@ delivery:
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
   poll_interval: 5m            # 0 desliga; default 5m; passagem de manual e delegated
+  max_added_lines: 1000        # default; 0 desativa; negativo inválido
   reviewers: []                # lista de logins de usuários ou auto; times são rejeitados
   reviewers_count: 2           # só no auto; default 2
 
@@ -1000,7 +1002,7 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `delivery.external_review_bot_commands` (mapa login→comando),
   `defaults.workers/budget_usd/timeout/drain_timeout/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
-  `workspace.gates.<intake|spec|plan|review>` e
+  `workspace.gates.<intake|spec|plan|review>` (o gate de processo `size` não é configurável em `workspace.gates`; decorre de `delivery.max_added_lines`) e
   `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`,
   `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
   `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,

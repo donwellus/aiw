@@ -35,6 +35,7 @@ var deliveryFields = map[string]fieldKind{
 	"resolve_conflicts":            kindString,
 	"conflict_max_rounds":          kindInt,
 	"poll_interval":                kindDuration,
+	"max_added_lines":              kindInt,
 	"reviewers":                    kindReviewers,
 	"reviewers_count":              kindInt,
 }

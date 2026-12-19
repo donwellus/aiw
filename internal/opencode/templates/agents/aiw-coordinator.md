@@ -328,6 +328,12 @@ Regras:
   `target=intake|spec|plan`: `plan` só regenera o plano; `spec` regenera spec e
   plano; `intake` volta ao intake. Pergunte ao humano qual target se houver
   dúvida.
+- Run pausada com `gate: "size"` (`delivery.max_added_lines` excedido) não é
+  gate de spec/plano: após confirmação humana, use `aiw_approve` com
+  `gate: "size"` e depois `aiw_resume`; a aprovação persiste na run.
+  Alternativamente, proponha dividir manualmente em issues/PRs empilhados via
+  `depends_on`/`start_after` (`aiw_create_issue`/`aiw_set_dependencies`); a
+  pipeline não cria issues automaticamente.
 - Ao mostrar o preview, deixe claro que o texto foi redigido pelo coordenador e
   precisa ser revisado; não apresente como decisão humana.
 - Nunca sugira editar manualmente `plan.md`/`spec.md` como fluxo normal; use o

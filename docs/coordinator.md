@@ -236,7 +236,7 @@ Controle:
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
 | `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
 | `aiw_daemon_stop` | encerra o daemon com drain — confirmação no OpenCode; retorna `active_runs` (tarefa/run/estágio/status/elapsed/delivery), `queued_tasks` e `transitions` observadas, além do resultado final |
-| `aiw_approve` | aprova gate intake/spec/plan — confirmação no OpenCode |
+| `aiw_approve` | aprova gate intake/spec/plan/size — confirmação no OpenCode |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |
 | `aiw_operation_cancel` | cancela operação pendente/em execução |
@@ -294,6 +294,7 @@ aiw_daemon_restart {confirm: true}
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
 - Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.*` operacional (exceto `delivery.mode`), incluindo
+  `delivery.max_added_lines` (inteiro; default `1000`, `0` desativa, negativo inválido),
   `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
   de bots de review) e `delivery.external_review_bot_commands` (mapa
@@ -727,6 +728,38 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `delivery.external_review_bots` e `delivery.external_review_bot_commands` são
   editáveis pelo fluxo `config_preview`/`config_apply`, inclusive o escalar
   `auto`, as listas de logins e o mapa login→comando de re-review de bots.
+- Limite de tamanho da entrega (`delivery.max_added_lines`): default `1000`
+  linhas adicionadas; `0` explícito desativa o enforcement e negativo é
+  inválido. A contagem usa o `.aiw-run/diff.patch` (espelhado em
+  `.aiw/runs/<run-id>/`): apenas linhas `+` de hunks, sem cabeçalhos `+++ `/
+  `--- `, contexto, remoções, metadados ou binários (`Binary files ... differ`
+  e `GIT binary patch`). Arquivos de teste são excluídos: basename `_test.go`,
+  `*.test.*` e `*.spec.*`, e qualquer segmento de diretório `test`, `tests`,
+  `testdata`, `__tests__`, `spec` ou `specs` (case-insensitive, em qualquer
+  nível inclusive na raiz).
+- Acima do limite sem `Gates["size"] == "approved"`, a run pausa após
+  implement/testes antes do review e revalida no início do `deliver` (inclusive
+  correções pós-review e PR existente) antes de qualquer commit/push/criação ou
+  atualização de PR. A pausa grava `.aiw-run/delivery-size-blocked.md`
+  (espelhado em `.aiw/runs/<run-id>/`) com total, limite, quebra por arquivo e
+  instruções, registra `Gates["size"] = "escalated"` em `run.json` (`gate: "size"`
+  em `aiw_situation`), emite `delivery_size.blocked` (`added_lines`, `limit`,
+  `files`, `artifact`) e mantém o estágio `pending` (não exige aprovação do
+  gate de review/deliver no resume). `delivery.max_added_lines: 0` não cria
+  artefato, evento nem gate `size`; `size` não é configurável em
+  `workspace.gates`.
+- Decisão humana para o gate `size`: após confirmação, chame `aiw_approve` com
+  `gate: "size"` (ou `aiw approve <run-id> size`) e depois `aiw_resume`/`aiw
+  resume <run-id>`. A aprovação persiste em `run.json`, emite `gate.approved`
+  (`gate: "size"`) e `delivery_size.approved` (`added_lines`, `limit` da última
+  avaliação; fallback: limite efetivo da config e `0`) e vale para todas as
+  checagens seguintes da run, inclusive no `deliver`. Alternativamente,
+  proponha e execute a divisão manual/coordenador em issues/PRs empilhados via
+  `depends_on`/`start_after` (`aiw_set_dependencies`, `aiw_create_issue`); a
+  pipeline não cria issues automaticamente.
+- `aiw doctor` exibe `delivery.max_added_lines: <N> (ativo)` ou
+  `delivery.max_added_lines: 0 (desativado)`; `delivery.max_added_lines` é
+  editável pelo fluxo `config_preview`/`config_apply`.
 - `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `aiw_config_preview` → confirmação humana → `aiw_config_apply` (com o

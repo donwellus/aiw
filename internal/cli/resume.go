@@ -124,7 +124,7 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 				if outcome.Reason != "" {
 					fmt.Fprintf(out, "%s\n", outcome.Reason)
 				}
-				fmt.Fprintf(out, "aprove gates com: aiw approve %s <intake|spec|plan>\n", outcome.RunID)
+				fmt.Fprintf(out, "aprove gates com: aiw approve %s <intake|spec|plan|size>\n", outcome.RunID)
 				fmt.Fprintf(out, "continue com: aiw resume %s\n", outcome.RunID)
 				return nil
 			case "needs_input":

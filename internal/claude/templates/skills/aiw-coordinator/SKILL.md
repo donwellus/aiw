@@ -94,6 +94,12 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   de download.
 - Para run `paused` em gate de spec/plano, não use `mcp__aiw__answer`. Use o
   fluxo de refine abaixo.
+- Run pausada com `gate: "size"` (`delivery.max_added_lines` excedido) não é
+  gate de spec/plano: após confirmação humana, use `mcp__aiw__approve` com
+  `gate: "size"` e depois `mcp__aiw__resume`; a aprovação persiste na run.
+  Alternativamente, proponha dividir manualmente em issues/PRs empilhados via
+  `depends_on`/`start_after` (`mcp__aiw__create_issue`/`mcp__aiw__set_dependencies`);
+  a pipeline não cria issues automaticamente.
 
 ## Refine
 

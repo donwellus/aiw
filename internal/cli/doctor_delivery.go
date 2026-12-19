@@ -224,6 +224,15 @@ func deliveryPollSummary(cfg *config.Config) string {
 	return fmt.Sprintf("delivery.poll_interval: %s (manual e delegated)", poll)
 }
 
+// deliverySizeSummary descreve o limite de linhas adicionadas por entrega.
+func deliverySizeSummary(cfg *config.Config) string {
+	limit := cfg.Delivery.MaxAddedLinesValue()
+	if limit <= 0 {
+		return "delivery.max_added_lines: 0 (desativado)"
+	}
+	return fmt.Sprintf("delivery.max_added_lines: %d (ativo)", limit)
+}
+
 // externalReviewDiagnostic descreve a origem do reviewer externo e as
 // limitações detectadas no gh.
 type externalReviewDiagnostic struct {

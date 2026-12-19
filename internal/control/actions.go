@@ -95,9 +95,9 @@ func Approve(cfg *config.Config, runID, gate string) (*pipeline.RunState, error)
 		return nil, err
 	}
 	switch gate {
-	case "intake", "spec", "plan":
+	case "intake", "spec", "plan", "size":
 	default:
-		return nil, fmt.Errorf("gate inválido %q (use intake, spec ou plan)", gate)
+		return nil, fmt.Errorf("gate inválido %q (use intake, spec, plan ou size)", gate)
 	}
 	if run.Gates == nil {
 		run.Gates = map[string]string{}
@@ -105,6 +105,18 @@ func Approve(cfg *config.Config, runID, gate string) (*pipeline.RunState, error)
 	run.Gates[gate] = "approved"
 	if err := pipeline.SaveRun(cfg, run); err != nil {
 		return nil, err
+	}
+	if gate == "size" {
+		pipeline.AppendRunEvent(cfg, run.ID, "gate.approved", map[string]any{"gate": "size"})
+		added, limit := 0, cfg.Delivery.MaxAddedLinesValue()
+		if run.DeliverySize != nil {
+			added = run.DeliverySize.AddedLines
+			limit = run.DeliverySize.Limit
+		}
+		pipeline.AppendRunEvent(cfg, run.ID, "delivery_size.approved", map[string]any{
+			"added_lines": added,
+			"limit":       limit,
+		})
 	}
 	return run, nil
 }

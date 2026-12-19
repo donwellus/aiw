@@ -78,7 +78,11 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 				fmt.Fprintf(out, "erro:     %s\n", run.Error)
 			}
 			fmt.Fprintf(out, "artefatos: %s\n", filepath.Join(cfg.RunsDir(), run.ID))
-			fmt.Fprintf(out, "gates:    intake=%s spec=%s plan=%s\n", run.Gates["intake"], run.Gates["spec"], run.Gates["plan"])
+			gatesLine := fmt.Sprintf("intake=%s spec=%s plan=%s", run.Gates["intake"], run.Gates["spec"], run.Gates["plan"])
+			if sizeGate := run.Gates["size"]; sizeGate != "" {
+				gatesLine += " size=" + sizeGate
+			}
+			fmt.Fprintf(out, "gates:    %s\n", gatesLine)
 
 			fmt.Fprintln(out)
 			writer := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
