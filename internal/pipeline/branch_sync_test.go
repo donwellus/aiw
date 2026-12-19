@@ -164,6 +164,58 @@ func (f *branchSyncFixture) remoteHead(t *testing.T) string {
 	return fields[0]
 }
 
+// advanceOriginBranchFile avança a branch no remote bare por um segundo clone,
+// sem tocar nas refs de rastreamento do clone principal.
+func advanceOriginBranchFile(t *testing.T, origin, branch, file, content, message string) string {
+	t.Helper()
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	runGitTest(t, dir, "clone", "--branch", branch, origin, work)
+	runGitTest(t, work, "config", "user.email", "test@example.com")
+	runGitTest(t, work, "config", "user.name", "Test")
+	writeBranchSyncFile(t, filepath.Join(work, file), content)
+	commitAllTest(t, work, message)
+	runGitTest(t, work, "push", "origin", branch)
+	return strings.TrimSpace(runGitTest(t, work, "rev-parse", "HEAD"))
+}
+
+func TestSyncBranchRestrictedRefspecUsesRemoteHead(t *testing.T) {
+	ctx := context.Background()
+	f := newBranchSyncFixture(t, nil)
+	oldMain := strings.TrimSpace(runGitTest(t, f.cfg.Root, "rev-parse", "refs/remotes/origin/main"))
+	runGitTest(t, f.cfg.Root, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	runGitTest(t, f.cfg.Root, "update-ref", "refs/remotes/origin/main", oldMain)
+	beforeConfig := strings.TrimSpace(runGitTest(t, f.cfg.Root, "config", "--get-all", "remote.origin.fetch"))
+	newMain := advanceOriginBranchFile(t, f.origin, "main", "remote-change.txt", "remote main\n", "advance main")
+	if newMain == oldMain {
+		t.Fatal("novo commit de main deveria diferir do antigo")
+	}
+	if got := strings.TrimSpace(runGitTest(t, f.cfg.Root, "rev-parse", "refs/remotes/origin/main")); got != oldMain {
+		t.Fatalf("ref de rastreamento deveria começar velha: %q, esperado %q", got, oldMain)
+	}
+
+	res, err := f.pipeline.SyncBranch(ctx, f.run.ID, SyncBranchOptions{Strategy: SyncBranchMerge})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if res.Result != "synced" || !res.Pushed {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.BaseCommit != newMain {
+		t.Fatalf("BaseCommit = %q, esperado head remoto atual %q", res.BaseCommit, newMain)
+	}
+	contains, err := f.wt.Contains(ctx, newMain)
+	if err != nil || !contains {
+		t.Fatalf("new head não contém %q: %v", newMain, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(f.wt.Path, "remote-change.txt")); err != nil || string(data) != "remote main\n" {
+		t.Fatalf("remote-change.txt = %q, err=%v", data, err)
+	}
+	if afterConfig := strings.TrimSpace(runGitTest(t, f.cfg.Root, "config", "--get-all", "remote.origin.fetch")); afterConfig != beforeConfig {
+		t.Fatalf("remote.origin.fetch mudou: %q -> %q", beforeConfig, afterConfig)
+	}
+}
+
 func TestSyncBranchMergeCleanUpdatesStateAndDelivery(t *testing.T) {
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)

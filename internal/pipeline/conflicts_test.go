@@ -128,6 +128,55 @@ func TestResolveMergeConflictCommitsResolverChangesInNonConflictFile(t *testing.
 	}
 }
 
+func TestResolveMergeConflictRestrictedRefspecUsesRemoteHead(t *testing.T) {
+	ctx := context.Background()
+	f := newBranchSyncFixture(t, func(repo string) {
+		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
+	})
+	installConflictResolver(t, f, "conflict.txt", "resolved")
+	writeBranchSyncFile(t, filepath.Join(f.wt.Path, "conflict.txt"), "feature\n")
+	commitAllTest(t, f.wt.Path, "feature change")
+	oldMain := strings.TrimSpace(runGitTest(t, f.cfg.Root, "rev-parse", "refs/remotes/origin/main"))
+	runGitTest(t, f.cfg.Root, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	runGitTest(t, f.cfg.Root, "update-ref", "refs/remotes/origin/main", oldMain)
+	beforeConfig := strings.TrimSpace(runGitTest(t, f.cfg.Root, "config", "--get-all", "remote.origin.fetch"))
+	newMain := advanceOriginBranchFile(t, f.origin, "main", "conflict.txt", "main\n", "main change")
+	if newMain == oldMain {
+		t.Fatal("novo commit de main deveria diferir do antigo")
+	}
+	if got := strings.TrimSpace(runGitTest(t, f.cfg.Root, "rev-parse", "refs/remotes/origin/main")); got != oldMain {
+		t.Fatalf("ref de rastreamento deveria começar velha: %q, esperado %q", got, oldMain)
+	}
+
+	handled, err := f.resolveDeliveryConflict(t)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if !handled {
+		t.Fatal("handled = false")
+	}
+	contains, err := f.wt.Contains(ctx, newMain)
+	if err != nil || !contains {
+		t.Fatalf("merge não contém head remoto atual %q: %v", newMain, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(f.wt.Path, "conflict.txt")); err != nil || string(data) != "resolved\n" {
+		t.Fatalf("conflict.txt = %q, err=%v", data, err)
+	}
+	head, err := f.wt.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remote := f.remoteHead(t); remote != head {
+		t.Fatalf("remote = %s, esperado HEAD %s", remote, head)
+	}
+	if status := f.reload(t).Conflict; status == nil || status.Status != "resolved" {
+		t.Fatalf("Conflict = %+v", status)
+	}
+	if afterConfig := strings.TrimSpace(runGitTest(t, f.cfg.Root, "config", "--get-all", "remote.origin.fetch")); afterConfig != beforeConfig {
+		t.Fatalf("remote.origin.fetch mudou: %q -> %q", beforeConfig, afterConfig)
+	}
+}
+
 func TestResolveMergeConflictDirtyTreeBlocksPush(t *testing.T) {
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
