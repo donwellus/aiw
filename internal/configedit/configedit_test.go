@@ -321,6 +321,7 @@ func TestAllowlistAccepts(t *testing.T) {
 		"delivery.external_review_bot_commands": map[string]string{"review-app": "@review-app review"},
 		"delivery.resolve_conflicts":            "off",
 		"delivery.conflict_max_rounds":          int64(1),
+		"delivery.max_added_lines":              int64(1500),
 		"delivery.reviewers":                    "auto",
 		"delivery.reviewers_count":              int64(2),
 		"defaults.workers":                      int64(3),
@@ -936,5 +937,40 @@ func TestConfigPreviewDeliveryPollInterval(t *testing.T) {
 	invalid := newTestConfig(t, "delivery:\n  mode: local\n")
 	if _, err := BuildPreview(invalid, nil, Patch{Set: map[string]any{"delivery.poll_interval": "-1s"}}); err == nil || !strings.Contains(err.Error(), "delivery.poll_interval") {
 		t.Fatalf("negativo deveria falhar com delivery.poll_interval: %v", err)
+	}
+}
+
+func TestConfigPreviewDeliveryMaxAddedLines(t *testing.T) {
+	cfg := newTestConfig(t, "delivery:\n  mode: local\n")
+	store := newTestStore(t, cfg)
+	preview, err := BuildPreview(cfg, store, Patch{Set: map[string]any{"delivery.max_added_lines": 0}})
+	if err != nil {
+		t.Fatalf("BuildPreview zero: %v", err)
+	}
+	if !strings.Contains(preview.Diff, "max_added_lines") {
+		t.Fatalf("diff sem max_added_lines:\n%s", preview.Diff)
+	}
+	if _, err := Apply(cfg, store, ApplyOptions{
+		PreviewID: preview.PreviewID,
+		Confirm:   true,
+		Reason:    "teste max added lines",
+		Origin:    OriginCLI,
+	}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reloaded, err := config.Load(cfg.Root, "")
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if reloaded.Delivery.MaxAddedLines == nil || *reloaded.Delivery.MaxAddedLines != 0 {
+		t.Fatalf("max_added_lines após apply = %+v, esperado 0 explícito", reloaded.Delivery.MaxAddedLines)
+	}
+	if got := reloaded.Delivery.MaxAddedLinesValue(); got != 0 {
+		t.Fatalf("MaxAddedLinesValue após apply = %d", got)
+	}
+
+	invalid := newTestConfig(t, "delivery:\n  mode: local\n")
+	if _, err := BuildPreview(invalid, nil, Patch{Set: map[string]any{"delivery.max_added_lines": -1}}); err == nil || !strings.Contains(err.Error(), "delivery.max_added_lines") {
+		t.Fatalf("negativo deveria falhar com delivery.max_added_lines: %v", err)
 	}
 }

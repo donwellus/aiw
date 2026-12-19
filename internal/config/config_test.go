@@ -1098,3 +1098,71 @@ delivery:
 	}
 	_ = parsed
 }
+
+func TestDeliveryMaxAddedLines(t *testing.T) {
+	load := func(extra string) (*Config, error) {
+		root := t.TempDir()
+		path := filepath.Join(root, DefaultConfigPath)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yaml := `engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+` + extra
+		if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load(root, "")
+	}
+
+	cfg, err := load("  mode: local\n")
+	if err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	if cfg.Delivery.MaxAddedLines != nil {
+		t.Fatalf("MaxAddedLines deveria ser nil no default: %+v", cfg.Delivery.MaxAddedLines)
+	}
+	if got := cfg.Delivery.MaxAddedLinesValue(); got != 1000 {
+		t.Fatalf("MaxAddedLinesValue default = %d", got)
+	}
+
+	cfg, err = load("  max_added_lines: 0\n")
+	if err != nil {
+		t.Fatalf("zero: %v", err)
+	}
+	if cfg.Delivery.MaxAddedLines == nil || *cfg.Delivery.MaxAddedLines != 0 || cfg.Delivery.MaxAddedLinesValue() != 0 {
+		t.Fatalf("max_added_lines 0 = %+v (valor=%d)", cfg.Delivery.MaxAddedLines, cfg.Delivery.MaxAddedLinesValue())
+	}
+
+	cfg, err = load("  max_added_lines: 2500\n")
+	if err != nil {
+		t.Fatalf("positivo: %v", err)
+	}
+	if got := cfg.Delivery.MaxAddedLinesValue(); got != 2500 {
+		t.Fatalf("max_added_lines 2500 = %d", got)
+	}
+
+	if _, err := load("  max_added_lines: -1\n"); err == nil || !strings.Contains(err.Error(), "delivery.max_added_lines") {
+		t.Fatalf("negativo deveria falhar com delivery.max_added_lines: %v", err)
+	}
+	parsed, err := ParseBytes(t.TempDir(), []byte(`engines:
+  fake: {driver: fake}
+defaults:
+  engine: fake
+sources:
+  folder: {driver: folder}
+default_source: folder
+delivery:
+  max_added_lines: -1
+`))
+	if err == nil || !strings.Contains(err.Error(), "delivery.max_added_lines") {
+		t.Fatalf("ParseBytes negativo = %v", err)
+	}
+	_ = parsed
+}

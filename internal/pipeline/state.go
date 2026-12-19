@@ -181,6 +181,7 @@ type RunState struct {
 	BaseSync           *BaseSyncState       `json:"base_sync,omitempty"`
 	BranchSync         *BranchSyncState     `json:"branch_sync,omitempty"`
 	Delivery           *DeliveryState       `json:"delivery,omitempty"`
+	DeliverySize       *DeliverySizeState   `json:"delivery_size,omitempty"`
 	ExternalReview     *ExternalReviewState `json:"external_review,omitempty"`
 	CIFix              *CIFixState          `json:"ci_fix,omitempty"`
 	Conflict           *ConflictState       `json:"conflict,omitempty"`

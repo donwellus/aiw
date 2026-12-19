@@ -111,7 +111,7 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 				if outcome.Reason != "" {
 					fmt.Fprintf(output, "%s\n", outcome.Reason)
 				}
-				fmt.Fprintf(output, "aprove com: aiw approve %s <intake|spec|plan>\n", outcome.RunID)
+				fmt.Fprintf(output, "aprove com: aiw approve %s <intake|spec|plan|size>\n", outcome.RunID)
 				fmt.Fprintf(output, "depois rode: aiw resume %s\n", outcome.RunID)
 				return nil
 			case "needs_input":

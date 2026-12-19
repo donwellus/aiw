@@ -326,10 +326,10 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "approve",
 			"title":       "Aprovar gate",
-			"description": "Aprova um gate intake, spec ou plan.",
+			"description": "Aprova um gate intake, spec, plan ou size.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id": map[string]any{"type": "string"},
-				"gate":   map[string]any{"type": "string", "enum": []string{"intake", "spec", "plan"}},
+				"gate":   map[string]any{"type": "string", "enum": []string{"intake", "spec", "plan", "size"}},
 			}, "run_id", "gate"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
 		},

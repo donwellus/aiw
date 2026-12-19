@@ -186,7 +186,12 @@ type DeliveryConfig struct {
 	// PollInterval controla a passagem periódica das runs delivery manual e
 	// delegated. nil usa o default de 5m; 0 explícito desliga os dois.
 	PollInterval *Duration `yaml:"poll_interval"`
+	// MaxAddedLines limita as linhas adicionadas (sem testes/binários) de uma
+	// entrega. nil usa o default de 1000; 0 explícito desativa o enforcement.
+	MaxAddedLines *int `yaml:"max_added_lines"`
 }
+
+const defaultDeliveryMaxAddedLines = 1000
 
 const (
 	// ReviewersModeList identifica a lista fixa de logins em delivery.reviewers.
@@ -391,6 +396,15 @@ func (d DeliveryConfig) PollIntervalValue() time.Duration {
 		return 5 * time.Minute
 	}
 	return d.PollInterval.Std()
+}
+
+// MaxAddedLinesValue devolve o limite efetivo de linhas adicionadas por
+// entrega. Ausência usa 1000; 0 explícito desativa o enforcement.
+func (d DeliveryConfig) MaxAddedLinesValue() int {
+	if d.MaxAddedLines == nil {
+		return defaultDeliveryMaxAddedLines
+	}
+	return *d.MaxAddedLines
 }
 
 // DrainTimeoutValue devolve o prazo de drain configurado e se o campo existe.
@@ -1118,6 +1132,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Delivery.PollInterval != nil && c.Delivery.PollInterval.Std() < 0 {
 		return fmt.Errorf("delivery.poll_interval não pode ser negativo")
+	}
+	if c.Delivery.MaxAddedLines != nil && *c.Delivery.MaxAddedLines < 0 {
+		return fmt.Errorf("delivery.max_added_lines não pode ser negativo")
 	}
 	if err := c.Delivery.Reviewers.Validate(); err != nil {
 		return err

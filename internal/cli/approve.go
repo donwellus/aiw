@@ -11,7 +11,7 @@ import (
 func newApproveCommand(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "approve <run-id> <gate>",
-		Short: "Aprova um gate de uma execução pausada",
+		Short: "Aprova um gate (intake, spec, plan ou size) de uma execução pausada",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := opts.loadWithWarnings(cmd)

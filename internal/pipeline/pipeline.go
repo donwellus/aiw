@@ -744,6 +744,12 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 				appendEvent(dir, "stage.network_wait", map[string]any{"stage": st.Name, "error": err.Error()})
 				return err
 			}
+			if errors.Is(err, errDeliverySizeBlocked) {
+				st.Status = "pending"
+				st.Error = ""
+				p.save(run, dir)
+				return err
+			}
 			if errors.Is(err, ErrPaused) {
 				st.Status = "gated"
 				p.save(run, dir)
@@ -1309,7 +1315,11 @@ func (p *Pipeline) runTestsWithRetry(
 
 func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetry.Trace, st *StageState, budget float64) error {
 	testLog := p.readWork(run, "test.log")
-	if _, err := p.snapshotDiff(run); err != nil {
+	diff, err := p.snapshotDiff(run)
+	if err != nil {
+		return err
+	}
+	if err := p.checkDeliverySize(run, diff); err != nil {
 		return err
 	}
 	review, err := p.runReview(ctx, run, trace, testLog, 0, budget)
@@ -1437,7 +1447,12 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	span := trace.Span("stage.deliver", map[string]any{"branch": run.Branch})
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 
-	if _, err := p.snapshotDiff(run); err != nil {
+	diff, err := p.snapshotDiff(run)
+	if err != nil {
+		span.End(nil, err)
+		return err
+	}
+	if err := p.checkDeliverySize(run, diff); err != nil {
 		span.End(nil, err)
 		return err
 	}

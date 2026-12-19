@@ -147,7 +147,7 @@ func scaledGate(run *pipeline.RunState) string {
 	if run == nil {
 		return ""
 	}
-	for _, gate := range []string{"spec", "plan", "intake"} {
+	for _, gate := range []string{"spec", "plan", "intake", "size"} {
 		if strings.EqualFold(run.Gates[gate], "escalated") {
 			return gate
 		}

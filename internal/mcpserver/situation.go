@@ -360,7 +360,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 }
 
 func escalatedGate(run *pipeline.RunState) string {
-	for _, gate := range []string{"spec", "plan", "intake"} {
+	for _, gate := range []string{"spec", "plan", "intake", "size"} {
 		if strings.EqualFold(run.Gates[gate], "escalated") {
 			return gate
 		}
@@ -374,6 +374,9 @@ func pausedReason(cfg *config.Config, run *pipeline.RunState) string {
 		return "pausa manual solicitada"
 	}
 	if gate := escalatedGate(run); gate != "" {
+		if gate == "size" {
+			return fmt.Sprintf("gate size escalado; diff acima de delivery.max_added_lines; aprove com 'aiw approve %s size'", run.ID)
+		}
 		return fmt.Sprintf("gate %s escalado; validação automática falhou", gate)
 	}
 	return "pausada"
