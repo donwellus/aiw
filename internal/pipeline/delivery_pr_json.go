@@ -83,7 +83,7 @@ func validatePRJSONTitle(raw string) (string, error) {
 		return "", fmt.Errorf("title com %d runas; limite %d", count, prJSONMaxTitleRunes)
 	}
 	if hasAIWPrefix(title) {
-		return "", errors.New("title não pode começar com aiw:")
+		return "", errors.New("title não pode começar com aiw")
 	}
 	return title, nil
 }

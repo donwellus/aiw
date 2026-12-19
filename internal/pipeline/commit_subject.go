@@ -65,7 +65,7 @@ func validateDeliveryTitle(value string) (string, error) {
 		return "", errors.New("título deve ter uma única linha e não pode conter NUL")
 	}
 	if hasAIWPrefix(title) {
-		return "", errors.New("título não pode começar com aiw:")
+		return "", errors.New("título não pode começar com aiw")
 	}
 	return title, nil
 }
