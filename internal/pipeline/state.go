@@ -152,6 +152,20 @@ type StackParentState struct {
 	RunID  string `json:"run_id"`
 }
 
+const (
+	ReviewStepReview  = "review"
+	ReviewStepCorrect = "correct"
+	ReviewStepTests   = "tests"
+)
+
+// ReviewProgressState persiste a máquina de estados do estágio review para
+// que uma retomada continue da rodada e do passo em que parou.
+type ReviewProgressState struct {
+	Round    int      `json:"round"`
+	Step     string   `json:"step"`
+	Blockers []string `json:"blockers,omitempty"`
+}
+
 type RunState struct {
 	ID                 string               `json:"id"`
 	Task               source.Task          `json:"task"`
@@ -184,6 +198,7 @@ type RunState struct {
 	DeliverySize       *DeliverySizeState   `json:"delivery_size,omitempty"`
 	ExternalReview     *ExternalReviewState `json:"external_review,omitempty"`
 	CIFix              *CIFixState          `json:"ci_fix,omitempty"`
+	ReviewProgress     *ReviewProgressState `json:"review_progress,omitempty"`
 	Conflict           *ConflictState       `json:"conflict,omitempty"`
 	Network            *NetworkState        `json:"network,omitempty"`
 	StackParent        *StackParentState    `json:"stack_parent,omitempty"`
@@ -227,6 +242,55 @@ func newRunState(id string, task *source.Task, ref source.Ref, sourceName, repo 
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+}
+
+func normalizedReviewProgress(run *RunState) ReviewProgressState {
+	if run == nil || run.ReviewProgress == nil {
+		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
+	}
+	progress := ReviewProgressState{
+		Round:    run.ReviewProgress.Round,
+		Step:     run.ReviewProgress.Step,
+		Blockers: append([]string(nil), run.ReviewProgress.Blockers...),
+	}
+	if progress.Round < 0 {
+		progress.Round = 0
+	}
+	switch progress.Step {
+	case ReviewStepReview, ReviewStepCorrect, ReviewStepTests:
+	default:
+		progress.Step = ReviewStepReview
+	}
+	if progress.Step != ReviewStepReview && progress.Round < 1 {
+		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
+	}
+	if len(progress.Blockers) == 0 {
+		progress.Blockers = nil
+	}
+	return progress
+}
+
+func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, blockers []string) {
+	if round < 0 {
+		round = 0
+	}
+	switch step {
+	case ReviewStepReview, ReviewStepCorrect, ReviewStepTests:
+	default:
+		step = ReviewStepReview
+	}
+	if step != ReviewStepReview && round < 1 {
+		round = 0
+		step = ReviewStepReview
+	}
+	run.ReviewProgress = &ReviewProgressState{Round: round, Step: step}
+	if len(blockers) > 0 {
+		run.ReviewProgress.Blockers = append([]string(nil), blockers...)
+	}
+	if st != nil {
+		st.Rounds = round
+	}
+	p.save(run, p.runDir(run))
 }
 
 func (r *RunState) stage(name string) *StageState {

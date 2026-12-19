@@ -53,9 +53,17 @@ func PrepareRefine(cfg *config.Config, runID, target, feedback string) (*pipelin
 	}
 	target = strings.ToLower(strings.TrimSpace(target))
 	feedback = strings.TrimSpace(feedback)
+	reviewReset := reviewStageReset(stage)
 	for _, name := range artifactNames {
 		if err := os.Remove(filepath.Join(run.Worktree, ".aiw-run", name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, RefineResult{}, err
+		}
+	}
+	if reviewReset {
+		for _, path := range reviewCheckpointPaths(cfg, run) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, RefineResult{}, err
+			}
 		}
 	}
 	feedbackDir := filepath.Join(cfg.RunsDir(), run.ID, "feedback")
@@ -83,6 +91,9 @@ func PrepareRefine(cfg *config.Config, runID, target, feedback string) (*pipelin
 		run.Stages[i].CostUSD = 0
 		run.Stages[i].StartedAt = time.Time{}
 		run.Stages[i].EndedAt = time.Time{}
+	}
+	if reviewReset {
+		run.ReviewProgress = nil
 	}
 	if run.Gates == nil {
 		run.Gates = map[string]string{}
@@ -116,6 +127,10 @@ func PreviewRefine(cfg *config.Config, runID, target, feedback string) (*RefineP
 	if data, err := os.ReadFile(feedbackFile); err == nil {
 		currentFeedback = strings.TrimSpace(string(data))
 	}
+	artifacts := append([]string(nil), artifactNames...)
+	if reviewStageReset(stage) && hasReviewCheckpoints(cfg, run) {
+		artifacts = append(artifacts, pipeline.ReviewCheckpointsFile)
+	}
 	preview := &RefinePreview{
 		RunID:           run.ID,
 		Target:          target,
@@ -124,7 +139,7 @@ func PreviewRefine(cfg *config.Config, runID, target, feedback string) (*RefineP
 		Gates:           cloneStringMap(run.Gates),
 		GatesReset:      append([]string(nil), gateTargets...),
 		StagesReset:     stagesFrom(stage),
-		Artifacts:       append([]string(nil), artifactNames...),
+		Artifacts:       artifacts,
 		Feedback:        feedback,
 		FeedbackFile:    feedbackFile,
 		CurrentFeedback: truncateText(currentFeedback, 4000),
@@ -189,6 +204,28 @@ func stagesFrom(stage string) []string {
 		return nil
 	}
 	return append([]string(nil), refineStageOrder[index:]...)
+}
+
+func reviewStageReset(stage string) bool {
+	targetIndex := indexOfStage(stage)
+	reviewIndex := indexOfStage("review")
+	return targetIndex >= 0 && reviewIndex >= targetIndex
+}
+
+func reviewCheckpointPaths(cfg *config.Config, run *pipeline.RunState) []string {
+	return []string{
+		filepath.Join(run.Worktree, ".aiw-run", pipeline.ReviewCheckpointsFile),
+		filepath.Join(cfg.RunsDir(), run.ID, pipeline.ReviewCheckpointsFile),
+	}
+}
+
+func hasReviewCheckpoints(cfg *config.Config, run *pipeline.RunState) bool {
+	for _, path := range reviewCheckpointPaths(cfg, run) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneStringMap(value map[string]string) map[string]string {
