@@ -13,6 +13,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/clean"
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/state"
@@ -296,5 +297,85 @@ func TestSweepBlockedDoesNotRun(t *testing.T) {
 	record, ok := clean.ReadRecord(cfg)
 	if !ok || record.Trigger != "sweep" || record.Reason == "" {
 		t.Fatalf("record de bloqueio inesperado: %+v", record)
+	}
+}
+
+func setupRemoteOnlyBaseForCleanup(t *testing.T, cfg *config.Config, run *pipeline.RunState, remote, base string) {
+	t.Helper()
+	baseSHA := strings.TrimSpace(runGit(t, cfg.Root, "rev-parse", "main"))
+	runGit(t, cfg.Root, "update-ref", "refs/remotes/"+remote+"/"+base, baseSHA)
+	run.BaseBranch = base
+	run.CodebaseRemote = remote
+	run.CodebaseProvider = "github"
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnSuccessSquashMergedWithoutLocalBase(t *testing.T) {
+	cfg, store := newCleanupProject(t)
+	enableCleanup(cfg)
+	run := addEligibleRun(t, cfg, store, "run-no-local-base", "task-no-local-base")
+	setupRemoteOnlyBaseForCleanup(t, cfg, run, "upstream", "release")
+	runGit(t, cfg.Root, "merge", "--squash", run.Branch)
+	runGit(t, cfg.Root, "commit", "-m", "squash no local base")
+
+	result, err := OnSuccess(context.Background(), cfg, store, run.ID, State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.Summary.BranchesDeleted != 1 || result.Summary.Errors != 0 {
+		t.Fatalf("resultado inesperado: %+v", result)
+	}
+	if len(result.Actions) != 1 || result.Actions[0].Error != "" || result.Actions[0].BranchAction != "delete" {
+		t.Fatalf("ação inesperada: %+v", result.Actions)
+	}
+	if ok, err := worktree.BranchExists(context.Background(), cfg.Root, run.Branch); err != nil || ok {
+		t.Fatalf("branch deveria ter sido apagada: %v %v", ok, err)
+	}
+	record, ok := clean.ReadRecord(cfg)
+	if !ok || record.Summary.Errors != 0 || len(record.Errors) != 0 || len(record.Actions) != 1 || record.Actions[0].Error != "" {
+		t.Fatalf("cleanup.json inesperado: %+v ok=%v", record, ok)
+	}
+	events, err := os.ReadFile(daemonevents.Path(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(events), daemonevents.EventCleanupDone) || !strings.Contains(string(events), `"error":""`) {
+		t.Fatalf("evento cleanup.done sem error esperado: %s", events)
+	}
+}
+
+func TestSweepSquashMergedWithoutLocalBase(t *testing.T) {
+	cfg, store := newCleanupProject(t)
+	enableCleanup(cfg)
+	run := addEligibleRun(t, cfg, store, "run-sweep-no-base", "task-sweep-no-base")
+	setupRemoteOnlyBaseForCleanup(t, cfg, run, "upstream", "release")
+	runGit(t, cfg.Root, "merge", "--squash", run.Branch)
+	runGit(t, cfg.Root, "commit", "-m", "squash sweep no local base")
+
+	result, err := Sweep(context.Background(), cfg, store, State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.Summary.Runs != 1 || result.Summary.BranchesDeleted != 1 || result.Summary.Errors != 0 {
+		t.Fatalf("resultado inesperado: %+v", result)
+	}
+	if len(result.Actions) != 1 || result.Actions[0].Error != "" || result.Actions[0].BranchAction != "delete" {
+		t.Fatalf("ação inesperada: %+v", result.Actions)
+	}
+	if ok, err := worktree.BranchExists(context.Background(), cfg.Root, run.Branch); err != nil || ok {
+		t.Fatalf("branch deveria ter sido apagada: %v %v", ok, err)
+	}
+	record, ok := clean.ReadRecord(cfg)
+	if !ok || record.Trigger != "sweep" || record.Summary.Errors != 0 || len(record.Errors) != 0 || len(record.Actions) != 1 || record.Actions[0].Error != "" {
+		t.Fatalf("cleanup.json inesperado: %+v ok=%v", record, ok)
+	}
+	events, err := os.ReadFile(daemonevents.Path(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(events), daemonevents.EventCleanupDone) || !strings.Contains(string(events), `"error":""`) {
+		t.Fatalf("evento cleanup.done sem error esperado: %s", events)
 	}
 }

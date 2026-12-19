@@ -293,6 +293,101 @@ func TestRemoveSafetyAndBranches(t *testing.T) {
 	}
 }
 
+func TestResolveBaseRef(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+
+	ref, ok, err := ResolveBaseRef(ctx, repo, "main", "origin")
+	if err != nil || !ok || ref != "refs/heads/main" {
+		t.Fatalf("base local = %q %v %v", ref, ok, err)
+	}
+
+	sha := strings.TrimSpace(runGit(t, repo, "rev-parse", "main"))
+	runGit(t, repo, "update-ref", "refs/remotes/upstream/release", sha)
+	ref, ok, err = ResolveBaseRef(ctx, repo, "release", " upstream ")
+	if err != nil || !ok || ref != "refs/remotes/upstream/release" {
+		t.Fatalf("base remota = %q %v %v", ref, ok, err)
+	}
+
+	runGit(t, repo, "branch", "release")
+	ref, ok, err = ResolveBaseRef(ctx, repo, "release", "upstream")
+	if err != nil || !ok || ref != "refs/heads/release" {
+		t.Fatalf("local deveria vencer a remota = %q %v %v", ref, ok, err)
+	}
+	runGit(t, repo, "branch", "-D", "release")
+
+	for _, remote := range []string{"", "none", " NONE "} {
+		ref, ok, err = ResolveBaseRef(ctx, repo, "release", remote)
+		if err != nil || ok || ref != "" {
+			t.Fatalf("remote %q deveria ignorar remota: %q %v %v", remote, ref, ok, err)
+		}
+	}
+	if ref, ok, err = ResolveBaseRef(ctx, repo, "ghost", "upstream"); err != nil || ok || ref != "" {
+		t.Fatalf("base ausente = %q %v %v", ref, ok, err)
+	}
+	if ref, ok, err = ResolveBaseRef(ctx, repo, "  ", "upstream"); err != nil || ok || ref != "" {
+		t.Fatalf("base vazia = %q %v %v", ref, ok, err)
+	}
+}
+
+func TestBranchMergedInBase(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+
+	runGit(t, repo, "checkout", "-b", "run-feature")
+	if err := os.WriteFile(filepath.Join(repo, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "feature")
+	runGit(t, repo, "checkout", "main")
+	runGit(t, repo, "branch", "carrier", "main")
+	runGit(t, repo, "checkout", "carrier")
+	runGit(t, repo, "merge", "--no-ff", "run-feature", "-m", "merge feature")
+	mergedSHA := strings.TrimSpace(runGit(t, repo, "rev-parse", "carrier"))
+	runGit(t, repo, "checkout", "main")
+
+	runGit(t, repo, "update-ref", "refs/remotes/origin/main", mergedSHA)
+	merged, baseFound, err := BranchMergedInBase(ctx, repo, "run-feature", "main", "origin")
+	if err != nil || !baseFound || merged {
+		t.Fatalf("base local deveria vencer remota: merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+
+	runGit(t, repo, "update-ref", "refs/remotes/upstream/release", mergedSHA)
+	merged, baseFound, err = BranchMergedInBase(ctx, repo, "run-feature", "release", "upstream")
+	if err != nil || !baseFound || !merged {
+		t.Fatalf("base remota merged = merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+
+	mainSHA := strings.TrimSpace(runGit(t, repo, "rev-parse", "main"))
+	runGit(t, repo, "update-ref", "refs/remotes/upstream/release-open", mainSHA)
+	merged, baseFound, err = BranchMergedInBase(ctx, repo, "run-feature", "release-open", "upstream")
+	if err != nil || !baseFound || merged {
+		t.Fatalf("base remota não merged = merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+
+	merged, baseFound, err = BranchMergedInBase(ctx, repo, "run-feature", "release", "none")
+	if err != nil || baseFound || merged {
+		t.Fatalf("remote none deveria tratar base como ausente: merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+	merged, baseFound, err = BranchMergedInBase(ctx, repo, "run-feature", "ghost", "upstream")
+	if err != nil || baseFound || merged {
+		t.Fatalf("base ausente = merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+
+	merged, baseFound, err = BranchMergedInBase(ctx, repo, "run-feature", "main", "")
+	if err != nil || !baseFound || merged {
+		t.Fatalf("main local deveria existir e não conter a branch: merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+	merged, baseFound, err = BranchMergedInBase(ctx, repo, "aiw/nao-existe", "main", "")
+	if err == nil || !baseFound || merged {
+		t.Fatalf("erro real do merge-base deveria propagar: merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+	if merged, baseFound, err = BranchMergedInBase(ctx, repo, "", "main", ""); err != nil || !baseFound || merged {
+		t.Fatalf("branch vazia com base presente = merged=%v baseFound=%v err=%v", merged, baseFound, err)
+	}
+}
+
 func TestSyncBaseBringsMainIntoWorktree(t *testing.T) {
 	ctx := context.Background()
 	repo := newRepo(t)

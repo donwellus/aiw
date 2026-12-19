@@ -260,7 +260,7 @@ aiw clean --skip-superseded              # mantém runs antigas needs_input/paus
 - Também limpa por padrão runs `needs_input`/`paused` **superadas**: existe um estado mais recente da mesma tarefa (`succeeded`/`failed`) apontando para outra run. `--skip-superseded` desativa.
 - A tarefa é identificada pela claim key canônica (aliases folder incluídos); runs `running` e estados ainda ativos ficam de fora.
 - Worktree é removido com `git worktree remove`; se estiver sujo, é preservado até `--force`.
-- Branch local de run (`aiw/<run-id>` ou `<tipo>/<run-id>`) só é apagada se estiver merged na branch padrão; `--force` usa `-D`.
+- Branch local de run (`aiw/<run-id>` ou `<tipo>/<run-id>`) só é apagada se estiver merged na branch base, procurada primeiro em `refs/heads/<base>` e, na ausência dela, em `refs/remotes/<remote>/<base>` do remote efetivo da run; `--force` usa `-D`.
 - Entrega confirmada pelo estado da run (`PRMerged` ou `delivery.status=merged`) também autoriza apagar a branch, inclusive squash-merged, **sem** `--force`; o motivo registra “branch entregue (squash)”.
 - Branches fora do padrão de run do AIW (`aiw/<id>` ou tipo seguro `^[a-z][a-z0-9-]*$`) não são removidas.
 - `--force`/`--keep-branches`/`--dry-run`/`--skip-superseded`/`--status`/`--json` manuais continuam iguais.
@@ -268,7 +268,7 @@ aiw clean --skip-superseded              # mantém runs antigas needs_input/paus
 - Após remover ou detectar worktree ausente, roda `git worktree prune`.
 - Proteção contra corrida: `clean` adquire o claim da tarefa, relê `run.json` e só então remove.
 - `--force` não remove run ativa/claim ativo; branch remota/PR não é tocada.
-- Merge é verificado localmente, sem `fetch`; branches remotas continuam exigindo limpeza manual.
+- Merge é verificado localmente, sem `fetch`; quando a base não existe nem local nem remotamente, a branch é tratada como não merged (skip em run não entregue sem `--force`; `-D` para run entregue ou com `--force`); branches remotas continuam exigindo limpeza manual.
 
 #### Limpeza automática (`cleanup`)
 
