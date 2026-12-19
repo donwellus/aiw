@@ -681,7 +681,7 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 			continue
 		}
 		run.Stage = st.Name
-		if st.Status == "gated" {
+		if st.Status == "gated" && st.Name != "review" {
 			gate := st.Name
 			switch st.Name {
 			case "requirements":
@@ -1532,6 +1532,26 @@ func (p *Pipeline) runTestsWithRetry(
 	}
 }
 
+func (p *Pipeline) resolveReviewBlockers(run *RunState, round int, blocking []string) []string {
+	if len(blocking) > 0 {
+		return append([]string(nil), blocking...)
+	}
+	if round < 1 {
+		return nil
+	}
+	name := fmt.Sprintf("review-round-%d.md", round-1)
+	content := p.readWork(run, name)
+	if strings.TrimSpace(content) == "" {
+		if data, err := os.ReadFile(filepath.Join(p.runDir(run), name)); err == nil {
+			content = string(data)
+		}
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	return parseBlocking(content)
+}
+
 func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetry.Trace, st *StageState, budget float64) error {
 	testLog := p.readWork(run, "test.log")
 	diff, err := p.snapshotDiff(run)
@@ -1541,54 +1561,89 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 	if err := p.checkDeliverySize(run, diff); err != nil {
 		return err
 	}
-	review, err := p.runReview(ctx, run, trace, testLog, 0, budget)
-	if err != nil {
-		return err
-	}
-	blocking := parseBlocking(review)
-	rounds := 0
+
 	maxRounds := p.Cfg.Defaults.MaxReviewRounds
-	for len(blocking) > 0 && rounds < maxRounds {
-		rounds++
-		st.Rounds = rounds
-		appendEvent(p.runDir(run), "review.blocking", map[string]any{"round": rounds, "blocking": blocking})
-		if err := p.correct(ctx, run, trace, blocking, rounds, budget); err != nil {
-			return err
-		}
-		ok, log, err := p.runTestsWithRetry(ctx, run, trace, "correct", rounds, func(failedLog string) error {
-			feedback := strings.Join(blocking, "\n") + "\n\n" + testFailureFeedback(failedLog)
-			return p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), rounds, budget)
-		})
-		if err != nil {
-			return err
-		}
-		if !ok {
-			message := "testes falharam após a correção da revisão"
-			p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## Testes\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
-			p.mirror(run)
-			return fmt.Errorf("%w: %s", ErrPaused, message)
-		}
-		if _, err := p.snapshotDiff(run); err != nil {
-			return err
-		}
-		review, err = p.runReview(ctx, run, trace, log, rounds, budget)
-		if err != nil {
-			return err
-		}
-		blocking = parseBlocking(review)
+	progress := normalizedReviewProgress(run)
+	round := progress.Round
+	blocking := append([]string(nil), progress.Blockers...)
+	step := progress.Step
+	if st != nil {
+		st.Rounds = round
 	}
-	if len(blocking) > 0 {
+
+	writeBlockers := func(items []string) {
 		var builder strings.Builder
 		builder.WriteString("# Revisão bloqueada\n\n")
-		for _, item := range blocking {
+		for _, item := range items {
 			fmt.Fprintf(&builder, "- %s\n", item)
 		}
 		builder.WriteString("\nRevise os blockers, ajuste o código ou use um target de refine se a spec/plano precisarem mudar.\n")
 		p.writeWork(run, "review-blockers.md", builder.String())
-		p.mirror(run)
-		return fmt.Errorf("%w: revisão ainda com %d bloqueio(s) após %d rodada(s)", ErrPaused, len(blocking), rounds)
 	}
-	return nil
+
+	for {
+		switch step {
+		case ReviewStepReview:
+			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+			blocking = nil
+			review, err := p.runReview(ctx, run, trace, testLog, round, budget)
+			if err != nil {
+				return err
+			}
+			blocking = parseBlocking(review)
+			if len(blocking) == 0 {
+				p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+				return nil
+			}
+			if round >= maxRounds {
+				writeBlockers(blocking)
+				p.persistReviewProgress(run, st, round, ReviewStepReview, blocking)
+				p.mirror(run)
+				return fmt.Errorf("%w: revisão ainda com %d bloqueio(s) após %d rodada(s)", ErrPaused, len(blocking), round)
+			}
+			round++
+			step = ReviewStepCorrect
+			if st != nil {
+				st.Rounds = round
+			}
+			appendEvent(p.runDir(run), "review.blocking", map[string]any{"round": round, "blocking": blocking})
+			p.persistReviewProgress(run, st, round, step, blocking)
+		case ReviewStepCorrect:
+			blocking = p.resolveReviewBlockers(run, round, blocking)
+			p.persistReviewProgress(run, st, round, ReviewStepCorrect, blocking)
+			if err := p.correct(ctx, run, trace, blocking, round, budget); err != nil {
+				return err
+			}
+			step = ReviewStepTests
+			p.persistReviewProgress(run, st, round, step, blocking)
+		case ReviewStepTests:
+			blocking = p.resolveReviewBlockers(run, round, blocking)
+			p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+			ok, log, err := p.runTestsWithRetry(ctx, run, trace, "correct", round, func(failedLog string) error {
+				feedback := strings.Join(blocking, "\n") + "\n\n" + testFailureFeedback(failedLog)
+				return p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), round, budget)
+			})
+			if err != nil {
+				return err
+			}
+			if !ok {
+				message := "testes falharam após a correção da revisão"
+				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## Testes\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+				p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+				p.mirror(run)
+				return fmt.Errorf("%w: %s", ErrPaused, message)
+			}
+			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+			blocking = nil
+			if _, err := p.snapshotDiff(run); err != nil {
+				return err
+			}
+			testLog = log
+			step = ReviewStepReview
+		default:
+			return fmt.Errorf("passo de revisão desconhecido: %q", step)
+		}
+	}
 }
 
 func (p *Pipeline) correct(ctx context.Context, run *RunState, trace telemetry.Trace, blocking []string, round int, budget float64) error {
@@ -1688,8 +1743,28 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		return "", errors.New("diff acima do limite sem seções de arquivo parseáveis para revisão por partes")
 	}
 	index := formatDiffIndex(files)
+	rawByPath := diffRawSectionsByPath(diff)
+	store := p.loadReviewCheckpoints(run)
 	partContents := make([]string, 0, len(parts))
 	for _, part := range parts {
+		partName := fmt.Sprintf("review-part-%d.md", part.Number)
+		filesSorted := sortedCopy(part.Files)
+		hash := reviewPartDigest(rawByPath, filesSorted)
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
+			p.writeWork(run, partName, content)
+			appendEvent(p.runDir(run), "review.part.reused", map[string]any{
+				"round": round,
+				"part":  part.Number,
+				"total": len(parts),
+				"files": append([]string(nil), filesSorted...),
+				"hash":  hash,
+			})
+			partContents = append(partContents, content)
+			p.mirror(run)
+			p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+			continue
+		}
 		data := baseData()
 		data.Diff = ""
 		data.DiffOmitted = true
@@ -1697,7 +1772,6 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		data.ReviewPartNumber = part.Number
 		data.ReviewPartTotal = len(parts)
 		data.ReviewPartFiles = append([]string(nil), part.Files...)
-		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		data.ReviewPath = p.workArtifact(run, partName)
 		prompt, err := p.renderPrompt(run, "review", data)
 		if err != nil {
@@ -1715,8 +1789,13 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		if err != nil {
 			return "", err
 		}
+		putReviewCheckpoint(&store, round, filesSorted, hash, content)
+		if err := p.saveReviewCheckpoints(run, store); err != nil && p.Log != nil {
+			p.Log.Warn("falha ao gravar checkpoints de revisão", "error", err)
+		}
 		partContents = append(partContents, content)
 		p.mirror(run)
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 	}
 
 	var blockers []string

@@ -46,8 +46,16 @@ func splitDiffLines(patch string) []diffLine {
 	return lines
 }
 
-func parseDiffFiles(patch string) []diffFile {
-	lines := splitDiffLines(patch)
+type diffSection struct {
+	startLine   int
+	endLine     int
+	startOffset int
+	endOffset   int
+}
+
+// diffSections segmenta o patch nas mesmas seções de arquivo usadas por
+// parseDiffFiles, preservando offsets brutos para hashing e contagem de bytes.
+func diffSections(patch string, lines []diffLine) []diffSection {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -71,22 +79,43 @@ func parseDiffFiles(patch string) []diffFile {
 		return nil
 	}
 
+	sections := make([]diffSection, 0, len(starts))
+	for idx, start := range starts {
+		endLine := len(lines)
+		endOffset := len(patch)
+		if idx+1 < len(starts) {
+			endLine = starts[idx+1]
+			endOffset = lines[endLine].start
+		}
+		sections = append(sections, diffSection{
+			startLine:   start,
+			endLine:     endLine,
+			startOffset: lines[start].start,
+			endOffset:   endOffset,
+		})
+	}
+	return sections
+}
+
+func parseDiffFiles(patch string) []diffFile {
+	lines := splitDiffLines(patch)
+	if len(lines) == 0 {
+		return nil
+	}
+	sections := diffSections(patch, lines)
+	if len(sections) == 0 {
+		return nil
+	}
+
 	type aggregated struct {
 		file  diffFile
 		order int
 	}
 	byPath := map[string]*aggregated{}
 	var order []string
-	for idx, start := range starts {
-		endLine := len(lines)
-		startOffset := lines[start].start
-		endOffset := len(patch)
-		if idx+1 < len(starts) {
-			endLine = starts[idx+1]
-			endOffset = lines[endLine].start
-		}
-		raw := patch[startOffset:endOffset]
-		f := parseDiffSection(lines[start:endLine])
+	for _, section := range sections {
+		raw := patch[section.startOffset:section.endOffset]
+		f := parseDiffSection(lines[section.startLine:section.endLine])
 		if f.Path == "" {
 			continue
 		}
@@ -113,6 +142,22 @@ func parseDiffFiles(patch string) []diffFile {
 		files = append(files, entry.file)
 	}
 	return files
+}
+
+// diffRawSectionsByPath agrega os trechos crus do diff por caminho, na ordem
+// do patch, usando a mesma segmentação de parseDiffFiles.
+func diffRawSectionsByPath(patch string) map[string]string {
+	lines := splitDiffLines(patch)
+	sections := diffSections(patch, lines)
+	out := map[string]string{}
+	for _, section := range sections {
+		f := parseDiffSection(lines[section.startLine:section.endLine])
+		if f.Path == "" {
+			continue
+		}
+		out[f.Path] += patch[section.startOffset:section.endOffset]
+	}
+	return out
 }
 
 func parseDiffSection(lines []diffLine) diffFile {
