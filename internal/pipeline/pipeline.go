@@ -24,6 +24,7 @@ import (
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/pause"
+	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -1103,6 +1104,11 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 	return ok, nil
 }
 
+var (
+	testKillGrace = process.DefaultKillGrace
+	testWaitDelay = process.DefaultWaitDelay
+)
+
 func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.Trace) (bool, string, error) {
 	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
 	var buf bytes.Buffer
@@ -1118,21 +1124,29 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 		defer release()
 		for _, command := range p.Cfg.TestCommands() {
 			fmt.Fprintf(&buf, "$ %s\n", command)
+			timeout := p.Cfg.Defaults.Timeout.Std()
 			cctx := ctx
 			var cancel context.CancelFunc
-			if timeout := p.Cfg.Defaults.Timeout.Std(); timeout > 0 {
+			if timeout > 0 {
 				cctx, cancel = context.WithTimeout(ctx, timeout)
 			}
 			cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
 			cmd.Dir = run.Worktree
+			cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
 			out, err := cmd.CombinedOutput()
+			cleanup()
+			timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 			if cancel != nil {
 				cancel()
 			}
 			buf.Write(out)
 			if err != nil {
 				ok = false
-				fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+				if timedOut {
+					fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
+				} else {
+					fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+				}
 			} else {
 				buf.WriteString("\n[ok]\n")
 			}
