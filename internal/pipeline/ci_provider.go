@@ -343,6 +343,9 @@ func (g *githubCIProvider) Refresh(ctx context.Context, run *RunState, status pr
 				canPush = aheadErr == nil && ahead
 			}
 			if changedErr == nil && !changed && canPush {
+				if err := g.p.checkPushPins(ctx, run, wt, baseBranch(ctx, run)); err != nil {
+					return ProviderAction{}, fmt.Errorf("push bloqueado: %w", err)
+				}
 				if err := wt.Push(ctx); err == nil {
 					head, _ := wt.Head(ctx)
 					now := time.Now().UTC()

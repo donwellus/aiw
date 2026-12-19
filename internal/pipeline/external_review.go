@@ -248,6 +248,9 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: obtendo SHA da correção externa: %v", ErrDeliveryPending, err)
 		}
 		sha = strings.TrimSpace(sha)
+		if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
+			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
+		}
 		if err := wt.Push(ctx); err != nil {
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}

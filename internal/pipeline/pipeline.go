@@ -481,13 +481,19 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 	appendEvent(p.runDir(run), "base.sync.start", map[string]any{"base": baseRef, "from": run.BaseCommit})
 	trace.Event("base.sync.start", map[string]any{"base": baseRef, "from": run.BaseCommit})
 
+	oldHead, err := wt.Head(ctx)
+	if err != nil {
+		return fmt.Errorf("lendo HEAD do worktree: %w", err)
+	}
 	result, err := wt.SyncBase(ctx, baseRef)
 	if result.NewBase != "" {
 		base.ToCommit = result.NewBase
 	}
 	if err != nil {
-		if netErr := netcheck.WrapNetwork("base_sync", err); netErr != nil {
-			return netErr
+		if !errors.Is(err, worktree.ErrSubmoduleAlignment) {
+			if netErr := netcheck.WrapNetwork("base_sync", err); netErr != nil {
+				return netErr
+			}
 		}
 		base.Status = "failed"
 		base.Attempts++
@@ -503,7 +509,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		base.UpdatedAt = time.Now().UTC()
 		for _, file := range result.Conflicts {
 			if protectedConflictPath(file) {
-				_, failErr := p.failBaseSync(ctx, run, wt, base, fmt.Errorf("conflito em arquivo de requisitos/spec/plano: %s", file))
+				_, failErr := p.failBaseSync(ctx, run, wt, base, oldHead, fmt.Errorf("conflito em arquivo de requisitos/spec/plano: %s", file))
 				return failErr
 			}
 		}
@@ -513,14 +519,14 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 			BaseCommit: result.NewBase,
 			Files:      append([]string(nil), result.Conflicts...),
 		}
-		handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, result.Conflicts, conflict, budget, func(err error) (bool, error) {
-			return p.failBaseSync(ctx, run, wt, base, err)
+		handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, result.Conflicts, conflict, budget, func(err error) (bool, error) {
+			return p.failBaseSync(ctx, run, wt, base, oldHead, err)
 		})
 		if conflictErr != nil {
 			return conflictErr
 		}
 		if !handled {
-			_, failErr := p.failBaseSync(ctx, run, wt, base, errors.New("conflito de base não foi resolvido"))
+			_, failErr := p.failBaseSync(ctx, run, wt, base, oldHead, errors.New("conflito de base não foi resolvido"))
 			return failErr
 		}
 	}
@@ -557,8 +563,10 @@ func (p *Pipeline) baseSyncState(run *RunState) *BaseSyncState {
 	return run.BaseSync
 }
 
-func (p *Pipeline) failBaseSync(ctx context.Context, run *RunState, wt *worktree.Worktree, base *BaseSyncState, err error) (bool, error) {
-	p.abortMerge(ctx, wt)
+func (p *Pipeline) failBaseSync(ctx context.Context, run *RunState, wt *worktree.Worktree, base *BaseSyncState, oldHead string, err error) (bool, error) {
+	if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
+		err = errors.Join(err, rbErr)
+	}
 	base.Status = "conflict"
 	base.LastError = err.Error()
 	base.UpdatedAt = time.Now().UTC()
@@ -1909,6 +1917,21 @@ func checkFailed(check prCheck) bool {
 	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
 }
 
+func (p *Pipeline) checkPushPins(ctx context.Context, run *RunState, wt *worktree.Worktree, baseRef string) error {
+	baseRef = strings.TrimSpace(baseRef)
+	if baseRef == "" {
+		baseRef = baseBranch(ctx, run)
+	}
+	dir := ""
+	if wt != nil {
+		dir = wt.Path
+	}
+	if dir == "" && run != nil {
+		dir = run.Worktree
+	}
+	return worktree.CheckPushGitlinks(ctx, dir, remoteEfetivo(run), baseRef)
+}
+
 // createPR cria o PR novo. O título/corpo/labels vêm do metadado resolvido
 // antes do commit; sem metadado válido a entrega bloqueia antes do push.
 func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Worktree, opts Options, meta *deliveryMetadata) error {
@@ -1935,6 +1958,9 @@ func (p *Pipeline) createPR(ctx context.Context, run *RunState, wt *worktree.Wor
 		body = p.prBody(run, p.readWork(run, "spec.md"))
 	}
 	wt.Remote = remote
+	if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
+		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
+	}
 	if err := wt.Push(ctx); err != nil {
 		return fmt.Errorf("push da branch %s: %w", run.Branch, err)
 	}
