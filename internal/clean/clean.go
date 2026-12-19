@@ -506,13 +506,19 @@ func processRun(ctx context.Context, cfg *config.Config, store *state.Store, run
 		return action
 	}
 	base := baseBranchForRun(ctx, cfg, run, bases)
-	merged, err := worktree.BranchMerged(ctx, run.Repo, run.Branch, base)
+	remote := runRemote(cfg, run)
+	merged, baseFound, err := worktree.BranchMergedInBase(ctx, run.Repo, run.Branch, base, remote)
 	if err != nil {
 		action.Error = err.Error()
 		action.BranchAction = "skip"
 		return action
 	}
 	isDelivered := delivered(run)
+	if !baseFound && !isDelivered && !opts.Force {
+		action.BranchAction = "skip"
+		action.Reason = appendReason(action.Reason, fmt.Sprintf("base %s não encontrada; use --force", base))
+		return action
+	}
 	if !merged && !isDelivered && !opts.Force {
 		action.BranchAction = "skip"
 		action.Reason = appendReason(action.Reason, fmt.Sprintf("branch não merged em %s; use --force", base))

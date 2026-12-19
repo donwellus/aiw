@@ -949,6 +949,73 @@ func BranchMerged(ctx context.Context, repo, branch, base string) (bool, error) 
 	return false, err
 }
 
+// refExists verifica localmente se uma ref existe no repositório (sem fetch).
+func refExists(ctx context.Context, repo, ref string) (bool, error) {
+	_, err := git(ctx, repo, "show-ref", "--verify", "--quiet", ref)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+// ResolveBaseRef resolve a ref da base disponível no clone, priorizando a
+// branch local e caindo para refs/remotes/<remote>/<base> na ausência dela.
+func ResolveBaseRef(ctx context.Context, repo, base, remote string) (string, bool, error) {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return "", false, nil
+	}
+	local := "refs/heads/" + base
+	exists, err := refExists(ctx, repo, local)
+	if err != nil {
+		return "", false, err
+	}
+	if exists {
+		return local, true, nil
+	}
+	remote = NormalizeRemote(remote)
+	if remote == "" {
+		return "", false, nil
+	}
+	remoteRef := "refs/remotes/" + remote + "/" + base
+	exists, err = refExists(ctx, repo, remoteRef)
+	if err != nil {
+		return "", false, err
+	}
+	if exists {
+		return remoteRef, true, nil
+	}
+	return "", false, nil
+}
+
+// BranchMergedInBase checa se branch é ancestral da base resolvida no clone.
+// Retorna merged, baseFound e erro; base ausente não é erro.
+func BranchMergedInBase(ctx context.Context, repo, branch, base, remote string) (bool, bool, error) {
+	baseRef, baseFound, err := ResolveBaseRef(ctx, repo, base, remote)
+	if err != nil {
+		return false, false, err
+	}
+	if !baseFound {
+		return false, false, nil
+	}
+	if strings.TrimSpace(branch) == "" {
+		return false, true, nil
+	}
+	_, err = git(ctx, repo, "merge-base", "--is-ancestor", branch, baseRef)
+	if err == nil {
+		return true, true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, true, nil
+	}
+	return false, true, err
+}
+
 func DeleteBranch(ctx context.Context, repo, branch string, force bool) error {
 	if strings.TrimSpace(branch) == "" {
 		return errors.New("branch vazia")
