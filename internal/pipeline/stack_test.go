@@ -195,6 +195,57 @@ func TestRunStackedCreationFetchesParentAndOpensPRAgainstParent(t *testing.T) {
 	}
 }
 
+func TestRunStackedCreationRestrictedRefspecFetchesParent(t *testing.T) {
+	ctx := context.Background()
+	cfg, ref, task, repo := newStackedProject(t, MergeModeManual)
+	parentBranch := "aiw/parent-branch"
+	runTestGit(t, repo, "checkout", "-b", parentBranch)
+	writeTestFile(t, filepath.Join(repo, "parent.txt"), "pai\n")
+	runTestGit(t, repo, "add", "-A")
+	runTestGit(t, repo, "commit", "-m", "commit do pai")
+	parentHead := strings.TrimSpace(runTestGit(t, repo, "rev-parse", "HEAD"))
+	runTestGit(t, repo, "push", "-u", "origin", parentBranch)
+	runTestGit(t, repo, "checkout", "main")
+	runTestGit(t, repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	runTestGit(t, repo, "branch", "-f", parentBranch, parentHead+"~1")
+	runTestGit(t, repo, "update-ref", "refs/remotes/origin/"+parentBranch, parentHead+"~1")
+	beforeConfig := strings.TrimSpace(runTestGit(t, repo, "config", "--get-all", "remote.origin.fetch"))
+
+	p := New(cfg)
+	p.Telemetry = telemetry.NewRecorder()
+	seam := installPRSeam(p, "https://github.com/owner/repo/pull/301")
+	res, err := p.Run(ctx, task, ref, "", Options{
+		AutoApprove:      true,
+		DisableWriteBack: true,
+		Stack: &StackRequest{
+			ParentTaskID: "A",
+			ParentRunID:  "run-a",
+			ParentBranch: parentBranch,
+		},
+	})
+	if !errors.Is(err, ErrDeliveryPending) || res == nil || res.Status != "paused" {
+		t.Fatalf("Run = %+v, %v; esperado paused/ErrDeliveryPending", res, err)
+	}
+	run, err := LoadRun(cfg, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.BaseBranch != parentBranch || run.BaseCommit != parentHead {
+		t.Fatalf("base = %q/%q, esperado %q/%q", run.BaseBranch, run.BaseCommit, parentBranch, parentHead)
+	}
+	head := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+	baseOfParent := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", head+"~1"))
+	if baseOfParent != parentHead {
+		t.Fatalf("worktree nasceu em %q, esperado head remoto do pai %q (HEAD=%q)", baseOfParent, parentHead, head)
+	}
+	if seam.Calls != 1 || seam.Base != parentBranch {
+		t.Fatalf("createPR base = %q calls=%d, esperado %q", seam.Base, seam.Calls, parentBranch)
+	}
+	if afterConfig := strings.TrimSpace(runTestGit(t, repo, "config", "--get-all", "remote.origin.fetch")); afterConfig != beforeConfig {
+		t.Fatalf("remote.origin.fetch mudou: %q -> %q", beforeConfig, afterConfig)
+	}
+}
+
 func TestRunStackedRequiresRemoteAndParentBranch(t *testing.T) {
 	ctx := context.Background()
 	cfg, ref, task, repo := newStackedProject(t, MergeModeManual)

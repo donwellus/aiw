@@ -37,6 +37,19 @@ func NormalizeRemote(remote string) string {
 	return trimmed
 }
 
+// fetchBranchRef executa fetch da branch remota gravando explicitamente em
+// refs/remotes/<remote>/<branch>, sem alterar remote.<remote>.fetch.
+func fetchBranchRef(ctx context.Context, dir, remote, branch string) error {
+	remote = NormalizeRemote(remote)
+	branch = strings.TrimSpace(branch)
+	if remote == "" || branch == "" {
+		return errors.New("fetch de branch: remote e branch obrigatórios")
+	}
+	refspec := "+refs/heads/" + branch + ":refs/remotes/" + remote + "/" + branch
+	_, err := git(ctx, dir, "fetch", remote, refspec)
+	return err
+}
+
 // TopLevel resolve o top-level do repositório git que contém dir.
 func TopLevel(ctx context.Context, repo string) (string, error) {
 	out, err := git(ctx, repo, "rev-parse", "--show-toplevel")
@@ -320,8 +333,7 @@ func (w *Worktree) Push(ctx context.Context) error {
 }
 
 func (w *Worktree) Fetch(ctx context.Context, remote, ref string) error {
-	_, err := git(ctx, w.Path, "fetch", remote, ref)
-	return err
+	return fetchBranchRef(ctx, w.Path, remote, ref)
 }
 
 func (w *Worktree) RevParse(ctx context.Context, ref string) (string, error) {
@@ -412,7 +424,7 @@ func (w *Worktree) resolveBase(ctx context.Context, baseRef string) (string, err
 		baseRef = DefaultBranch(ctx, w.Repo, w.Remote)
 	}
 	if remote := NormalizeRemote(w.Remote); remote != "" {
-		if _, err := git(ctx, w.Path, "fetch", remote, baseRef); err == nil {
+		if err := fetchBranchRef(ctx, w.Path, remote, baseRef); err == nil {
 			if target, revErr := w.RevParse(ctx, remote+"/"+baseRef); revErr == nil {
 				return target, nil
 			}
@@ -669,7 +681,7 @@ func FetchBranch(ctx context.Context, repo, remote, branch string) error {
 		return err
 	}
 	defer unlock()
-	if _, err := git(ctx, top, "fetch", remote, branch); err != nil {
+	if err := fetchBranchRef(ctx, top, remote, branch); err != nil {
 		return fmt.Errorf("fetch da base %s/%s: %w", remote, branch, err)
 	}
 	return nil
@@ -1513,7 +1525,7 @@ func CheckPushGitlinks(ctx context.Context, dir, remote, baseRef string) error {
 	remote = NormalizeRemote(remote)
 	var baseSHA string
 	if remote != "" {
-		_, _, _ = gitOutput(ctx, dir, "fetch", remote, baseRef)
+		_ = fetchBranchRef(ctx, dir, remote, baseRef)
 		var remoteErr error
 		baseSHA, remoteErr = ResolveCommit(ctx, dir, remote+"/"+baseRef)
 		if remoteErr != nil {

@@ -414,6 +414,44 @@ func TestCheckPushGitlinks(t *testing.T) {
 		}
 	})
 
+	t.Run("resolve base remota com refspec restrito e ref velha", func(t *testing.T) {
+		base := t.TempDir()
+		origin := filepath.Join(base, "origin.git")
+		runGit(t, base, "init", "--bare", origin)
+		repo := newRepo(t)
+		runGit(t, repo, "remote", "add", "origin", origin)
+		runGit(t, repo, "update-index", "--add", "--cacheinfo", "160000", shaA, "sub")
+		runGit(t, repo, "commit", "-m", "pin A")
+		runGit(t, repo, "push", "-u", "origin", "main")
+		oldMain := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+		runGit(t, repo, "update-index", "--add", "--cacheinfo", "160000", shaB, "sub")
+		runGit(t, repo, "commit", "-m", "pin B")
+		newMain := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+		runGit(t, repo, "push", "origin", "main")
+		runGit(t, repo, "checkout", "-b", "feature")
+		runGit(t, repo, "update-index", "--add", "--cacheinfo", "160000", shaA, "sub")
+		runGit(t, repo, "commit", "-m", "feature reverte pin")
+		runGit(t, repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+		runGit(t, repo, "update-ref", "refs/remotes/origin/main", oldMain)
+		beforeConfig := strings.TrimSpace(runGit(t, repo, "config", "--get-all", "remote.origin.fetch"))
+
+		err := CheckPushGitlinks(context.Background(), repo, "origin", "main")
+		if err == nil {
+			t.Fatal("esperava bloqueio usando head remoto atual")
+		}
+		for _, want := range []string{"sub", shaA, shaB} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("erro %q não contém %q", err, want)
+			}
+		}
+		if got := strings.TrimSpace(runGit(t, repo, "rev-parse", "refs/remotes/origin/main")); got != newMain {
+			t.Fatalf("refs/remotes/origin/main = %q, esperado %q", got, newMain)
+		}
+		if afterConfig := strings.TrimSpace(runGit(t, repo, "config", "--get-all", "remote.origin.fetch")); afterConfig != beforeConfig {
+			t.Fatalf("remote.origin.fetch mudou: %q -> %q", beforeConfig, afterConfig)
+		}
+	})
+
 	t.Run("base inexistente", func(t *testing.T) {
 		repo := newRepoWithGitlink(t)
 		if err := CheckPushGitlinks(ctx, repo, "", "nao-existe"); err == nil {
