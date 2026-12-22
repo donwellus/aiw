@@ -1798,10 +1798,11 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 	}
 
-	var blockers []string
-	for _, content := range partContents {
-		blockers = append(blockers, parseBlocking(content)...)
+	partBlockers := make([]reviewPartBlockers, 0, len(parts))
+	for i, content := range partContents {
+		partBlockers = append(partBlockers, reviewPartBlockers{Part: parts[i].Number, Items: parseBlocking(content)})
 	}
+	blockers := groupReviewBlockers(partBlockers)
 	baseBody := "APROVADO"
 	if len(blockers) > 0 {
 		baseBody = strings.Join(blockers, "\n")
