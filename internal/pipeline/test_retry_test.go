@@ -336,7 +336,7 @@ exit 0
 	feedback := []source.PullRequestFeedback{{ID: "pr-comment:IC_external", Kind: "comment", Body: "Comentário geral externo."}}
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.external"})
 	defer trace.End(nil, nil)
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, feedback, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, externalReviewRequest{Feedback: feedback}, 0)
 	if err != nil {
 		t.Fatalf("handleExternalReview: %v", err)
 	}
@@ -461,7 +461,7 @@ exit 1
 	feedback := []source.PullRequestFeedback{{ID: "pr-comment:IC_external", Kind: "comment", Body: "Comentário geral externo."}}
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.external"})
 	defer trace.End(nil, nil)
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, feedback, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, externalReviewRequest{Feedback: feedback}, 0)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
 	}

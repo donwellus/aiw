@@ -181,7 +181,7 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 	}
 
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.delivery.poll"})
-	out, passErr := p.delegatedPRPass(ctx, run, trace, 0, true)
+	out, passErr := p.delegatedPRPass(ctx, run, trace, 0, true, passPeriodic)
 	trace.End(map[string]any{"run_id": run.ID, "result": out.Result}, passErr)
 
 	if passErr != nil {
@@ -232,7 +232,7 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 // delivery.status=manual_review para manter a run elegível ao próximo tick.
 func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result *DeliveryPollResult) (*DeliveryPollResult, error) {
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.delivery.poll"})
-	out, passErr := p.prReviewPass(ctx, run, trace, 0, true)
+	out, passErr := p.prReviewPass(ctx, run, trace, 0, true, passPeriodic)
 	traceResult := out.Result
 	if out.Ready {
 		traceResult = DeliveryPollReadyToMerge

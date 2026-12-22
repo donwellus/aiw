@@ -655,13 +655,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `delivery.poll_interval` (default `5m`; `0` desliga) para processar feedback
   externo e CI, mantendo a task em `manual_review`; o merge continua humano no
   host. `resume` força uma passagem imediata e `aiw_merge` só reconcilia PR já
-  `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`).
+  `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`). Feedback
+  em `pending_decision` não é reanalisado pela passagem; `resume` reanalisa.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
   fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
   cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
   auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
   são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
-  responder busy e o coordinator deve aguardar a operação atual.
+  responder busy e o coordinator deve aguardar a operação atual. Com item em
+  `pending_decision`, a passagem não arma o auto-merge; `resume`/`aiw_merge`
+  reanalisam.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
   passagem periódica.
@@ -682,12 +685,15 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - Uma rodada de review externo trata a thread como conversa: cada thread aberta e
   não desatualizada vira **um único** item com todos os comentários em ordem,
   incluindo respostas anteriores do aiw com o rótulo `[resposta do aiw]`. Resposta
-  do aiw por último encerra a pendência; réplica externa posterior reabre com o ID
-  do último comentário.
+  do aiw por último encerra a pendência, exceto se a thread estiver em
+  `pending_decision`: aí ela continua aguardando decisão até ser resolvida, ficar
+  desatualizada ou receber desfecho. Réplica externa posterior reabre com o ID do
+  último comentário.
 - O corretor responde por item com
   `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED`
   publicam; `SKIP` fica em silêncio e marca o item como processado; item sem
-  `ITEM_REPLY` não recebe resposta e continua pendente. `FIXED` recebe
+  `ITEM_REPLY` não recebe resposta e continua pendente (se já aguardava decisão
+  humana, permanece em `pending_decision` e bloqueia a entrega). `FIXED` recebe
   `Corrigido em <sha>` após o push; `DEFENDED` não recebe SHA. O `REPLY` global
   deixou de ser fallback e, quando usado, é apenas cabeçalho do comentário
   agregado de itens sem thread publicáveis. A `DECISION` continua única e governa
@@ -703,10 +709,21 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   aguarda decisão humana; `auto_unless_conflict` (padrão) e `never` não publicam
   nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
   reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
-  conflito/limite **não** marcam: os itens voltam no próximo `resume`. Os itens
-  pendentes de decisão humana ficam em `run.external_review.pending_decision`
-  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
-  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
+  conflito/limite **não** marcam e continuam pendentes. Item que aguarda decisão
+  humana não é reanalisado pela passagem periódica; volta ao corretor com
+  feedback novo no PR ou com `aiw_resume` (no `delegated`, também `aiw_merge`),
+  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` volta na passagem
+  seguinte. Os itens pendentes de decisão humana ficam em
+  `run.external_review.pending_decision` (`run_show`) e em
+  `external_review_pending` (`aiw_situation`); a contagem é `len(...)` e reflete
+  a última passagem do pipeline, sem consulta ao GitHub.
+- Com itens em `pending_decision` e sem feedback novo, a passagem periódica
+  termina pendente com o motivo `feedback externo aguardando decisão humana`, sem
+  chamar a engine, gastar rodada nem repetir resposta. Para liberar: responder no
+  PR, resolver a thread, `aiw_resume` ou merge humano no host. Review formal e
+  comentário de topo não têm thread: descartar o review ou apagar o comentário.
+  Com `max_fix_rounds` atingido, `aiw_resume` não reanalisa. Se a publicação da
+  mensagem falhar, a passagem periódica não tenta de novo.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em
