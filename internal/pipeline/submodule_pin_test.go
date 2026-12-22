@@ -601,7 +601,7 @@ func TestExternalReviewBlocksPushThatRevertsSubmodulePin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, feedback, 0)
+	outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, externalReviewRequest{Feedback: feedback}, 0)
 	if err == nil || !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("handleExternalReview = %+v, %v; esperado ErrDeliveryPending", outcome, err)
 	}

@@ -2050,7 +2050,8 @@ retry:
 			if err != nil {
 				return fmt.Errorf("%w: lendo review externo: %v", ErrDeliveryPending, err)
 			}
-			outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, review.Feedback, budget)
+			// auto não usa Threads nem BlockOnDecision (ADR 030, #179).
+			outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, externalReviewRequest{Feedback: review.Feedback}, budget)
 			if err != nil {
 				return err
 			}
@@ -2298,7 +2299,7 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 		}
 		return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 	case MergeModeDelegated:
-		out, err := p.delegatedPRPass(ctx, run, trace, 0, true)
+		out, err := p.delegatedPRPass(ctx, run, trace, 0, true, passRequested)
 		if err != nil {
 			return err
 		}

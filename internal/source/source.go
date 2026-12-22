@@ -334,6 +334,27 @@ type PullRequestFeedback struct {
 type PullRequestReview struct {
 	Decision string                `json:"decision,omitempty"`
 	Feedback []PullRequestFeedback `json:"feedback,omitempty"`
+	// Threads lista todas as threads abertas e não desatualizadas, inclusive as
+	// que não geram item em Feedback por terem resposta do aiw por último.
+	Threads []PullRequestThread `json:"threads,omitempty"`
+}
+
+// PullRequestThread é o retrato de uma thread aberta do PR.
+type PullRequestThread struct {
+	ID           string `json:"id"`
+	Conversation string `json:"conversation"`
+	Path         string `json:"path,omitempty"`
+	Line         int    `json:"line,omitempty"`
+	// Comments tem só comentários externos, em ordem cronológica. O ID usa o
+	// mesmo formato de PullRequestFeedback.ID.
+	Comments []PullRequestThreadComment `json:"comments,omitempty"`
+}
+
+// PullRequestThreadComment identifica um comentário externo de uma thread.
+type PullRequestThreadComment struct {
+	ID     string `json:"id"`
+	Author string `json:"author,omitempty"`
+	IsBot  bool   `json:"is_bot,omitempty"`
 }
 
 type PullRequestReviewer interface {

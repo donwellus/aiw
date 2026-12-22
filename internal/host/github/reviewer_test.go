@@ -493,3 +493,55 @@ func TestReviewerCreatedAtParsesRFC3339(t *testing.T) {
 		t.Fatal("data inválida deveria ser zero")
 	}
 }
+
+func TestReviewerExposesOpenThreads(t *testing.T) {
+	fixture := `{
+  "data": {"repository": {"pullRequest": {
+    "reviewDecision": "APPROVED",
+    "reviews": {"nodes": []},
+    "comments": {"nodes": []},
+    "reviewThreads": {"nodes": [
+      {"id":"THREAD_aiw","isResolved":false,"isOutdated":false,"comments":{"nodes":[
+        {"id":"C_aiw","body":"` + source.ExternalReplyMarker + ` aguarda decisão","path":"a.go","line":10,"createdAt":"2026-01-03T00:00:00Z","author":{"login":"bot"}},
+        {"id":"C_human","body":"Mude a spec.","path":"a.go","line":10,"createdAt":"2026-01-02T00:00:00Z","author":{"login":"ana"}}
+      ]}},
+      {"id":"THREAD_bot","isResolved":false,"isOutdated":false,"comments":{"nodes":[
+        {"id":"C_human2","body":"Outro ponto.","path":"b.go","line":3,"createdAt":"2026-01-02T00:00:00Z","author":{"login":"bia"}},
+        {"id":"C_app","body":"Aviso.","path":"b.go","line":3,"createdAt":"2026-01-03T00:00:00Z","author":{"login":"app","__typename":"Bot"}}
+      ]}},
+      {"id":"THREAD_resolved","isResolved":true,"isOutdated":false,"comments":{"nodes":[
+        {"id":"C_resolved","body":"x","createdAt":"2026-01-02T00:00:00Z","author":{"login":"ana"}}
+      ]}},
+      {"id":"THREAD_outdated","isResolved":false,"isOutdated":true,"comments":{"nodes":[
+        {"id":"C_outdated","body":"x","createdAt":"2026-01-02T00:00:00Z","author":{"login":"ana"}}
+      ]}}
+    ]}
+  }}}
+}`
+	runner := &fakeRunner{outputs: [][]byte{[]byte(fixture)}}
+	review, err := NewReviewer("owner/repo", runner.run).ReadPullRequestReview(context.Background(), source.PullRequest{ExternalID: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Feedback) != 1 || review.Feedback[0].ID != "thread-comment:C_app" {
+		t.Fatalf("feedback = %+v; só a thread com bot por último gera item", review.Feedback)
+	}
+	if len(review.Threads) != 2 {
+		t.Fatalf("threads = %+v; esperado só as abertas e não desatualizadas", review.Threads)
+	}
+	aiw := review.Threads[0]
+	if aiw.ID != "THREAD_aiw" || aiw.Path != "a.go" || aiw.Line != 10 {
+		t.Fatalf("thread = %+v", aiw)
+	}
+	if len(aiw.Comments) != 1 || aiw.Comments[0].ID != "thread-comment:C_human" || aiw.Comments[0].Author != "ana" || aiw.Comments[0].IsBot {
+		t.Fatalf("comentários externos = %+v; a resposta do aiw não entra", aiw.Comments)
+	}
+	if !strings.Contains(aiw.Conversation, "Mude a spec.") || !strings.Contains(aiw.Conversation, "[resposta do aiw] bot:") ||
+		strings.Contains(aiw.Conversation, source.ExternalReplyMarker) {
+		t.Fatalf("conversa = %s", aiw.Conversation)
+	}
+	bot := review.Threads[1]
+	if len(bot.Comments) != 2 || bot.Comments[1].ID != "thread-comment:C_app" || !bot.Comments[1].IsBot {
+		t.Fatalf("comentários da thread com bot = %+v", bot.Comments)
+	}
+}

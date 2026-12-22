@@ -986,7 +986,7 @@ func TestExternalReviewNoAction(t *testing.T) {
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.external"})
 	defer trace.End(nil, nil)
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, []source.PullRequestFeedback{{ID: "thread-comment:1", ThreadID: "thread", Kind: "review_thread", Body: "já atendido"}}, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: []source.PullRequestFeedback{{ID: "thread-comment:1", ThreadID: "thread", Kind: "review_thread", Body: "já atendido"}}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1017,7 +1017,7 @@ func TestExternalReviewConflictPauses(t *testing.T) {
 	defer trace.End(nil, nil)
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit}
 	feedback := []source.PullRequestFeedback{{ID: "review:1", Kind: "review", Body: "force-conflict: mude a spec"}}
-	_, err = p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	_, err = p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("esperava ErrDeliveryPending, obtive %v", err)
 	}
@@ -1040,7 +1040,7 @@ func TestExternalReviewConflictPauses(t *testing.T) {
 	if len(loaded.ExternalReview.Processed) != 0 || len(loaded.ExternalReview.PendingDecision) != 1 || loaded.ExternalReview.PendingDecision[0] != "review:1" {
 		t.Fatalf("estado persistido = %+v", loaded.ExternalReview)
 	}
-	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0); !errors.Is(err, ErrDeliveryPending) {
+	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0); !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("segunda passagem deveria permanecer pendente, obtive %v", err)
 	}
 	if loaded.ExternalReview.Rounds != 2 {

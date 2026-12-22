@@ -200,3 +200,63 @@ fosse um pedido técnico novo.
   mapa é editável pelo fluxo `config_preview`/`config_apply`.
 - O SHA é lido antes do push para evitar retry com commit duplicado; uma falha de
   leitura deixa o commit local e retorna pendência sem publicar.
+
+## Atualização #179 — pending_decision segura a passagem periódica
+
+### Contexto
+
+Feedback que terminava em `CONFLICT`/`NEEDS_CLARIFICATION` ou no limite de rodadas
+ficava em `pending_decision`, mas a lista era só observabilidade. Com isso:
+
+- cada passagem periódica reenviava os mesmos itens ao corretor, gastando engine e
+  `max_fix_rounds`; no limite, com `external_reply: auto`, repetia a mensagem no
+  PR;
+- uma thread em `pending_decision` sumia do feedback quando o último comentário era
+  do aiw ou de bot fora da allowlist. A lista era limpa e o `delegated` armava o
+  auto-merge com a decisão em aberto;
+- `NO_ACTION` e `FIXED` limpavam a lista mesmo sem desfecho para os itens que
+  aguardavam decisão.
+
+### Decisão
+
+1. `pending_decision` passa a controlar a passagem periódica. Se todos os itens
+   pendentes já estão na lista, a passagem devolve `ErrDeliveryPending` com
+   `feedback externo aguardando decisão humana`, sem engine, rodada, resposta nem
+   evento de conflito/limite. `Processed` segue definindo o que já foi tratado.
+   Isso substitui os itens 2 e 3 da #132 nesse ponto.
+2. Feedback novo reabre o processamento com todos os itens pendentes. `resume` e,
+   no `delegated`, `aiw merge` são pedidos de uma pessoa: reanalisam sempre,
+   respeitando `max_fix_rounds`.
+3. O host devolve também as threads abertas e não desatualizadas
+   (`PullRequestReview.Threads`), com a conversa e os comentários externos.
+   `Feedback`, a interface `PullRequestReviewer` e a query não mudam. O host
+   descreve; a política fica no pipeline.
+4. Exceção à #137: resposta do aiw por último não encerra uma thread em
+   `pending_decision`. Ela continua aguardando decisão até ser resolvida, ficar
+   desatualizada ou receber desfecho. As demais threads continuam encerradas pela
+   resposta do aiw.
+5. `FIXED` concluído e `NO_ACTION` deixam de limpar a lista sem condição: item que
+   aguardava decisão e ficou sem `ITEM_REPLY` reconhecido permanece nela. Em
+   `manual` e `delegated`, `NO_ACTION` com a lista não vazia devolve
+   `ErrDeliveryPending`.
+6. `FIXED` não concluído mantém na lista só as threads que o host não devolve em
+   `Feedback`. Os demais itens voltam ao corretor na passagem seguinte.
+7. A origem da passagem é um parâmetro interno, não persistido e separado de
+   `resume`, que continua controlando só a `resume_policy`.
+
+### Consequências
+
+- A passagem periódica deixa de gastar engine e rodada, e de repetir mensagem,
+  enquanto espera uma pessoa.
+- O `delegated` não arma o auto-merge com item em `pending_decision`.
+- A entrega é liberada por resposta no PR, thread resolvida, `resume` com desfecho
+  para os itens ou merge humano no host.
+- Review formal e comentário de topo não têm thread para resolver: a liberação
+  exige descartar o review, apagar o comentário, obter desfecho em `resume` ou
+  fazer o merge no host. No limite de rodadas, `resume` não reanalisa.
+- Se a publicação da mensagem de conflito ou de limite falhar, a passagem periódica
+  não tenta de novo; só `resume` manual ou feedback novo.
+- Editar o corpo de um comentário não muda o ID e não reabre o item; `resume`
+  cobre.
+- `delivery.merge: auto` não usa as threads nem o novo retorno de `NO_ACTION`.
+- Auto-merge já armado no host não é desarmado quando surge um conflito.
