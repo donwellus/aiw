@@ -260,6 +260,9 @@ AE1=$?
 wait "$A2"
 AE2=$?
 set -e
+if [ "$AE1" != 0 ] || [ "$AE2" != 0 ]; then
+  tail -n 5 "$DIR/folder.err" "$DIR/default.err" >&2
+fi
 assert_eq "$AE1" 0 "pool folder"
 assert_eq "$AE2" 0 "pool sem --source"
 SUCCEEDED=$( { grep -h -c '"status":"succeeded"' "$DIR/folder.jsonl" "$DIR/default.jsonl" || true; } | awk '{s+=$1} END{print s+0}' )
