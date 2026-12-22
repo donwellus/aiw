@@ -104,7 +104,19 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 		return false, p.pauseCIFixKind(run, checkLabel, "permanent",
 			"não foi possível obter o log do CI (permanente): "+err.Error(), "")
 	}
-	logText := logResult.Log
+	next := state.Rounds + 1
+	round, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.CIFix),
+		fmt.Sprintf("ci-failure-round-%d.log", next), fmt.Sprintf("ci-fix-round-%d.md", next), "test.log")
+	if err != nil {
+		return false, err
+	}
+	fixed, err := p.runCIFixRound(ctx, run, trace, wt, check, logResult.Log, budget)
+	return fixed, round.settle(ctx, err)
+}
+
+func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, logText string, budget float64) (bool, error) {
+	state := p.ciFixState(run)
+	checkLabel := checkName(check)
 	state.Rounds++
 	state.LastCheck = checkLabel
 	state.LastError = ""
@@ -130,6 +142,9 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	}
 	engineName, model := p.engineFor(run, "correct")
 	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "ci-correct", engineName, model, prompt, budget)
+	if errors.Is(err, ErrPauseRequested) {
+		return false, err
+	}
 	if err != nil {
 		state.LastError = err.Error()
 		state.UpdatedAt = time.Now().UTC()
@@ -167,6 +182,9 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 			finalVerdict, retrySubject, retryFailure, retryErr := p.retryCIFixCommit(
 				ctx, run, trace, state.Rounds, checkLabel, engineName, model, prompt, fixName, firstText, verdict, failure, budget,
 			)
+			if errors.Is(retryErr, ErrPauseRequested) {
+				return false, retryErr
+			}
 			if retryErr != nil {
 				state.LastError = retryErr.Error()
 				state.UpdatedAt = time.Now().UTC()

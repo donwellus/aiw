@@ -28,7 +28,7 @@ func newDaemonPauseCommand(opts *rootOptions) *cobra.Command {
 				return nil
 			}
 			fmt.Fprintln(out, "pausa global solicitada")
-			fmt.Fprintln(out, "runs em andamento pausam no próximo boundary de estágio; work/daemon param de pegar novas tarefas")
+			fmt.Fprintln(out, "runs em andamento pausam antes da próxima chamada de engine; work/daemon param de pegar novas tarefas")
 			fmt.Fprintln(out, "para remover a pausa sem retomar runs: aiw daemon unpause")
 			fmt.Fprintln(out, "para retomar tudo: aiw resume --all")
 			return nil

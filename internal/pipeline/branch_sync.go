@@ -376,6 +376,11 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 				return true, failErr
 			}
 			handled, resolveErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, conflicts, state, opts.BudgetUSD, onFail)
+			if errors.Is(resolveErr, ErrPauseRequested) {
+				result.Result = "failed"
+				result.Error = resolveErr.Error()
+				appendEvent(p.runDir(run), "branch.sync.failed", map[string]any{"base_ref": baseRef, "error": result.Error, "stage": "pause"})
+			}
 			if resolveErr != nil {
 				return result, resolveErr
 			}

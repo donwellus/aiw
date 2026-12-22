@@ -41,7 +41,7 @@ func newPauseCommand(opts *rootOptions) *cobra.Command {
 				fmt.Fprintf(out, "run %s já está pausada; use aiw resume %s\n", result.RunID, result.RunID)
 				return nil
 			}
-			fmt.Fprintf(out, "pausa solicitada para %s; o pipeline para no próximo boundary de estágio\n", result.RunID)
+			fmt.Fprintf(out, "pausa solicitada para %s; o pipeline para antes da próxima chamada de engine\n", result.RunID)
 			fmt.Fprintln(out, "para forçar agora, envie SIGINT ao processo dono da run")
 			return nil
 		},

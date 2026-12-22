@@ -65,6 +65,17 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 		return false, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
 	}
 
+	round, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.Conflict),
+		"conflict.md", fmt.Sprintf("conflict-round-%d.md", state.Attempts+1))
+	if err != nil {
+		return false, err
+	}
+	handled, err := p.runMergeConflictRound(ctx, run, trace, wt, status, budget)
+	return handled, round.settle(ctx, err)
+}
+
+func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, status prStatus, budget float64) (bool, error) {
+	state := p.conflictState(run)
 	baseRef := strings.TrimSpace(status.BaseRefName)
 	if baseRef == "" {
 		baseRef = baseBranch(ctx, run)
@@ -182,6 +193,12 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	}
 	engineName, model := p.engineFor(run, "correct")
 	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "conflict", engineName, model, prompt, budget)
+	if errors.Is(err, ErrPauseRequested) {
+		if rbErr := p.abortMergeAndReset(context.WithoutCancel(ctx), wt, oldHead); rbErr != nil {
+			return onFail(fmt.Errorf("desfazendo merge interrompido pela pausa: %w", rbErr))
+		}
+		return false, err
+	}
 	if err != nil {
 		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}

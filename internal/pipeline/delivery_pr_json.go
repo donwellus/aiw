@@ -247,7 +247,8 @@ func (p *Pipeline) loadPRMetadata(run *RunState) *prMetadata {
 
 // retryPRJSONOnce consome a tentativa única de regeneração do pr.json por run.
 // O marcador é persistido antes da chamada para que cancelamento/deadline ou
-// uma nova passagem não repitam a regeneração.
+// uma nova passagem não repitam a regeneração. Pausa antes da chamada devolve a
+// tentativa.
 func (p *Pipeline) retryPRJSONOnce(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, failure *deliveryMetadataFailure, needsCommit, needsNewPR bool) (attempted, exhausted, failed bool, err error) {
 	if run.PRJSONRetry != nil && run.PRJSONRetry.Attempted {
 		return false, true, false, nil
@@ -263,6 +264,7 @@ func (p *Pipeline) retryPRJSONOnce(ctx context.Context, run *RunState, trace tel
 		meta["detail"] = failure.Detail
 	}
 	appendEvent(p.runDir(run), "delivery.pr_json_retry", meta)
+	restoreRetry := keepState(&run.PRJSONRetry)
 	run.PRJSONRetry = &PRJSONRetryState{Attempted: true}
 	p.save(run, p.runDir(run))
 
@@ -277,6 +279,11 @@ func (p *Pipeline) retryPRJSONOnce(ctx context.Context, run *RunState, trace tel
 	engineName, model := p.engineFor(run, "deliver")
 	res, callErr := p.callEngineNamed(ctx, run, trace, "deliver", "pr", engineName, model, prompt, budget)
 	if callErr != nil {
+		if errors.Is(callErr, ErrPauseRequested) {
+			restoreRetry()
+			p.save(run, p.runDir(run))
+			return true, false, false, callErr
+		}
 		if errors.Is(callErr, context.Canceled) || errors.Is(callErr, context.DeadlineExceeded) {
 			return true, false, false, callErr
 		}

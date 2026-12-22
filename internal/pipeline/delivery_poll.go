@@ -133,6 +133,7 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 	if err != nil {
 		return nil, err
 	}
+	ctx = WithPauseSources(ctx, PauseSources{RunMarker: true, DrainFile: true})
 	result := &DeliveryPollResult{
 		TaskID:         run.Task.ExternalID,
 		PRURL:          run.PRURL,
@@ -184,6 +185,10 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 	out, passErr := p.delegatedPRPass(ctx, run, trace, 0, true, passPeriodic)
 	trace.End(map[string]any{"run_id": run.ID, "result": out.Result}, passErr)
 
+	if errors.Is(passErr, ErrPauseRequested) {
+		p.fillDeliveryPollResult(result, run)
+		return skippedDeliveryPoll(result, passErr.Error()), nil
+	}
 	if passErr != nil {
 		p.fillDeliveryPollResult(result, run)
 		if errors.Is(passErr, ErrDeliveryPending) && out.Result != "" && out.Result != DeliveryPollError {
@@ -239,6 +244,10 @@ func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result
 	}
 	trace.End(map[string]any{"run_id": run.ID, "result": traceResult}, passErr)
 
+	if errors.Is(passErr, ErrPauseRequested) {
+		p.fillDeliveryPollResult(result, run)
+		return skippedDeliveryPoll(result, passErr.Error()), nil
+	}
 	if passErr != nil {
 		p.restoreManualReview(run)
 		p.fillDeliveryPollResult(result, run)

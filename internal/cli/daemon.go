@@ -763,7 +763,7 @@ func runDeliveryPollLoop(ctx context.Context, interval time.Duration, tick func(
 }
 
 // waitDrain aguarda as runs, os jobs de cleanup e operações de controle em voo
-// terminarem na fronteira atual. Se o arquivo de drain for removido, aborta
+// terminarem no próximo ponto de parada. Se o arquivo de drain for removido, aborta
 // (reversível). Se o contexto for cancelado, retorna o caminho forçado.
 func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, cleanupWorker *cleanup.Worker, executor *control.Executor, poll time.Duration) drainOutcome {
 	if poll <= 0 {

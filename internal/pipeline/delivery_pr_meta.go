@@ -74,8 +74,8 @@ func parsePRArtifact(content string) (title, body, detail string) {
 
 // resolvePRMetadata resolve o metadado de entrega no máximo uma vez por
 // invocação do deliver. Retorna nil quando delivery.pr_meta é fixed ou o modo
-// não é pr. Erros de contexto (cancelamento/deadline) propagam; qualquer outra
-// falha vira fallback auditável e retorna &prMetadata{Valid:false}.
+// não é pr. Pausa e erros de contexto (cancelamento/deadline) propagam;
+// qualquer outra falha vira fallback auditável e retorna &prMetadata{Valid:false}.
 func (p *Pipeline) resolvePRMetadata(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64) (*prMetadata, error) {
 	if run == nil {
 		return nil, nil
@@ -115,7 +115,7 @@ func (p *Pipeline) resolvePRMetadata(ctx context.Context, run *RunState, trace t
 	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "pr", engineName, model, prompt, budget)
 	if err != nil {
 		p.removePRAttifact(run)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrPauseRequested) {
 			return nil, err
 		}
 		p.prMetaFallback(run, path, "engine_error", err.Error())

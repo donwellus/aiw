@@ -156,7 +156,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_restart",
 			"title":       "Reiniciar daemon",
-			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até a fronteira de estágio e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m.",
+			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até o fim da chamada de engine em andamento e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
@@ -173,7 +173,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_stop",
 			"title":       "Parar daemon",
-			"description": "Encerra o daemon drenando por padrão, após confirmação. Retorna o snapshot `active_runs` (tarefa, run, estágio, status, elapsed e delivery), as `queued_tasks` e as `transitions` de estágio observadas durante o drain, além de pid/drained/forced/timed_out/elapsed/removed_state. O drain aguarda runs até a fronteira de estágio e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 5m.",
+			"description": "Encerra o daemon drenando por padrão, após confirmação. Retorna o snapshot `active_runs` (tarefa, run, estágio, status, elapsed e delivery), as `queued_tasks` e as `transitions` de estágio observadas durante o drain, além de pid/drained/forced/timed_out/elapsed/removed_state. O drain aguarda runs até o fim da chamada de engine em andamento e operações de controle em voo. Use force para encerrar imediatamente e timeout_seconds para limitar o drain; sem force, o timeout mantém o daemon vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 5m.",
 			"inputSchema": objectSchema(map[string]any{
 				"confirm":         map[string]any{"type": "boolean", "description": "Confirmação explícita do stop"},
 				"force":           map[string]any{"type": "boolean", "description": "Encerra sem aguardar o drain"},
@@ -274,7 +274,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "pause",
 			"title":       "Pausar",
-			"description": "Pausa uma run ou todo o projeto (sem run_id).",
+			"description": "Pausa uma run ou todo o projeto (sem run_id). A run para antes da próxima chamada de engine; a chamada em andamento termina.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id": map[string]any{"type": "string", "description": "Opcional: pausa só esta run"},
 				"reason": map[string]any{"type": "string", "description": "Motivo da pausa"},
