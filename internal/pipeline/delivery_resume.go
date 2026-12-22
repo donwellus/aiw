@@ -375,10 +375,8 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		if time.Now().After(deadline) {
 			return p.pauseHeadSync(ctx, run, localHead, before)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(poll):
+		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+			return err
 		}
 	}
 }

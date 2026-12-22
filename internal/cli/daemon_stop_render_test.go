@@ -31,7 +31,7 @@ func TestDaemonStopRenderTable(t *testing.T) {
 		"TAREFA", "RUN", "ESTÁGIO", "STATUS", "ELAPSED", "DELIVERY",
 		"task-a", "run-a", "implement", "running", "02:14", "pr_open",
 		"task-b", "run-b", "queued",
-		"aguardando boundary do estágio atual; 2 run(s)",
+		"aguardando a chamada de engine ou os testes em andamento; 2 run(s)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("saída sem %q:\n%s", want, got)
@@ -81,7 +81,7 @@ func TestDaemonStopRenderForce(t *testing.T) {
 	if !strings.Contains(got, "TAREFA") {
 		t.Fatalf("tabela ausente:\n%s", got)
 	}
-	if strings.Contains(got, "aguardando boundary") {
+	if strings.Contains(got, "aguardando a chamada") {
 		t.Fatalf("force não deveria imprimir linha de espera:\n%s", got)
 	}
 }

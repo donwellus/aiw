@@ -470,7 +470,7 @@ PYCLEAN
 [ ! -d "$OLD_WORKTREE" ] || fail "worktree superado não foi removido"
 pass "clean: run needs_input superada por succeeded"
 
-# 5) Pause/resume: pausa no boundary e retoma.
+# 5) Pause/resume: pausa antes da próxima chamada de engine e retoma.
 DIR="$WORK/pause"
 new_project "$DIR"
 write_task "$DIR" "pause-a" "Tarefa pausável"
@@ -515,7 +515,7 @@ DONE=$(find "$DIR/tasks/done" -name '*.md' | wc -l | tr -d ' ')
 CLAIMS=$(find "$DIR/.aiw/state/claims" -type f -name '*.lock' | wc -l | tr -d ' ')
 assert_eq "$DONE" 1 "tarefa concluída após resume"
 assert_eq "$CLAIMS" 0 "claims após resume"
-pass "pause: boundary, doing e resume"
+pass "pause: próxima chamada, doing e resume"
 
 # 5b) Pausa global: work pausa, run bloqueado, daemon idle e resume --all.
 DIR="$WORK/global-pause"
@@ -616,7 +616,7 @@ set -e
 assert_eq "$DAEMON_CODE" 0 "daemon encerrado após resume --all"
 pass "pausa global: work pausa, run bloqueado, daemon idle e resume --all"
 
-# 6) Drain: SIGINT pausa no próximo boundary de estágio e deixa o próximo no inbox.
+# 6) Drain: SIGINT pausa antes da próxima chamada de engine e deixa o próximo no inbox.
 DIR="$WORK/drain"
 new_project "$DIR"
 write_task "$DIR" "drain-a" "Tarefa drain A"
@@ -648,7 +648,7 @@ assert_eq "$DONE" 0 "nenhuma tarefa em done"
 assert_eq "$INBOX" 1 "uma tarefa pendente no inbox"
 assert_eq "$DOING" 1 "uma tarefa pausada em doing"
 assert_eq "$CLAIMS" 0 "claims após drain"
-pass "drain: SIGINT pausa no boundary e preserva a fila"
+pass "drain: SIGINT pausa na próxima chamada e preserva a fila"
 
 # 7) Daemon: um ciclo batch contínuo com o mesmo pool.
 DIR="$WORK/daemon"

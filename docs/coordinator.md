@@ -92,6 +92,12 @@ continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
   webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
   (ou `aiw resume --all`). `aiw daemon stop` encerra o processo com drain.
   A pausa de uma run continua sendo `aiw pause <run-id>`.
+- Pausa e drain valem antes da próxima chamada de engine; a chamada e os testes
+  em andamento terminam. No resume, `review` volta ao passo ou à parte em que
+  parou; os demais estágios recomeçam.
+- No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e
+  refeita com o mesmo número. Correção já completa termina testes, commit e push
+  antes de pausar.
 
 O teto efetivo de execução é `workers + control_workers` (pools separados); o
 limite `max_concurrency` por engine continua valendo para ambos.
@@ -228,14 +234,14 @@ Controle:
 
 | Ferramenta | Comportamento |
 |---|---|
-| `aiw_pause` | pausa global ou por run |
+| `aiw_pause` | pausa global ou por run; vale antes da próxima chamada de engine |
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
 | `aiw_resume` | enfileira resume; retorna `operation_id` |
 | `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência) enquanto o daemon processa review/CI periodicamente sem mergear; `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
-| `aiw_daemon_restart` | restart drenado com espera do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
-| `aiw_daemon_stop` | encerra o daemon com drain — confirmação no OpenCode; retorna `active_runs` (tarefa/run/estágio/status/elapsed/delivery), `queued_tasks` e `transitions` observadas, além do resultado final |
+| `aiw_daemon_restart` | restart drenado: espera a chamada de engine em andamento e a saída do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
+| `aiw_daemon_stop` | encerra o daemon com drain, após a chamada de engine em andamento — confirmação no OpenCode; retorna `active_runs` (tarefa/run/estágio/status/elapsed/delivery), `queued_tasks` e `transitions` observadas, além do resultado final |
 | `aiw_approve` | aprova gate intake/spec/plan/size — confirmação no OpenCode |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |

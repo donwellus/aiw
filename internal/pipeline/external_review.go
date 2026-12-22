@@ -176,6 +176,18 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
 	}
 
+	next := state.Rounds + 1
+	reversible, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.ExternalReview),
+		fmt.Sprintf("external-review-feedback-round-%d.md", next), fmt.Sprintf("external-review-round-%d.md", next), "test.log")
+	if err != nil {
+		return externalReviewOutcome{Handled: true}, err
+	}
+	outcome, err := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, pending, budget)
+	return outcome, reversible.settle(ctx, err)
+}
+
+func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, budget float64) (externalReviewOutcome, error) {
+	state := p.externalState(run)
 	state.Rounds++
 	round := state.Rounds
 	pendingFeedback := externalFeedbackText(pending)

@@ -61,7 +61,7 @@ func (r *daemonStopRenderer) renderSnapshot(event daemonstop.Event) {
 		return
 	}
 	fmt.Fprintln(r.out)
-	fmt.Fprintf(r.out, "aguardando boundary do estágio atual; %d run(s)\n", len(event.ActiveRuns))
+	fmt.Fprintf(r.out, "aguardando a chamada de engine ou os testes em andamento; %d run(s)\n", len(event.ActiveRuns))
 }
 
 func renderDaemonStopTable(out io.Writer, runs []daemonstop.ActiveRun) {

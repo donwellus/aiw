@@ -20,10 +20,8 @@ import (
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
-	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/netcheck"
-	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
@@ -426,6 +424,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		}
 	}()
 
+	ctx = WithPauseSources(ctx, PauseSources{RunMarker: true, Drain: opts.Drain, DrainFile: opts.DrainFile, cancelMarker: true})
 	runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
 	if runErr == nil {
 		runErr = p.execute(ctx, run, trace, opts, budget)
@@ -545,6 +544,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 	}
 
 	baseRef := baseBranch(ctx, run)
+	restoreBaseSync := keepState(&run.BaseSync)
 	base := p.baseSyncState(run)
 	base.BaseRef = baseRef
 	base.FromCommit = run.BaseCommit
@@ -597,6 +597,10 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, result.Conflicts, conflict, budget, func(err error) (bool, error) {
 			return p.failBaseSync(ctx, run, wt, base, oldHead, err)
 		})
+		if errors.Is(conflictErr, ErrPauseRequested) {
+			restoreBaseSync()
+			p.save(run, p.runDir(run))
+		}
 		if conflictErr != nil {
 			return conflictErr
 		}
@@ -699,11 +703,8 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 			p.save(run, dir)
 			continue
 		}
-		if p.cancelRequested(dir) {
-			return context.Canceled
-		}
-		if p.pauseRequested(dir, opts) {
-			return ErrPauseRequested
+		if err := p.stopRequested(ctx, dir); err != nil {
+			return err
 		}
 		st.StartedAt = time.Now().UTC()
 		st.Status = "running"
@@ -736,6 +737,11 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 		}
 
 		if err != nil {
+			if errors.Is(err, ErrPauseRequested) {
+				st.Status, st.Error, st.EndedAt = "pending", "", time.Time{}
+				p.save(run, dir)
+				return err
+			}
 			st.EndedAt = time.Now().UTC()
 			if p.networkEnabled() && netcheck.IsNetwork(err) {
 				st.Status = "pending"
@@ -1414,6 +1420,9 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 	}
 	attempts := 0
 	for !ok && attempts < p.Cfg.Defaults.MaxTestRetries {
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+			return false, err
+		}
 		attempts++
 		st.Rounds = attempts
 		appendEvent(p.runDir(run), "tests.retry", map[string]any{
@@ -1422,6 +1431,12 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 		})
 		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
 		if err := p.implement(ctx, run, trace, feedback, budget); err != nil {
+			if errors.Is(err, ErrPauseRequested) {
+				st.Rounds = attempts - 1
+			}
+			return false, err
+		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return false, err
 		}
 		ok, log, err = p.runTests(ctx, run, trace)
@@ -1520,6 +1535,9 @@ func (p *Pipeline) runTestsWithRetry(
 		if ok || attempts >= p.Cfg.Defaults.MaxTestRetries {
 			return ok, log, nil
 		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+			return false, log, err
+		}
 		attempts++
 		appendEvent(p.runDir(run), "tests.retry", map[string]any{
 			"attempt": attempts,
@@ -1586,6 +1604,9 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 		case ReviewStepReview:
 			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
 			blocking = nil
+			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+				return err
+			}
 			review, err := p.runReview(ctx, run, trace, testLog, round, budget)
 			if err != nil {
 				return err
@@ -1611,6 +1632,9 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 		case ReviewStepCorrect:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
 			p.persistReviewProgress(run, st, round, ReviewStepCorrect, blocking)
+			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+				return err
+			}
 			if err := p.correct(ctx, run, trace, blocking, round, budget); err != nil {
 				return err
 			}
@@ -1619,9 +1643,15 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 		case ReviewStepTests:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
 			p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+				return err
+			}
 			ok, log, err := p.runTestsWithRetry(ctx, run, trace, "correct", round, func(failedLog string) error {
 				feedback := strings.Join(blocking, "\n") + "\n\n" + testFailureFeedback(failedLog)
-				return p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), round, budget)
+				if err := p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), round, budget); err != nil {
+					return err
+				}
+				return p.stopRequested(ctx, p.runDir(run))
 			})
 			if err != nil {
 				return err
@@ -1764,6 +1794,9 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 			p.mirror(run)
 			p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 			continue
+		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+			return "", err
 		}
 		data := baseData()
 		data.Diff = ""
@@ -2032,9 +2065,11 @@ retry:
 			}
 		}
 		if !staleHead(status, currentHead) && p.resolveConflictsEnabled() && prHasConflict(status) {
+			previous := deliveryStatusOf(run)
 			p.setDeliveryStatus(run, "resolving_conflict")
 			handled, err := p.resolveMergeConflict(ctx, run, trace, wt, status, budget)
 			if err != nil {
+				p.restoreStatusIfPaused(run, previous, err)
 				return err
 			}
 			if handled {
@@ -2076,14 +2111,13 @@ retry:
 			if time.Now().After(deadline) {
 				return p.pauseHeadSync(ctx, run, currentHead, status.HeadRefOid)
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(poll):
-				continue
+			if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+				return err
 			}
+			continue
 		}
 		if failures := p.failedCIFixChecks(status); len(failures) > 0 {
+			previous := deliveryStatusOf(run)
 			p.setDeliveryStatus(run, "remediating")
 			fixed, fixErr := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
 			if fixErr != nil {
@@ -2093,13 +2127,12 @@ retry:
 						reason := p.ciTimeoutReason(run, failures[0])
 						return p.pauseCIFixKind(run, checkName(failures[0]), "timeout", reason, "")
 					}
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(poll):
+					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+						return err
 					}
 					continue
 				}
+				p.restoreStatusIfPaused(run, previous, fixErr)
 				return fixErr
 			}
 			if fixed {
@@ -2134,10 +2167,8 @@ retry:
 						timeoutReason := p.ciTimeoutReason(run, check)
 						return p.pauseCIFixKind(run, name, "timeout", timeoutReason, "")
 					}
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(poll):
+					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+						return err
 					}
 					continue
 				case errors.Is(capErr, ci.ErrPermanent):
@@ -2158,10 +2189,8 @@ retry:
 			if time.Now().After(deadline) {
 				return fmt.Errorf("%w: timeout aguardando PR %s", ErrDeliveryPending, run.PRURL)
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(poll):
+			if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+				return err
 			}
 			continue
 		}
@@ -2169,10 +2198,8 @@ retry:
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timeout aguardando CI/review externo do PR %s", ErrDeliveryPending, run.PRURL)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(poll):
+		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+			return err
 		}
 	}
 
@@ -2226,10 +2253,8 @@ retry:
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timeout aguardando PR %s", ErrDeliveryPending, run.PRURL)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(poll):
+		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+			return err
 		}
 		goto retry
 	}
@@ -2654,6 +2679,9 @@ func (p *Pipeline) callEngine(ctx context.Context, run *RunState, trace telemetr
 }
 
 func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace telemetry.Trace, billingStage, displayName, engineName, model, prompt string, budget float64) (engine.Result, error) {
+	if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+		return engine.Result{}, err
+	}
 	if budget > 0 && run.Usage.CostUSD >= budget {
 		return engine.Result{}, fmt.Errorf("orçamento de US$ %.2f excedido (gasto atual US$ %.2f)", budget, run.Usage.CostUSD)
 	}
@@ -2661,7 +2689,7 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if ec, err := p.Cfg.EngineConfig(engineName); err == nil {
 		limit = ec.MaxConcurrency
 	}
-	release, err := p.Limiter.Acquire(ctx, "engine:"+engineName, limit)
+	release, err := p.acquireEngineSlot(ctx, p.runDir(run), "engine:"+engineName, limit)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -2984,24 +3012,6 @@ func (p *Pipeline) setDeliveryStatus(run *RunState, status string) {
 	run.Delivery.Status = status
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "delivery.status", map[string]any{"status": status})
-}
-
-func (p *Pipeline) pauseRequested(runDir string, opts Options) bool {
-	if pause.Active(p.Cfg.DataDir()) {
-		return true
-	}
-	if opts.DrainFile && draining.Active(p.Cfg.DataDir()) {
-		return true
-	}
-	if opts.Drain != nil {
-		select {
-		case <-opts.Drain:
-			return true
-		default:
-		}
-	}
-	_, err := os.Stat(filepath.Join(runDir, PauseMarker))
-	return err == nil
 }
 
 func (p *Pipeline) save(run *RunState, dir string) {

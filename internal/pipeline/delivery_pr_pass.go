@@ -124,9 +124,11 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 
 	currentHead := strings.TrimSpace(p.ciFixState(run).LastHead)
 	if !staleHead(status, currentHead) && p.resolveConflictsEnabled() && prHasConflict(status) {
+		previous := deliveryStatusOf(run)
 		p.setDeliveryStatus(run, "resolving_conflict")
 		handled, err := p.resolveMergeConflict(ctx, run, trace, wt, status, budget)
 		if err != nil {
+			p.restoreStatusIfPaused(run, previous, err)
 			return out, out.pendingError(err)
 		}
 		if handled {
@@ -186,9 +188,11 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	}
 
 	if failures := p.failedCIFixChecks(status); len(failures) > 0 {
+		previous := deliveryStatusOf(run)
 		p.setDeliveryStatus(run, "remediating")
 		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
 		if err != nil {
+			p.restoreStatusIfPaused(run, previous, err)
 			if errors.Is(err, ErrCITransient) {
 				out.Result = DeliveryPollChecksPending
 				out.Reason = "CI transitório; nova passagem necessária"

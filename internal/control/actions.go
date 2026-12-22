@@ -85,7 +85,7 @@ func Pause(cfg *config.Config, runID, reason string) (PauseResult, error) {
 	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o644); err != nil {
 		return result, err
 	}
-	result.Message = "pausa solicitada; o pipeline para no próximo boundary de estágio"
+	result.Message = "pausa solicitada; o pipeline para antes da próxima chamada de engine"
 	return result, nil
 }
 

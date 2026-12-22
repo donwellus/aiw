@@ -73,7 +73,9 @@ func (e *Executor) newPipeline() *pipeline.Pipeline {
 }
 
 func (e *Executor) options(args map[string]any) pipeline.Options {
-	return operationOptions(args)
+	options := operationOptions(args)
+	options.DrainFile = true
+	return options
 }
 
 // SetCleanupHook registra o receptor de run IDs succeeded. O hook deve apenas
@@ -580,6 +582,7 @@ func (e *Executor) runSyncBranch(ctx context.Context, operation *Operation) (map
 
 	trace := e.tel.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
 	stack, _ := operation.Args["stack"].(bool)
+	ctx = pipeline.WithPauseSources(ctx, pipeline.PauseSources{DrainFile: true})
 	res, runErr := e.newPipeline().SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
 		Strategy:         strategy,
 		Force:            force,
@@ -672,6 +675,7 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 	if err := ValidateRunID(operation.RunID); err != nil {
 		return map[string]any{"run_id": operation.RunID}, err
 	}
+	ctx = pipeline.WithPauseSources(ctx, pipeline.PauseSources{DrainFile: true})
 	p := e.newPipeline()
 	prURL, _ := operation.Args["pr_url"].(string)
 	if strings.TrimSpace(prURL) != "" {

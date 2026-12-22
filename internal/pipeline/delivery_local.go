@@ -47,6 +47,10 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 		if err != nil {
 			return nil, err
 		}
+		round, err := p.beginDeliveryRound(ctx, run, wt, func() {}, "conflict-round-1.md")
+		if err != nil {
+			return nil, err
+		}
 		conflicts, err := wt.Merge(ctx, mainRef)
 		if err != nil && len(conflicts) == 0 {
 			return nil, fmt.Errorf("integrando %s na branch da run: %w", mainRef, err)
@@ -69,7 +73,7 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 				return true, p.failLocalConflict(ctx, run, err)
 			})
 			if conflictErr != nil {
-				return nil, conflictErr
+				return nil, round.settle(ctx, conflictErr)
 			}
 			if !handled {
 				err := errors.New("conflito de integração não resolvido")

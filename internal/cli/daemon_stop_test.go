@@ -274,7 +274,7 @@ func TestDaemonStopCommandPrintsActiveRuns(t *testing.T) {
 		for _, want := range []string{
 			"drenando daemon pid=", "timeout=", "TAREFA", "RUN", "ESTÁGIO", "STATUS", "ELAPSED", "DELIVERY",
 			"task-a", "run-a", "implement", "running", "pr_open",
-			"aguardando boundary do estágio atual; 1 run(s)",
+			"aguardando a chamada de engine ou os testes em andamento; 1 run(s)",
 			"daemon parado",
 		} {
 			if !strings.Contains(out, want) {
@@ -627,8 +627,8 @@ func TestDaemonStopCommandForceShowsSnapshot(t *testing.T) {
 	if !strings.Contains(out, "TAREFA") || !strings.Contains(out, "task-a") {
 		t.Fatalf("snapshot ausente:\n%s", out)
 	}
-	if strings.Contains(out, "aguardando boundary") {
-		t.Fatalf("force não deveria aguardar boundary:\n%s", out)
+	if strings.Contains(out, "aguardando a chamada") {
+		t.Fatalf("force não deveria aguardar a chamada em andamento:\n%s", out)
 	}
 	if !strings.Contains(out, "forced=true") {
 		t.Fatalf("linha final sem forced=true:\n%s", out)
