@@ -66,6 +66,14 @@ func externalLimitMessage(maxRounds int) string {
 	return fmt.Sprintf("review externo excedeu %d rodada(s); este ponto aguarda decisão humana.", maxRounds)
 }
 
+// externalDecisionPendingReason é o motivo estável de uma entrega parada por
+// feedback em pending_decision.
+const externalDecisionPendingReason = "feedback externo aguardando decisão humana"
+
+func externalDecisionPendingError() error {
+	return fmt.Errorf("%w: %s", ErrDeliveryPending, externalDecisionPendingReason)
+}
+
 func (p *Pipeline) externalReviewMode() string {
 	return codebase.ExternalReviewMode(p.Cfg)
 }
@@ -149,14 +157,21 @@ func externalBotLogin(login string) bool {
 	return strings.HasSuffix(login, "[bot]")
 }
 
-func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, budget float64) (externalReviewOutcome, error) {
-	pending := p.pendingExternalFeedback(run, feedback)
+func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, budget float64) (externalReviewOutcome, error) {
+	queue := p.buildExternalQueue(run, request)
+	pending := queue.Items
 	if len(pending) == 0 {
 		if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
 			run.ExternalReview.PendingDecision = nil
 			p.save(run, p.runDir(run))
 		}
 		return externalReviewOutcome{}, nil
+	}
+	if request.Origin == passPeriodic && queue.allRegistered() {
+		if p.prunePendingDecision(run, pending) {
+			p.save(run, p.runDir(run))
+		}
+		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
 	}
 	state := p.externalState(run)
 	maxRounds := p.Cfg.Delivery.MaxFixRounds
@@ -182,11 +197,12 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	if err != nil {
 		return externalReviewOutcome{Handled: true}, err
 	}
-	outcome, err := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, pending, budget)
+	outcome, err := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, request, queue, budget)
 	return outcome, reversible.settle(ctx, err)
 }
 
-func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, budget float64) (externalReviewOutcome, error) {
+func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, queue externalQueue, budget float64) (externalReviewOutcome, error) {
+	pending := queue.Items
 	state := p.externalState(run)
 	state.Rounds++
 	round := state.Rounds
@@ -198,6 +214,11 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 	verdict := parseExternalVerdict(p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round)))
 	state.LastDecision = verdict.Decision
 	state.LastFeedbackAt = time.Now().UTC()
+	if verdict.Decision == "FIXED" {
+		// Até o push concluir, só o grupo 2 continua em espera: o grupo 1 volta
+		// em Feedback na próxima passagem; o grupo 2 sumiria da fila.
+		p.setExternalPendingDecision(run, queue.Held)
+	}
 	p.save(run, p.runDir(run))
 
 	switch verdict.Decision {
@@ -268,7 +289,7 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 		}
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, sha, false)
 		p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
-		state.PendingDecision = nil
+		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes))
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.fixed", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
@@ -277,10 +298,13 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 	case "NO_ACTION":
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, "", false)
 		p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
-		state.PendingDecision = nil
+		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes))
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.no_action", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
+		if request.BlockOnDecision && len(state.PendingDecision) > 0 {
+			return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
+		}
 		return externalReviewOutcome{Handled: true}, nil
 	default:
 		message := externalConflictReply(verdict.Decision, verdict.Details)
@@ -553,9 +577,10 @@ func (p *Pipeline) markExternalProcessed(run *RunState, feedback []source.PullRe
 	}
 }
 
-// setExternalPendingDecision grava os IDs reais do feedback pendente de
-// decisão humana. O agregado sintético e IDs vazios nunca entram; a lista é
-// apenas observabilidade e não filtra a fila (Processed).
+// setExternalPendingDecision grava os IDs reais do feedback que aguarda decisão
+// humana. O agregado sintético e IDs vazios nunca entram. A lista segura a
+// passagem periódica (externalQueue.allRegistered); não marca itens como
+// tratados, papel de Processed.
 func (p *Pipeline) setExternalPendingDecision(run *RunState, feedback []source.PullRequestFeedback) {
 	state := p.externalState(run)
 	ids := make([]string, 0, len(feedback))

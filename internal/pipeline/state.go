@@ -33,8 +33,10 @@ type ExternalReviewState struct {
 	ConflictPath   string    `json:"conflict_path,omitempty"`
 
 	// PendingDecision lista os itens de feedback que aguardam decisão humana
-	// (CONFLICT/limite de rodadas). É apenas observabilidade: a fila continua
-	// sendo Processed.
+	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas ou rodada seguinte sem
+	// desfecho para eles). Enquanto só houver itens daqui na fila, a passagem
+	// periódica não os reanalisa e a entrega fica pendente. O que já foi tratado
+	// continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
 }
 

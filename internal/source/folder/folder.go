@@ -107,6 +107,9 @@ func (d *Driver) scan(ctx context.Context, f source.Filter, all bool) ([]source.
 			return nil
 		}
 		task, err := ParseFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // outro worker moveu a tarefa durante a varredura
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
@@ -114,6 +117,9 @@ func (d *Driver) scan(ctx context.Context, f source.Filter, all bool) ([]source.
 			return nil
 		}
 		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

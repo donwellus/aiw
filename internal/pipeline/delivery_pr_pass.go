@@ -11,6 +11,16 @@ import (
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
+// passOrigin distingue quem pediu a passagem de review/CI. O valor zero é o
+// pedido de uma pessoa (resume/aiw merge); só PollDelivery usa passPeriodic.
+// Não é persistido e não muda o efeito de resume sobre a resume_policy.
+type passOrigin int
+
+const (
+	passRequested passOrigin = iota
+	passPeriodic
+)
+
 // prPassOutcome é o resultado de uma passagem única de review/CI. Ela não faz
 // polling nem espera review humana: cada execução avança no máximo um passo.
 type prPassOutcome struct {
@@ -71,7 +81,7 @@ func (p *Pipeline) requiredCheckFailed(status prStatus) (string, bool) {
 // prReviewPass lê o status e executa no máximo uma ação (conflito, feedback
 // externo, remediação de CI, refresh). Reutiliza os helpers do fluxo auto sem
 // alterar a ordem/semântica dele.
-func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool) (prPassOutcome, error) {
+func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool, origin passOrigin) (prPassOutcome, error) {
 	status, err := p.checkProvider().Checks(ctx, run)
 	if err != nil {
 		return prPassOutcome{}, err
@@ -159,7 +169,12 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Reason = "lendo review externo: " + err.Error()
 			return out, fmt.Errorf("%w: lendo review externo: %v", ErrDeliveryPending, err)
 		}
-		outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, review.Feedback, budget)
+		outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, externalReviewRequest{
+			Feedback:        review.Feedback,
+			Threads:         review.Threads,
+			Origin:          origin,
+			BlockOnDecision: true,
+		}, budget)
 		if err != nil {
 			return out, out.pendingError(err)
 		}
@@ -257,8 +272,8 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 
 // delegatedPRPass orquestra a passagem única de review/CI e arma o auto-merge
 // nativo quando pronto. Nunca faz merge direto.
-func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool) (delegatedOutcome, error) {
-	out, err := p.prReviewPass(ctx, run, trace, budget, resume)
+func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool, origin passOrigin) (delegatedOutcome, error) {
+	out, err := p.prReviewPass(ctx, run, trace, budget, resume, origin)
 	if err != nil {
 		if errors.Is(err, ErrDeliveryPending) {
 			p.ensurePRReview(run)

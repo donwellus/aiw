@@ -121,7 +121,7 @@ func externalScenario(t *testing.T, runID string) *deliverScenario {
 	p, cfg, run, wt, reviewer, _, _ := externalRetryFixture(t, runID, 1, "#!/bin/sh\nexit 0\n")
 	feedback := []source.PullRequestFeedback{{ID: "pr-comment:IC_external", Kind: "comment", Body: "Comentário geral externo."}}
 	return &deliverScenario{p: p, cfg: cfg, run: run, probe: probeCalls(p), act: func(ctx context.Context, trace telemetry.Trace) error {
-		_, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, feedback, 0)
+		_, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, externalReviewRequest{Feedback: feedback}, 0)
 		return err
 	}}
 }

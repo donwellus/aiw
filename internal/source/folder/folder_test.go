@@ -99,6 +99,26 @@ func TestParseAndList(t *testing.T) {
 	}
 }
 
+// O link quebrado reproduz, sem corrida, o arquivo que outro worker move entre a
+// listagem do diretório e a leitura.
+func TestListSkipsFileMovedDuringScan(t *testing.T) {
+	root, driver := newFixture(t)
+	want, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "sumiu.md"), filepath.Join(driver.base, "movida.md")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := driver.List(context.Background(), source.Filter{})
+	if err != nil {
+		t.Fatalf("arquivo que sumiu não pode derrubar a coleta: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("refs = %d, esperado %d", len(got), len(want))
+	}
+}
+
 func TestListFilter(t *testing.T) {
 	_, driver := newFixture(t)
 	refs, err := driver.List(context.Background(), source.Filter{Labels: []string{"backend"}})

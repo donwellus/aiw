@@ -73,7 +73,7 @@ func TestPendingExternalFeedbackBotOnlyDoesNotStartRound(t *testing.T) {
 		nil,
 		reviewer,
 		source.PullRequest{URL: "https://github.com/o/r/pull/1"},
-		[]source.PullRequestFeedback{{ID: "pr-comment:IC_bot", Author: "review-app", IsBot: true, Body: "automatic reviews paused"}},
+		externalReviewRequest{Feedback: []source.PullRequestFeedback{{ID: "pr-comment:IC_bot", Author: "review-app", IsBot: true, Body: "automatic reviews paused"}}},
 		0,
 	)
 	if err != nil {
@@ -393,7 +393,7 @@ func TestExternalReviewSkipMarksProcessedSilently(t *testing.T) {
 			"ITEM_REPLY: pr-comment:IC1 | SKIP | pedido de revisão\n"+
 			"DETAILS: nada a fazer\n")
 
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestExternalReviewNoActionProcessesOnlyRecognizedOutcomes(t *testing.T) {
 			"ITEM_REPLY: pr-comment:IC1 | FIXED | corrigido na rodada\n"+
 			"DETAILS: ajuste aplicado\n")
 
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestExternalReviewConflictRepliesWithAuto(t *testing.T) {
 			"ITEM_REPLY: thread-comment:C_external | precisa decidir o timeout\n"+
 			"DETAILS: o pedido muda a spec\n")
 
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
 	}
@@ -551,7 +551,7 @@ func TestExternalReviewConflictReplyPolicy(t *testing.T) {
 			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-conflict-"+policy, policy, 0, 3)
 			feedback := externalReviewConflictFeedback()
 
-			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 			if !errors.Is(err, ErrDeliveryPending) {
 				t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
 			}
@@ -573,7 +573,7 @@ func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-auto", "auto", 2, 2)
 	feedback := externalReviewConflictFeedback()
 
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
 	}
@@ -616,7 +616,7 @@ func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
 	}
 	assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"thread-comment:C_external", "review:R_changes"})
 
-	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0); !errors.Is(err, ErrDeliveryPending) {
+	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0); !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("segunda passagem = %v; esperado ErrDeliveryPending", err)
 	}
 	if loaded.ExternalReview.Rounds != 2 {
@@ -636,7 +636,7 @@ func TestExternalReviewLimitReplyPolicy(t *testing.T) {
 			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-"+policy, policy, 2, 2)
 			feedback := externalReviewConflictFeedback()
 
-			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, feedback, 0)
+			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 			if !errors.Is(err, ErrDeliveryPending) {
 				t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
 			}
@@ -664,7 +664,7 @@ func TestExternalReviewNoPendingClearsPendingDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, nil, 0)
+	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -688,7 +688,7 @@ func TestExternalReviewNoPendingClearsPendingDecision(t *testing.T) {
 		if err := SaveRun(cfg, run); err != nil {
 			t.Fatal(err)
 		}
-		outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, nil, 0)
+		outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

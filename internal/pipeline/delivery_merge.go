@@ -410,7 +410,7 @@ func (p *Pipeline) deliverPRDelegated(ctx context.Context, run *RunState, trace 
 		p.ensurePRReview(run)
 		return fmt.Errorf("%w: PR %s aguardando review (delegated)", ErrDeliveryPending, run.PRURL)
 	}
-	out, err := p.delegatedPRPass(ctx, run, trace, budget, true)
+	out, err := p.delegatedPRPass(ctx, run, trace, budget, true, passRequested)
 	if err != nil {
 		return err
 	}
@@ -431,7 +431,7 @@ func (p *Pipeline) deliverPRManual(ctx context.Context, run *RunState, trace tel
 		return fmt.Errorf("%w: PR %s aberto; faça review/merge no host e rode aiw merge para reconciliar", ErrDeliveryPending, run.PRURL)
 	}
 	if opts.ResumeMode {
-		out, err := p.prReviewPass(ctx, run, trace, budget, true)
+		out, err := p.prReviewPass(ctx, run, trace, budget, true, passRequested)
 		if err != nil {
 			if errors.Is(err, ErrDeliveryPending) {
 				p.markPRReview(run)

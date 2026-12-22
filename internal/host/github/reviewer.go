@@ -193,13 +193,14 @@ func (r *Reviewer) ReadPullRequestReview(ctx context.Context, pr source.PullRequ
 		if len(comments) == 0 {
 			continue
 		}
+		review.Threads = append(review.Threads, openReviewThread(thread.ID, comments))
 		last := comments[len(comments)-1]
 		if !actionableBody(last.Body) {
 			continue
 		}
 		path, line := threadPathLine(comments, last)
 		review.Feedback = append(review.Feedback, source.PullRequestFeedback{
-			ID:        "thread-comment:" + last.ID,
+			ID:        threadCommentID(last.ID),
 			ThreadID:  thread.ID,
 			Kind:      "review_thread",
 			Author:    last.Author.Login,
@@ -270,6 +271,35 @@ func (r *Reviewer) ownerRepo(pr source.PullRequest) (string, string, error) {
 func actionableBody(body string) bool {
 	body = strings.TrimSpace(body)
 	return body != "" && !strings.Contains(body, source.ExternalReplyMarker)
+}
+
+// threadCommentID é o ID estável de um comentário de thread, igual em Feedback e
+// em Threads.
+func threadCommentID(id string) string {
+	return "thread-comment:" + id
+}
+
+// openReviewThread descreve uma thread aberta com a conversa inteira e os
+// comentários externos. Respostas do aiw aparecem só na conversa.
+func openReviewThread(id string, comments []gqlComment) source.PullRequestThread {
+	path, line := threadPathLine(comments, comments[len(comments)-1])
+	thread := source.PullRequestThread{
+		ID:           id,
+		Conversation: threadConversation(comments),
+		Path:         path,
+		Line:         line,
+	}
+	for _, comment := range comments {
+		if !actionableBody(comment.Body) {
+			continue
+		}
+		thread.Comments = append(thread.Comments, source.PullRequestThreadComment{
+			ID:     threadCommentID(comment.ID),
+			Author: comment.Author.Login,
+			IsBot:  isBotActor(comment.Author),
+		})
+	}
+	return thread
 }
 
 // threadConversation formata a conversa inteira da thread, em ordem

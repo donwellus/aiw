@@ -1831,10 +1831,11 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 	}
 
-	var blockers []string
-	for _, content := range partContents {
-		blockers = append(blockers, parseBlocking(content)...)
+	partBlockers := make([]reviewPartBlockers, 0, len(parts))
+	for i, content := range partContents {
+		partBlockers = append(partBlockers, reviewPartBlockers{Part: parts[i].Number, Items: parseBlocking(content)})
 	}
+	blockers := groupReviewBlockers(partBlockers)
 	baseBody := "APROVADO"
 	if len(blockers) > 0 {
 		baseBody = strings.Join(blockers, "\n")
@@ -2085,7 +2086,8 @@ retry:
 			if err != nil {
 				return fmt.Errorf("%w: lendo review externo: %v", ErrDeliveryPending, err)
 			}
-			outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, review.Feedback, budget)
+			// auto não usa Threads nem BlockOnDecision (ADR 030, #179).
+			outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, externalReviewRequest{Feedback: review.Feedback}, budget)
 			if err != nil {
 				return err
 			}
@@ -2323,7 +2325,7 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 		}
 		return p.finishDeliverySuccess(ctx, run, Options{}, "pr_merged")
 	case MergeModeDelegated:
-		out, err := p.delegatedPRPass(ctx, run, trace, 0, true)
+		out, err := p.delegatedPRPass(ctx, run, trace, 0, true, passRequested)
 		if err != nil {
 			return err
 		}
