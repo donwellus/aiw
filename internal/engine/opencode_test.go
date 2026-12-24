@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/donwellus/aiw/internal/config"
@@ -286,4 +287,59 @@ func TestOpencodeRunPricingAndModel(t *testing.T) {
 			t.Fatalf("model = %q variant = %q; esperado vazio", res.Model, res.ModelVariant)
 		}
 	})
+}
+
+func TestOpencodeRunUsesWorkdirWithoutDirFlag(t *testing.T) {
+	dir := t.TempDir()
+	workdir := filepath.Join(dir, "worktree")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argsPath := filepath.Join(dir, "args.txt")
+	cwdPath := filepath.Join(dir, "cwd.txt")
+	t.Setenv("ARGS_FILE", argsPath)
+	t.Setenv("CWD_FILE", cwdPath)
+
+	script := filepath.Join(dir, "opencode-fake.sh")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\npwd > \"$CWD_FILE\"\nprintf '%s\\n' '{\"type\":\"text\",\"text\":\"ok\"}'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.EngineConfig{Driver: "opencode", Bin: script}
+	eng, err := NewOpencode("opencode", cfg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := eng.Run(context.Background(), Request{Stage: "implement", Workdir: workdir, Prompt: "x", Model: "provider/model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "ok" {
+		t.Fatalf("output = %q; esperado ok", res.Output)
+	}
+
+	argsData, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(argsData)), "\n")
+	for _, arg := range args {
+		if arg == "--dir" || arg == workdir {
+			t.Fatalf("args não devem conter --dir nem o worktree: %v", args)
+		}
+	}
+	joined := " " + strings.Join(args, " ") + " "
+	for _, want := range []string{" run ", " --format ", " json ", " --model ", " provider/model ", " x "} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args = %v; falta %q", args, want)
+		}
+	}
+
+	cwdData, err := os.ReadFile(cwdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(cwdData)); got != workdir {
+		t.Fatalf("cwd = %q; esperado %q", got, workdir)
+	}
 }
