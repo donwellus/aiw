@@ -339,7 +339,17 @@ func TestOpencodeRunUsesWorkdirWithoutDirFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(cwdData)); got != workdir {
+	got := strings.TrimSpace(string(cwdData))
+	want := workdir
+	// Em macOS /var é symlink para /private/var; o pwd do shell devolve o caminho
+	// canônico, então comparamos os dois lados resolvidos.
+	if resolved, err := filepath.EvalSymlinks(want); err == nil {
+		want = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(got); err == nil {
+		got = resolved
+	}
+	if got != want {
 		t.Fatalf("cwd = %q; esperado %q", got, workdir)
 	}
 }
