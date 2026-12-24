@@ -64,6 +64,7 @@ var aiwWriteFlow = []string{
 	"aiw_ignore_visual_reference",
 	"aiw_merge",
 	"aiw_operation_cancel",
+	"aiw_operation_priority",
 	"aiw_pause",
 	"aiw_prepare_issue",
 	"aiw_refine",
@@ -88,6 +89,7 @@ var coordinatorAllowWrites = []string{
 	"aiw_resume",
 	"aiw_cancel",
 	"aiw_operation_cancel",
+	"aiw_operation_priority",
 	"aiw_hold",
 	"aiw_unhold",
 	"aiw_set_dependencies",
@@ -228,7 +230,7 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	if !strings.Contains(content, "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatalf("marcador v%s ausente", CoordinatorVersion)
 	}
-	if CoordinatorVersion != "16" {
+	if CoordinatorVersion != "17" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
 	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {

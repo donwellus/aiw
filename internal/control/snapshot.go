@@ -1,9 +1,6 @@
 package control
 
-import (
-	"sort"
-	"time"
-)
+import "time"
 
 const (
 	RetainedReason = "pausa global ativa (.aiw/PAUSE)"
@@ -15,6 +12,7 @@ type RetainedOperation struct {
 	Action      string    `json:"action"`
 	RunID       string    `json:"run_id"`
 	Status      string    `json:"status"`
+	Priority    int       `json:"priority,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 	Reason      string    `json:"reason"`
 }
@@ -36,6 +34,7 @@ func BuildControlSnapshot(store *OperationStore, paused bool) ControlSnapshot {
 			Action:      operation.Action,
 			RunID:       operation.RunID,
 			Status:      StatusQueued,
+			Priority:    operation.Priority,
 			RequestedAt: operation.RequestedAt,
 			Reason:      RetainedReason,
 		})
@@ -52,17 +51,5 @@ func queuedOperations(store *OperationStore) []Operation {
 	if err != nil {
 		return []Operation{}
 	}
-	queued := make([]Operation, 0, len(operations))
-	for _, operation := range operations {
-		if operation.Status == StatusQueued {
-			queued = append(queued, operation)
-		}
-	}
-	sort.Slice(queued, func(i, j int) bool {
-		if !queued[i].RequestedAt.Equal(queued[j].RequestedAt) {
-			return queued[i].RequestedAt.Before(queued[j].RequestedAt)
-		}
-		return queued[i].ID < queued[j].ID
-	})
-	return queued
+	return queuedCanonical(operations)
 }
