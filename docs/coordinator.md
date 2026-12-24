@@ -78,6 +78,7 @@ Para aplicar mudanças de config sem reiniciar manualmente:
 ```bash
 aiw daemon restart                            # usa os valores atuais do config
 aiw daemon restart --workers 3 --interval 30s # overrides explícitos
+aiw daemon restart --cancel                   # cancela um restart gracioso em andamento
 ```
 
 O restart reconstrói as flags gerenciadas com precedência
@@ -87,6 +88,19 @@ continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
 `new_args` e `workers` aparecem na saída do CLI, em
 `.aiw/control/restarts/<id>.log` e em `latest.json` (exposto por
 `aiw_daemon_status` e `aiw_daemon_restart`).
+
+`aiw daemon restart --cancel` (ou `aiw_daemon_restart` com `confirm=true` e
+`cancel=true`) cancela um restart gracioso em andamento: mantém o daemon atual
+com o mesmo PID e a configuração com que subiu, remove o drain, não inicia outro
+daemon, grava `status: "canceled"`/`finished_at` no estado do restart e o evento
+`daemon.drain_canceled`, e retoma apenas as runs pausadas por essa drenagem
+(pausas de usuário/`PAUSE`, pausa global, gate, delivery e `needs_input` ficam
+intactas). É recusado sem efeito quando não há restart em andamento, quando a
+drenagem é de `aiw daemon stop`, quando o daemon antigo já encerrou/concluiu a
+drenagem ou em conflito com `--force`, `--timeout` ou overrides
+(`--workers`/`--interval`/`--source`/`--engine`/`--budget`/`--max-tasks`).
+O cancelamento **não desfaz `config apply`**: a configuração nova em disco passa
+a valer somente no próximo início/restart.
 
 - `aiw daemon pause` deixa o daemon **idle** (processo vivo; `/status`, `/healthz` e
   webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
@@ -240,7 +254,7 @@ Controle:
 | `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência) enquanto o daemon processa review/CI periodicamente sem mergear; `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
-| `aiw_daemon_restart` | restart drenado: espera a chamada de engine em andamento e a saída do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
+| `aiw_daemon_restart` | restart drenado: espera a chamada de engine em andamento e a saída do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force`. Com `confirm=true` e `cancel=true`, cancela um restart gracioso em andamento mantendo o daemon atual vivo (mesmo PID/config), sem iniciar outro, registrando `canceled`/`daemon.drain_canceled` e retomando apenas runs pausadas pela drenagem; `cancel=true` não combina com `force`, `timeout_seconds` ou overrides, recusa sem restart ativo/drain de `daemon_stop`/daemon antigo já encerrado e não desfaz `config apply` |
 | `aiw_daemon_stop` | encerra o daemon com drain, após a chamada de engine em andamento — confirmação no OpenCode; retorna `active_runs` (tarefa/run/estágio/status/elapsed/delivery), `queued_tasks` e `transitions` observadas, além do resultado final |
 | `aiw_approve` | aprova gate intake/spec/plan/size — confirmação no OpenCode |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
@@ -290,6 +304,9 @@ aiw_config_apply {preview_id, confirm: true, reason: "..."}
 
 aiw_daemon_restart {confirm: true}
   → recarrega o config do disco após o drain
+
+aiw_daemon_restart {confirm: true, cancel: true}
+  → cancela um restart gracioso em andamento; não desfaz o apply e não inicia daemon novo
 ```
 
 - Mostre os `warnings` de `aiw_config_get` e de `aiw_config_preview` **antes**
