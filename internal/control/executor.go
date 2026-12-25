@@ -51,6 +51,10 @@ type Executor struct {
 	// nil e usa o pipeline do executor (newPipeline).PollDelivery.
 	deliveryPoller func(context.Context, string) (*pipeline.DeliveryPollResult, error)
 
+	// deliveryReconciler é uma seam de teste da varredura de reconciliação;
+	// em produção permanece nil e usa (newPipeline).ReconcileMergedPR.
+	deliveryReconciler func(context.Context, string) (*pipeline.DeliveryPollResult, error)
+
 	// cleanupHook recebe os run IDs que terminaram succeeded. O daemon liga a
 	// fila serializada de cleanup; nil desliga o gatilho de controle.
 	cleanupHook func(runID string)
@@ -798,42 +802,59 @@ func (e *Executor) runDeliveryPoll(ctx context.Context, operation *Operation) (m
 	if err := ValidateRunID(operation.RunID); err != nil {
 		return map[string]any{"run_id": operation.RunID}, err
 	}
-	poller := e.deliveryPoller
-	if poller == nil {
-		p := e.newPipeline()
-		poller = p.PollDelivery
+	reconcile := isDeliveryReconcileOperation(operation)
+	var run func(context.Context, string) (*pipeline.DeliveryPollResult, error)
+	if reconcile {
+		run = e.deliveryReconciler
+		if run == nil {
+			p := e.newPipeline()
+			run = p.ReconcileMergedPR
+		}
+	} else {
+		run = e.deliveryPoller
+		if run == nil {
+			p := e.newPipeline()
+			run = p.PollDelivery
+		}
 	}
-	poll, err := poller(ctx, operation.RunID)
+	poll, err := run(ctx, operation.RunID)
 	if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
 		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
 		if err == nil {
 			err = recErr
 		}
 	}
-	if err != nil {
+	result := func() map[string]any {
 		result := deliveryPollResultMap(operation.RunID, poll)
-		if result["result"] == "" {
-			result["result"] = pipeline.DeliveryPollError
+		if reconcile {
+			result["reconcile"] = true
 		}
-		return result, err
+		return result
+	}
+	if err != nil {
+		out := result()
+		if out["result"] == "" {
+			out["result"] = pipeline.DeliveryPollError
+		}
+		return out, err
 	}
 	if poll == nil {
 		return nil, errors.New("passagem de delivery não retornou resultado")
 	}
-	result := deliveryPollResultMap(operation.RunID, poll)
+	out := result()
 	if poll.Skipped {
-		return result, nil
+		return out, nil
 	}
 	if poll.RunStatus == "succeeded" {
 		run, loadErr := pipeline.LoadRun(e.cfg, operation.RunID)
 		if loadErr != nil {
-			return result, loadErr
+			return out, loadErr
 		}
 		if err := e.completeTaskRecord(run); err != nil {
-			return result, err
+			return out, err
 		}
 	}
-	return result, nil
+	return out, nil
 }
 
 func deliveryPollResultMap(runID string, poll *pipeline.DeliveryPollResult) map[string]any {

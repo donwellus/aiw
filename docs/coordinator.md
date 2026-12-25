@@ -280,7 +280,7 @@ Controle:
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica de delivery |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica e a reconciliação de PR mergeado de delivery |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
@@ -685,6 +685,9 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
   poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
+  Runs pausadas fora desses estados seguem a reconciliação de PR mergeado do
+  ciclo de delivery, que conclui pelo caminho terminal apenas se o host já
+  tiver mergeado.
   Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
   push parcial; o daemon não reenfileira para o mesmo alvo.
 - **Gate e retry do sync de pilha**: o sweep compara `from_head` (head atual da
@@ -793,7 +796,22 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   reanalisam.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
-  passagem periódica.
+  passagem periódica e a reconciliação de PR mergeado.
+- PR já mergeado em run `paused` com PR conhecido fora dos estados da passagem
+  periódica (ex.: `waiting_ci`, `conflict`, `remediating`, `merging`, `open`,
+  vazio ou status de modo incompatível) é reconciliado automaticamente pelo
+  daemon no ciclo de `delivery.poll_interval` (incluindo o tick imediato de
+  startup/restart), sem `aiw_resume`: a varredura consulta apenas o estado do
+  PR e só conclui quando `state == MERGED` (caminho terminal
+  `recordPRMerged`/`finishDeliverySuccess`, com write-back e task
+  `succeeded`), sem engine, remediação de CI, merge ou alteração do worktree;
+  a varredura não grava `delivery_next_poll_at`. `OPEN`/`CLOSED` sem merge e
+  erro transitório são no-op observável para o próximo ciclo; `needs_input`
+  não é reconciliada. Pausa global, drain, `PAUSE` da run e `aiw:hold`
+  bloqueiam a varredura, e `delivery.poll_interval: 0`/`--once` a desligam
+  junto com a passagem periódica. Após a conclusão, `aiw_situation`/`aiw_status`
+  mostram `status=succeeded`, `delivery` `merged` e `delivery_next_poll_at`
+  limpo, sem consultar o GitHub na leitura.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos

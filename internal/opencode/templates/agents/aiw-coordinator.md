@@ -391,6 +391,19 @@ Regras:
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`. `hold`/`PAUSE` da run impedem a passagem
   periódica até serem removidos (hold) ou até `aiw_resume` (PAUSE).
+- Runs `paused` com PR conhecido fora dos estados da passagem periódica (ex.:
+  `waiting_ci`, `conflict`, `remediating`, `merging`, `open`, vazio) são
+  reconciliadas automaticamente pelo daemon no ciclo de `delivery.poll_interval`
+  (tick imediato de startup/restart + periódico), sem `aiw_resume`: consulta
+  somente o estado do PR e conclui apenas com `state == MERGED` pelo caminho
+  terminal existente (`recordPRMerged`/`finishDeliverySuccess`, write-back e
+  task `succeeded`), sem engine, CI, merge ou alteração do worktree. `OPEN`/
+  `CLOSED` sem merge e erro transitório são no-op; `needs_input` não é
+  reconciliada. A varredura não grava `delivery_next_poll_at`; pausa global,
+  drain, `PAUSE` da run e `aiw:hold` a bloqueiam, e
+  `delivery.poll_interval: 0`/`--once` a desligam. Após a conclusão,
+  `aiw_situation`/`aiw_status` mostram `status=succeeded`, `delivery=merged` e
+  `delivery_next_poll_at` limpo.
 - `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `aiw_config_preview` → confirmação → `aiw_config_apply`. Com `pr_meta: agent`,
