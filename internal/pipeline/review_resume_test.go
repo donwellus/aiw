@@ -147,7 +147,7 @@ func TestReviewResumeReusesCompletedPartsAndMatchesBaseline(t *testing.T) {
 	baselineReview := readReviewWorkFile(t, baselineRun, "review.md")
 	baselineRound0 := readReviewWorkFile(t, baselineRun, "review-round-0.md")
 	baselineRound1 := readReviewWorkFile(t, baselineRun, "review-round-1.md")
-	if resetCounter(t, baselineState, "review-count") != 6 || resetCounter(t, baselineState, "correct-count") != 1 {
+	if resetCounter(t, baselineState, "review-count") != 4 || resetCounter(t, baselineState, "correct-count") != 1 {
 		t.Fatalf("baseline chamadas review=%d correct=%d", resetCounter(t, baselineState, "review-count"), resetCounter(t, baselineState, "correct-count"))
 	}
 	blockers := parseBlocking(baselineRound0)
@@ -182,14 +182,14 @@ func TestReviewResumeReusesCompletedPartsAndMatchesBaseline(t *testing.T) {
 		t.Fatalf("retomada reviewLoop: %v", err)
 	}
 
-	if got := callCount(t, state, "review-part-1.md"); got != 2 {
-		t.Fatalf("parte 1 deveria ter 1 chamada rodada 0 + 1 rodada 1; obtive %d", got)
+	if got := callCount(t, state, "review-part-1.md"); got != 1 {
+		t.Fatalf("parte 1 deveria ter 1 chamada na rodada 0 (reaproveitada na retomada e ausente da diferença depois); obtive %d", got)
 	}
-	if got := callCount(t, state, "review-part-2.md"); got != 2 {
-		t.Fatalf("parte 2 deveria ter 1 chamada rodada 0 + 1 rodada 1; obtive %d", got)
+	if got := callCount(t, state, "review-part-2.md"); got != 1 {
+		t.Fatalf("parte 2 deveria ter 1 chamada na rodada 0 (reaproveitada na retomada e ausente da diferença depois); obtive %d", got)
 	}
-	if got := callCount(t, state, "review-part-3.md"); got != 3 {
-		t.Fatalf("parte 3 deveria ter falha + rodada 0 + rodada 1; obtive %d", got)
+	if got := callCount(t, state, "review-part-3.md"); got != 2 {
+		t.Fatalf("parte 3 deveria ter falha + rodada 0; obtive %d", got)
 	}
 	reused := reviewEventsNamed(t, cfg, run.ID, "review.part.reused")
 	if len(reused) != 2 {
