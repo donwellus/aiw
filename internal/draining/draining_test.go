@@ -1,6 +1,7 @@
 package draining
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -89,5 +90,77 @@ func TestReconcileRemovesDivergentPID(t *testing.T) {
 	}
 	if !Active(dir) {
 		t.Fatal("drain do próprio PID deveria ser preservado")
+	}
+}
+
+func TestCommitActiveMarksAndIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	if err := CommitActive(dir); !errors.Is(err, ErrDrainNotActive) {
+		t.Fatalf("sem drain: err = %v; esperado ErrDrainNotActive", err)
+	}
+	if err := Write(dir, State{RequestID: "r1", Reason: "restart"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitActive(dir); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := Read(dir)
+	if !ok || first.CommittedAt.IsZero() || first.RequestID != "r1" {
+		t.Fatalf("state = %+v ok=%v", first, ok)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := CommitActive(dir); err != nil {
+		t.Fatal(err)
+	}
+	second, ok := Read(dir)
+	if !ok || !second.CommittedAt.Equal(first.CommittedAt) {
+		t.Fatalf("CommitActive deveria ser idempotente: %+v vs %+v", second, first)
+	}
+}
+
+func TestTransitionLockStaleRecovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(TransitionLockPath(dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(TransitionLockPath(dir), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(TransitionLockPath(dir), old, old); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := AcquireTransitionLock(dir)
+	if err != nil {
+		t.Fatalf("lock obsoleto deveria ser recuperado: %v", err)
+	}
+	lock.Release()
+	if _, err := os.Stat(TransitionLockPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("lock deveria ter sido removido: %v", err)
+	}
+}
+
+func TestCommitActiveConcurrentWithClearKeepsValidState(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		dir := t.TempDir()
+		if err := Write(dir, State{RequestID: "r1", Reason: "restart"}); err != nil {
+			t.Fatal(err)
+		}
+		commitErr := make(chan error, 1)
+		clearErr := make(chan error, 1)
+		go func() { commitErr <- CommitActive(dir) }()
+		go func() { clearErr <- Clear(dir) }()
+		err := <-commitErr
+		if errClear := <-clearErr; errClear != nil {
+			t.Fatalf("clear: %v", errClear)
+		}
+		if err != nil && !errors.Is(err, ErrDrainNotActive) {
+			t.Fatalf("commit: %v", err)
+		}
+		if state, ok := Read(dir); ok {
+			if state.CommittedAt.IsZero() {
+				t.Fatalf("draining.json presente sem committed_at: %+v", state)
+			}
+		}
 	}
 }
