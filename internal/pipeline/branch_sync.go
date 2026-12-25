@@ -130,6 +130,14 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 		}
 	}
 
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		result.Result = "failed"
+		result.Error = envErr.Error()
+		return result, envErr
+	}
+
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
 	defer trace.End(map[string]any{"run_id": run.ID, "result": result.Result}, nil)
 

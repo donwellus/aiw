@@ -108,6 +108,9 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 	}
 	drainTimeout, drainOrigin, heartbeatTimeout := resolveTimeouts(cfg, opts.Timeout)
 	state := State{ID: id, Status: StatusRunning, StartedAt: time.Now().UTC()}
+	if err := cfg.ValidateEnvFile(); err != nil {
+		return failState(cfg, state, err)
+	}
 	if err := writeState(cfg, state); err != nil {
 		return err
 	}
@@ -344,6 +347,9 @@ func resolveBase(info control.DaemonInfo) (Spec, error) {
 // BuildRestartPlan reconstrói os argumentos gerenciados a partir da config e
 // dos overrides, preservando apenas as flags não gerenciadas do processo antigo.
 func BuildRestartPlan(cfg *config.Config, info control.DaemonInfo, overrides daemonstart.Options) (RestartPlan, error) {
+	if err := cfg.ValidateEnvFile(); err != nil {
+		return RestartPlan{}, err
+	}
 	base, err := resolveBase(info)
 	if err != nil {
 		return RestartPlan{}, err

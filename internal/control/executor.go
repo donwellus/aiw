@@ -368,7 +368,7 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -456,7 +456,7 @@ func (e *Executor) runRefine(ctx context.Context, operation *Operation) (map[str
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -503,7 +503,7 @@ func (e *Executor) runRerun(ctx context.Context, operation *Operation) (map[stri
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
