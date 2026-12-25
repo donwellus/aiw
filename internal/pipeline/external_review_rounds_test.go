@@ -844,13 +844,13 @@ func TestExternalReviewPauseRollsBackStateArtifactsAndBufferedEvents(t *testing.
 	p, cfg, run, wt, reviewer, engineDir := newExternalRoundsFixture(t, "run-196-pause-buffer", 3, 0, roundsTestCounterBody(t.TempDir()))
 	oldTime := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	run.ExternalReview = &ExternalReviewState{
-		Processed:       []string{"old-done"},
-		Rounds:          1,
-		AnalysisSeq:     1,
-		LastDecision:    "NO_ACTION",
-		LastFeedbackAt:  oldTime,
-		ConflictPath:    "/old/conflict.md",
-		NoProgress:      map[string]int{"pr-comment:OLD": 2},
+		Processed:      []string{"old-done"},
+		Rounds:         1,
+		AnalysisSeq:    1,
+		LastDecision:   "NO_ACTION",
+		LastFeedbackAt: oldTime,
+		ConflictPath:   "/old/conflict.md",
+		NoProgress:     map[string]int{"pr-comment:OLD": 2},
 	}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
