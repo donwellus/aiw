@@ -180,7 +180,7 @@ aiw resume <run-id>
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
 | `aiw daemon stop [--force] [--timeout <duração>] [--json\|--quiet]` | encerra o daemon após a chamada de engine em andamento de cada run e lista as runs ativas antes de aguardar; `--timeout` > `defaults.drain_timeout` > 5m (timeout sem `--force` mantém o daemon vivo; `--json`/`--quiet` para automação) |
-| `aiw daemon restart [--force] [--timeout <duração>]` | reinicia drenando; `--timeout` > `defaults.drain_timeout` > 15m no drain; `--force` encerra o antigo imediatamente |
+| `aiw daemon restart [--cancel] [--force] [--timeout <duração>]` | reinicia drenando; `--timeout` > `defaults.drain_timeout` > 15m no drain; `--force` encerra o antigo imediatamente; `--cancel` cancela um restart gracioso em andamento mantendo o daemon atual vivo, sem iniciar outro, e retoma apenas runs pausadas por essa drenagem |
 | `aiw daemon pause` | pausa global: daemon fica **idle** (processo vivo) |
 | `aiw daemon unpause` | remove a pausa global sem retomar runs |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
@@ -595,6 +595,7 @@ aiw daemon start --status-addr 127.0.0.1:8788
 aiw daemon restart                            # aplica a config atual (drain gracioso)
 aiw daemon restart --workers 3 --interval 30s # overrides explícitos
 aiw daemon restart --force                    # encerra o antigo sem drenar
+aiw daemon restart --cancel                   # cancela um restart gracioso em andamento
 aiw daemon stop                               # espera a chamada de engine em andamento e encerra
 aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
 aiw daemon stop --timeout 30s                 # limita a espera do drain; sem force mantém o daemon vivo
@@ -614,8 +615,9 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - `--json` emite um único objeto com `active_runs`, `queued_tasks`, `transitions` e o resultado final; em timeout sem `--force`, o objeto é emitido antes do erro não-zero. `--quiet` emite somente a linha final. Warnings continuam em stderr.
 - `run.json` ausente, parcial ou inválido não derruba o stop: a run aparece com os dados do store e campos desconhecidos como `-`. `--force` mostra o snapshot com o cabeçalho `parando daemon pid=<pid> (--force)` e não emite transições nem heartbeat.
 - `--timeout` limita o drain com precedência `flag > defaults.drain_timeout > default do caminho` (5m no stop, 15m no restart). Sem `--force`, um timeout **não** derruba o daemon: o estado de draining é removido, `daemon.json` é preservado e o processo volta a coletar/claimar. O drain é reversível e nunca cria/remove `.aiw/PAUSE`.
+- `aiw daemon restart --cancel` (e `aiw_daemon_restart` com `confirm=true`, `cancel=true`) cancela um restart gracioso em andamento: mantém o daemon atual com o mesmo PID e a configuração com que subiu, remove `.aiw/control/draining.json`, não inicia um daemon novo, grava `status: "canceled"`/`finished_at` em `.aiw/control/restarts/<id>.json` e `latest.json` (visível em `daemon_status`), registra `daemon.drain_canceled` com o `request_id` e retoma apenas as runs pausadas por essa drenagem (não toca pausas de usuário/`PAUSE`, pausa global, gate, delivery ou `needs_input`). Recusa sem efeito quando não há restart em andamento, quando a drenagem ativa é de `aiw daemon stop`, quando o daemon antigo já encerrou/concluiu a drenagem ou em conflitos com `--force`, `--timeout` (mesmo explícito) e overrides (`--workers`, `--interval`, `--source`, `--engine`, `--budget`, `--max-tasks`); `--request` é aceito. O cancelamento **não desfaz um `config apply`**: a configuração nova gravada em disco passa a valer apenas no próximo início/restart.
 - `defaults.drain_timeout` (duração > 0 e <= 1h) define o prazo padrão do drain. No `restart` ele afeta apenas o drain; a espera de heartbeat do novo daemon continua em 15m quando não há `--timeout` explícito. Um `--drain-timeout` explícito do processo antigo é preservado pelo restart; sem ele, o novo daemon lê `defaults.drain_timeout`.
-- Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada). `daemon.draining` publica `timeout` e `timeout_origin` (`flag`/`config`/`default`), derivando o prazo de `deadline_at - requested_at` para estados antigos.
+- Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout`, `daemon.drain_canceled` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada). `daemon.draining` publica `timeout` e `timeout_origin` (`flag`/`config`/`default`), derivando o prazo de `deadline_at - requested_at` para estados antigos.
 - `--drain-poll` (default `1s`) controla a latência de detecção do drain; o menor passo atômico é a chamada de engine.
 - `aiw daemon pause` apenas deixa o daemon idle; `aiw daemon stop` encerra o processo. Para aplicar uma nova configuração, use `aiw daemon restart` (aplica o config atual) ou `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`).
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
@@ -1019,7 +1021,11 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   YAML são preservados.
 - O apply **não** reinicia o daemon. Use `aiw daemon restart` ou
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
-  em execução ainda usa o hash antigo.
+  em execução ainda usa o hash antigo. Cancelar um restart em andamento com
+  `aiw daemon restart --cancel` (ou `aiw_daemon_restart` com `cancel=true`) não
+  desfaz o `config apply`: o daemon mantido continua com a configuração
+  carregada no seu início e a configuração nova em disco passa a valer apenas no
+  próximo início/restart.
 - `config get`/`aiw_config_get` sempre mostram o valor efetivo de
   `dependencies.start_after` (default `done` mesmo sem a chave no arquivo,
   valor explícito normalizado em trim/minúsculas e o valor novo após `apply`);
