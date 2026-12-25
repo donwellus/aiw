@@ -238,6 +238,20 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return out, cancelErr
 	}
 
+	if resume {
+		changed, baseErr := p.evaluateBaseUpdate(ctx, run, status, trace, baseKindFor(run))
+		if baseErr != nil {
+			return out, out.pendingError(baseErr)
+		}
+		if changed {
+			wt.BaseCommit = run.BaseCommit
+			out.Changed = true
+			out.Result = DeliveryPollChanged
+			out.Reason = "base atualizada; nova passagem necessária"
+			return out, nil
+		}
+	}
+
 	// Aprovação explícita é gate adicional do delegated, independentemente do
 	// modo de external_review.
 	approved := strings.EqualFold(strings.TrimSpace(status.ReviewDecision), "APPROVED")

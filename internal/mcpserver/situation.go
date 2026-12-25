@@ -73,6 +73,7 @@ type situationTask struct {
 	Delivery                 string                         `json:"delivery,omitempty"`
 	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	BaseUpdate               *pipeline.BaseUpdateState      `json:"base_update,omitempty"`
 	BranchSync               *pipeline.BranchSyncState      `json:"branch_sync,omitempty"`
 	BranchSyncAction         string                         `json:"branch_sync_action,omitempty"`
 	BaseCommit               string                         `json:"base_commit,omitempty"`
@@ -312,6 +313,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Stage:              task.Stage,
 		Delivery:           task.Delivery,
 		BaseSync:           task.BaseSync,
+		BaseUpdate:         task.BaseUpdate,
 		BranchSync:         task.BranchSync,
 		BranchSyncAction:   task.BranchSyncAction,
 		BaseCommit:         task.BaseCommit,
@@ -342,6 +344,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 				progress := *run.ReviewProgress
 				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
 				result.ReviewProgress = &progress
+			}
+			if result.BaseUpdate == nil {
+				result.BaseUpdate = run.BaseUpdate
 			}
 			if result.Network == nil {
 				result.Network = run.Network

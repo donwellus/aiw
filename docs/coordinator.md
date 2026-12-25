@@ -411,7 +411,7 @@ aiw_daemon_restart {confirm: true, cancel: true}
   fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
-- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.*` operacional (exceto `delivery.mode`), incluindo
+- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.base_update.default_branch` e `delivery.base_update.stacked` (`wait|on_advance|when_approved`, presença por chave; inválido/vazio recusado com o caminho completo; `config_get` normaliza e não inventa chaves ausentes), `delivery.*` operacional (exceto `delivery.mode`), incluindo
   `delivery.max_added_lines` (inteiro; default `1000`, `0` desativa, negativo inválido),
   `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
@@ -713,7 +713,12 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   (`stack.retargeted`) e sincronizada. Todo merge/fechamento é detectado
   centralmente, não só no poll; pai `CLOSED` sem merge deixa o filho
   `needs_input` (`stack.parent_closed`) e filho mergeado na base errada vai a
-  `needs_input` (`stack_mismerged`, sem concluir).
+  `needs_input` (`stack_mismerged`, sem concluir). Com `delivery.base_update.stacked`
+  definido, commits novos de pai aberto obedecem à política (`wait` adia com
+  `base.update.deferred`/`wait_policy`; `on_advance`/`when_approved` atualizam
+  pelo mesmo caminho de merge/testes/push); quando o pai mergeia ou fecha, o
+  retarget/sync obrigatório do ADR 060 continua incondicional, independentemente
+  de `stacked: wait`/`when_approved`.
 - **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
@@ -833,6 +838,34 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   responder busy e o coordinator deve aguardar a operação atual. Com item em
   `pending_decision`, a passagem não arma o auto-merge; `resume`/`aiw_merge`
   reanalisam.
+- Atualização da branch quando a base avança (`delivery.base_update.default_branch`
+  para base principal e `.stacked` para pai empilhado aberto; valores `wait`,
+  `on_advance`, `when_approved`; ausência/`null`/`{}` mantém o legado):
+  `wait` não atualiza e mostra `behind=true`, `reason=wait_policy`,
+  `next_condition=policy_change`; `on_advance` atualiza na passagem seguinte;
+  `when_approved` exige `reviewDecision=APPROVED` e sem feedback pendente e,
+  após push, relê o PR (perda de aprovação grava `approval_dismissed=true` e
+  evento `base.update.approval_dismissed`, aguardando `new_approval`). O caminho
+  novo faz fetch + merge `--no-ff` no worktree, resolve conflito pelo mecanismo
+  existente, exige `test_commands` locais (mesmo diff não relacionado) e só
+  então faz push sem force; falha de execução não envia nada, pausa a run e
+  consome a combinação `(head, base)` em `base_update.attempted` (nova passagem
+  emite `base.update.rejected` `combination_attempted`/`new_head_or_base` sem
+  repetir merge/testes/push); adiamentos (`wait_policy`, `approval_required`,
+  `pending_feedback`, `approval_dismissed`, `operation_active`,
+  `worktree_behind_pr`, `dirty_worktree`, `worktree_not_aligned`,
+  `base_unverifiable`, `lock_busy`) não consomem a combinação e são
+  reavaliados. `resume_policy: refresh` sem `base_update` preserva o caminho
+  legado; com a chave definida, não dispara `Refresh`/`update-branch`/push para
+  base atrasada (continua tratando check de outro head e rerun transitório).
+  `run_show` expõe `run.base_update` e `aiw_situation` inclui `base_update` por
+  tarefa (`behind`, `base_kind`, `policy`, `status`, `reason`, `next_condition`,
+  `approval_dismissed`, `head`, `base`, `attempted`, `updated_at`) lendo apenas
+  o `run.json`, sem GitHub; o campo é omitido quando nunca avaliado. Eventos:
+  `base.update.applied`, `base.update.deferred`, `base.update.rejected` e
+  `base.update.approval_dismissed`; branch que já contém a base não é marcada
+  atrasada (detecção por ancestralidade). O comando MCP `sync_branch` mantém o
+  contrato atual.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
   passagem periódica.
