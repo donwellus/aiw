@@ -465,7 +465,8 @@ func TestDelegatedCIFailureDoesNotEnable(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusPRReview || loaded.Delivery.AutoMergeEnabled {
+	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusNeedsDecision ||
+		loaded.Delivery.DecisionBlocker != DecisionBlockerCI || loaded.Delivery.AutoMergeEnabled || loaded.Delivery.WorktreeInUse {
 		t.Fatalf("delivery = %+v", loaded.Delivery)
 	}
 	if !strings.Contains(err.Error(), "verify") {
@@ -889,13 +890,19 @@ func TestManualResumeProcessesExternalFeedback(t *testing.T) {
 	if !processed["review:91"] || !processed["thread:91"] {
 		t.Fatalf("feedback processado = %v", loaded.ExternalReview.Processed)
 	}
-	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusManualReview {
+	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("delivery = %+v pr_merged=%v", loaded.Delivery, loaded.PRMerged)
+	}
+	if loaded.Delivery.Round != 1 || loaded.Delivery.ReviewOrigin != ReviewOriginExternal {
+		t.Fatalf("rodada/origem = %d/%s", loaded.Delivery.Round, loaded.Delivery.ReviewOrigin)
+	}
+	if statuses := deliveryStateStartedStatuses(t, cfg, run.ID); !containsSubsequence(statuses, []string{DeliveryStatusFixing, DeliveryStatusAnswering, DeliveryStatusWaitingCI, DeliveryStatusAwaitingReview}) {
+		t.Fatalf("sequência = %v", statuses)
 	}
 	if len(seam.mergeCalls()) != 0 {
 		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", seam.Calls)
 	}
-	lastEvent(t, cfg.Root, run.ID, "delivery.manual_review")
+	lastEvent(t, cfg.Root, run.ID, "delivery.state.started")
 }
 
 func TestManualResumeMergedPRReconciles(t *testing.T) {

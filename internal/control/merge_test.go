@@ -31,6 +31,41 @@ esac
 	return logPath
 }
 
+func resultDeliveryState(t *testing.T, result map[string]any) *pipeline.DeliveryStateView {
+	t.Helper()
+	switch ds := result["delivery_state"].(type) {
+	case *pipeline.DeliveryStateView:
+		if ds == nil {
+			t.Fatalf("delivery_state nulo: %+v", result)
+		}
+		return ds
+	case map[string]any:
+		if ds == nil {
+			t.Fatalf("delivery_state nulo: %+v", result)
+		}
+		return &pipeline.DeliveryStateView{
+			Status:         stringValue(ds["status"]),
+			Owner:          stringValue(ds["owner"]),
+			WorktreeInUse:  boolValue(ds["worktree_in_use"]),
+			WorktreeReason: stringValue(ds["worktree_reason"]),
+			Reason:         stringValue(ds["reason"]),
+		}
+	default:
+		t.Fatalf("delivery_state ausente/inválido: %+v", result)
+		return nil
+	}
+}
+
+func stringValue(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func boolValue(v any) bool {
+	b, _ := v.(bool)
+	return b
+}
+
 func (f *controlDeliveryFixture) seedMergePRRun(t *testing.T, runID string) *pipeline.RunState {
 	t.Helper()
 	run := f.seedPausedRun(t, runID, pipeline.DeliveryModePR, true)
@@ -69,6 +104,13 @@ func TestControlMergeDelegatedKeepsStorePaused(t *testing.T) {
 	if status, _ := result["delivery_status"].(string); status != pipeline.DeliveryStatusAutoMergeEnabled {
 		t.Fatalf("delivery_status = %q", status)
 	}
+	ds := resultDeliveryState(t, result)
+	if ds.Status != pipeline.DeliveryStatusAutoMergeEnabled || ds.Owner != pipeline.DeliveryOwnerCI {
+		t.Fatalf("delivery_state = %+v", ds)
+	}
+	if ds.WorktreeInUse {
+		t.Fatalf("auto_merge_enabled não deveria usar worktree: %+v", ds)
+	}
 	record, found := f.store.FindByRunID(run.ID)
 	if !found || record.Status != "paused" {
 		t.Fatalf("store não deveria mudar: %+v %v", record, found)
@@ -103,6 +145,13 @@ func TestControlMergeDelegatedMergedUpdatesStore(t *testing.T) {
 	}
 	if completed, _ := result["completed"].(bool); !completed {
 		t.Fatalf("result completed = %+v", result)
+	}
+	ds := resultDeliveryState(t, result)
+	if ds.Status != pipeline.DeliveryStatusMerged || ds.Owner != "" {
+		t.Fatalf("delivery_state = %+v", ds)
+	}
+	if ds.WorktreeInUse {
+		t.Fatalf("merged não deveria usar worktree: %+v", ds)
 	}
 	record, found := f.store.FindByRunID(run.ID)
 	if !found || record.Status != "succeeded" {

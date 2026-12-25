@@ -274,6 +274,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if _, recErr := control.RecoverOrphanActiveDeliveryStates(ctx, cfg, store, ops, time.Now().UTC()); recErr != nil {
+				fmt.Fprintf(logOut, "[daemon] aviso: recuperação de delivery órfão: %v\n", recErr)
+			}
 			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry, set)
 			executor.SetCleanupHook(cleanupRT.HandleRunID)
 			execCtx, cancelExec := context.WithCancel(ctx)

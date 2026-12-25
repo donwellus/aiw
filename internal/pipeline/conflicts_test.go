@@ -210,7 +210,7 @@ func TestResolveMergeConflictDirtyTreeBlocksPush(t *testing.T) {
 	if reloaded.Conflict == nil || reloaded.Conflict.Status != "paused" {
 		t.Fatalf("Conflict = %+v", reloaded.Conflict)
 	}
-	if reloaded.Delivery == nil || reloaded.Delivery.Status != "conflict" {
+	if reloaded.Delivery == nil || reloaded.Delivery.Status != DeliveryStatusNeedsDecision {
 		t.Fatalf("Delivery = %+v", reloaded.Delivery)
 	}
 	if reloaded.Conflict.LastError == "" || !strings.Contains(reloaded.Conflict.LastError, "dirty.txt") {

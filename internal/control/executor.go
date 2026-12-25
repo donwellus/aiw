@@ -719,6 +719,7 @@ func (e *Executor) runMerge(ctx context.Context, operation *Operation) (map[stri
 		"completed":          completed,
 		"auto_merge_enabled": autoMergeEnabled,
 		"delivery_status":    deliveryStatus,
+		"delivery_state":     pipeline.DeriveDeliveryStateView(run),
 	}
 	if !completed {
 		return result, nil
@@ -831,6 +832,7 @@ func deliveryPollResultMap(runID string, poll *pipeline.DeliveryPollResult) map[
 		"merged":             false,
 		"auto_merge_enabled": false,
 		"next_poll_at":       time.Time{},
+		"delivery_state":     nil,
 	}
 	if poll == nil {
 		return result
@@ -847,5 +849,6 @@ func deliveryPollResultMap(runID string, poll *pipeline.DeliveryPollResult) map[
 	result["merged"] = poll.Merged
 	result["auto_merge_enabled"] = poll.AutoMergeEnabled
 	result["next_poll_at"] = poll.NextPollAt
+	result["delivery_state"] = poll.DeliveryState
 	return result
 }

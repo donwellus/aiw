@@ -52,6 +52,18 @@ func (out *prPassOutcome) pendingError(err error) error {
 	return err
 }
 
+// needsDecisionStillActive diferencia um needs_decision ainda vigente nesta
+// passagem de um estado antigo cujo bloqueio já foi resolvido no PR.
+func (p *Pipeline) needsDecisionStillActive(run *RunState, out prPassOutcome) bool {
+	if out.Result == DeliveryPollNeedsDecision {
+		return true
+	}
+	if run == nil || run.Delivery == nil || NormalizeDeliveryStatus(run) != DeliveryStatusNeedsDecision {
+		return false
+	}
+	return p.shouldHoldNeedsDecisionOnPoll(run, out.Status)
+}
+
 // requiredCheckFailed identifica um check obrigatório concluído com falha.
 // Serve apenas para classificar o resultado da passagem; a remediação de CI é
 // tratada antes, por failedCIFixChecks/remediateCIFailure.
@@ -87,20 +99,9 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return prPassOutcome{}, err
 	}
 	out := prPassOutcome{Status: status, AlreadyArmed: status.AutoMergeRequest != nil}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 
-	seenHeads := map[string]bool{}
-	external, err := p.reconcileHead(ctx, run, status, seenHeads)
-	if err != nil {
-		return out, out.pendingError(err)
-	}
-	if external {
-		out.Changed = true
-		out.Result = DeliveryPollChanged
-		out.Reason = "head externo reconciliado; nova passagem necessária"
-		return out, nil
-	}
-
+	// Estados terminais do PR vencem o hold de needs_decision: a run precisa
+	// reconciliar merge/close mesmo quando o bloqueio anterior ainda persistiria.
 	if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
 		out.Merged = true
 		out.Result = DeliveryPollMerged
@@ -116,6 +117,64 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return out, nil
 	}
 
+	pr := source.PullRequest{
+		ExternalID: prNumberFromURL(run.PRURL),
+		URL:        run.PRURL,
+		Branch:     run.Branch,
+		TaskID:     run.Task.ExternalID,
+	}
+	var prefetchedReview *source.PullRequestReview
+	var prefetchedReviewer source.PullRequestReviewer
+	if origin == passPeriodic && run != nil && run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision {
+		holdReason := firstNonEmpty(run.Delivery.Reason, defaultNeedsDecisionReason)
+		hold := func() (prPassOutcome, error) {
+			out.Result = DeliveryPollNeedsDecision
+			out.Reason = holdReason
+			return out, fmt.Errorf("%w: %s", ErrDeliveryPending, out.Reason)
+		}
+		structuralHold := p.shouldHoldNeedsDecisionOnPoll(run, status)
+		reviewer, rerr := p.externalReviewer(ctx, run)
+		if rerr != nil {
+			return hold()
+		}
+		if reviewer != nil {
+			review, rerr := reviewer.ReadPullRequestReview(ctx, pr)
+			if rerr != nil {
+				return hold()
+			}
+			queue := p.buildExternalQueue(run, externalReviewRequest{
+				Feedback:        review.Feedback,
+				Threads:         review.Threads,
+				Origin:          origin,
+				BlockOnDecision: true,
+			})
+			novel := len(queue.Items) > 0 && !queue.allRegistered()
+			if novel {
+				prefetchedReview = review
+				prefetchedReviewer = reviewer
+			} else if structuralHold || len(queue.Items) > 0 {
+				return hold()
+			}
+		} else if structuralHold {
+			return hold()
+		}
+	}
+
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+
+	seenHeads := map[string]bool{}
+	external, err := p.reconcileHead(ctx, run, status, seenHeads)
+	if err != nil {
+		return out, out.pendingError(err)
+	}
+	if external {
+		out.Changed = true
+		out.Result = DeliveryPollChanged
+		out.Reason = "head externo reconciliado; nova passagem necessária"
+		p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
+		return out, nil
+	}
+
 	if resume {
 		recheck, err := p.applyResumePolicy(ctx, run, status, trace)
 		if err != nil {
@@ -128,17 +187,27 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Changed = true
 			out.Result = DeliveryPollChanged
 			out.Reason = "refresh de CI aplicado; nova passagem necessária"
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
 			return out, nil
 		}
 	}
 
 	currentHead := strings.TrimSpace(p.ciFixState(run).LastHead)
 	if !staleHead(status, currentHead) && p.resolveConflictsEnabled() && prHasConflict(status) {
-		previous := deliveryStatusOf(run)
-		p.setDeliveryStatus(run, "resolving_conflict")
+		previous := snapshotDeliveryState(run)
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:         DeliveryStatusResolvingConflict,
+			Reason:         "resolvendo conflito com o PR",
+			WorktreeInUse:  true,
+			WorktreeReason: "resolvendo conflito com o PR",
+		})
 		handled, err := p.resolveMergeConflict(ctx, run, trace, wt, status, budget)
 		if err != nil {
-			p.restoreStatusIfPaused(run, previous, err)
+			p.restoreDeliveryStateIfPaused(run, previous, err)
+			if run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision {
+				out.Result = DeliveryPollNeedsDecision
+				out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason)
+			}
 			return out, out.pendingError(err)
 		}
 		if handled {
@@ -148,26 +217,29 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Changed = true
 			out.Result = DeliveryPollChanged
 			out.Reason = "conflito resolvido; nova passagem necessária"
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
 			return out, nil
 		}
 	}
 
-	reviewer, err := p.externalReviewer(ctx, run)
-	if err != nil {
-		return out, err
-	}
-	pr := source.PullRequest{
-		ExternalID: prNumberFromURL(run.PRURL),
-		URL:        run.PRURL,
-		Branch:     run.Branch,
-		TaskID:     run.Task.ExternalID,
+	reviewer := prefetchedReviewer
+	if reviewer == nil {
+		reviewer, err = p.externalReviewer(ctx, run)
+		if err != nil {
+			return out, err
+		}
 	}
 	if reviewer != nil {
-		review, err := reviewer.ReadPullRequestReview(ctx, pr)
-		if err != nil {
-			out.Result = DeliveryPollChecksPending
-			out.Reason = "lendo review externo: " + err.Error()
-			return out, fmt.Errorf("%w: lendo review externo: %v", ErrDeliveryPending, err)
+		var review *source.PullRequestReview
+		if prefetchedReview != nil {
+			review = prefetchedReview
+		} else {
+			review, err = reviewer.ReadPullRequestReview(ctx, pr)
+			if err != nil {
+				out.Result = DeliveryPollChecksPending
+				out.Reason = "lendo review externo: " + err.Error()
+				return out, fmt.Errorf("%w: lendo review externo: %v", ErrDeliveryPending, err)
+			}
 		}
 		outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, externalReviewRequest{
 			Feedback:        review.Feedback,
@@ -176,6 +248,11 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			BlockOnDecision: true,
 		}, budget)
 		if err != nil {
+			if run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision {
+				out.Result = DeliveryPollNeedsDecision
+				out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason, err.Error())
+				return out, err
+			}
 			return out, out.pendingError(err)
 		}
 		if outcome.Fixed {
@@ -185,6 +262,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Changed = true
 			out.Result = DeliveryPollChanged
 			out.Reason = "feedback externo corrigido; nova passagem necessária"
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
 			return out, nil
 		}
 		if decision := strings.TrimSpace(review.Decision); decision != "" {
@@ -199,21 +277,66 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		out.Status = status
 		out.Result = DeliveryPollChecksPending
 		out.Reason = "aguardando o PR refletir o head " + currentHead
+		p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
 		return out, nil
 	}
 
 	if failures := p.failedCIFixChecks(status); len(failures) > 0 {
-		previous := deliveryStatusOf(run)
-		p.setDeliveryStatus(run, "remediating")
-		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
+		previous := snapshotDeliveryState(run)
+		previousRound := 0
+		if previous != nil {
+			previousRound = previous.Round
+		}
+		checkLabel := checkName(failures[0])
+		ciRound := 1
+		if run.CIFix != nil {
+			ciRound = run.CIFix.Rounds + 1
+		}
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: "aguardando correção do check " + checkLabel,
+		})
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:         DeliveryStatusRemediating,
+			Round:          ciRound,
+			Reason:         "corrigindo check " + checkLabel,
+			WorktreeInUse:  true,
+			WorktreeReason: "corrigindo check " + checkLabel,
+		})
+		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget, previousRound)
 		if err != nil {
-			p.restoreStatusIfPaused(run, previous, err)
-			if errors.Is(err, ErrCITransient) {
+			if errors.Is(err, ErrPauseRequested) {
+				p.restoreDeliveryStateIfPaused(run, previous, err)
+				return out, out.pendingError(err)
+			}
+			if isCITransientError(err) {
+				p.clearCIFixTransientError(run)
+				if run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
+					p.transitionDeliveryState(run, DeliveryTransition{
+						Status:        DeliveryStatusWaitingCI,
+						Round:         previousRound,
+						RoundExplicit: true,
+						Reason:        "CI transitório; aguardando novo check",
+					})
+				}
 				out.Result = DeliveryPollChecksPending
 				out.Reason = "CI transitório; nova passagem necessária"
 				return out, nil
 			}
-			return out, out.pendingError(err)
+			if errors.Is(err, ErrDeliveryPending) {
+				if run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision {
+					out.Result = DeliveryPollNeedsDecision
+					out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason)
+				}
+				return out, out.pendingError(err)
+			}
+			reason := truncateReason("falha operacional na correção de CI: "+err.Error(), 120)
+			if previous != nil && run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
+				p.restoreDeliverySnapshot(run, previous, reason)
+			}
+			out.Result = DeliveryPollChecksPending
+			out.Reason = reason
+			return out, nil
 		}
 		if fixed {
 			head := ""
@@ -229,34 +352,98 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Changed = true
 			out.Result = DeliveryPollChanged
 			out.Reason = "CI corrigido; nova passagem necessária"
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status:        DeliveryStatusWaitingCI,
+				Round:         previousRound,
+				RoundExplicit: true,
+				Reason:        "correção de CI publicada; aguardando checks",
+			})
 			return out, nil
 		}
 	}
 
+	// Bloqueios sem correção automática (check obrigatório falho ou PR não
+	// mergeável) são classificados como needs_decision antes do gate de
+	// aprovação: em PR ainda não aprovado eles não podem virar awaiting_review/
+	// pr_review nem waiting_ci.
+	if p.classifyPRBlockingNeedsDecision(run, status, &out) {
+		return out, nil
+	}
+
 	// Aprovação explícita é gate adicional do delegated, independentemente do
-	// modo de external_review.
+	// modo de external_review. Checks/head pendentes têm prioridade sobre a
+	// espera por aprovação para não deixar waiting_ci preso após o CI concluir.
 	approved := strings.EqualFold(strings.TrimSpace(status.ReviewDecision), "APPROVED")
 	if !approved {
+		if p.prChecksPendingForApproval(status) {
+			out.Result = DeliveryPollChecksPending
+			out.Reason = "checks obrigatórios ou mergeabilidade pendentes"
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
+			return out, nil
+		}
 		out.Result = DeliveryPollWaitingApproval
 		out.Reason = "PR aguardando aprovação (reviewDecision=" + strings.TrimSpace(status.ReviewDecision) + ")"
 		return out, nil
 	}
 	if name, failed := p.requiredCheckFailed(status); failed {
+		wasNeedsDecision := run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision
 		out.Result = DeliveryPollChecksFailed
 		out.Reason = "check " + name + " falhou"
+		reason := "check " + name + " falhou sem correção automática"
+		if run.CIFix == nil {
+			run.CIFix = &CIFixState{}
+		}
+		run.CIFix.LastError = reason
+		p.persistNeedsDecision(run, reason, DecisionBlockerCI)
+		if wasNeedsDecision {
+			out.Result = DeliveryPollNeedsDecision
+			out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason)
+		}
 		return out, nil
 	}
 	ready, pending, reason := p.evaluatePRStatus(status)
 	if reason != "" {
+		wasNeedsDecision := run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision
 		out.Result = DeliveryPollChecksFailed
 		out.Reason = reason
+		blocker := DecisionBlockerCI
+		if prHasConflict(status) || mergeabilityIssuePresent(status) {
+			blocker = DecisionBlockerConflict
+			if run.Conflict == nil {
+				run.Conflict = &ConflictState{}
+			}
+			run.Conflict.Status = "paused"
+			run.Conflict.LastError = reason
+		} else {
+			if run.CIFix == nil {
+				run.CIFix = &CIFixState{}
+			}
+			run.CIFix.LastError = reason
+		}
+		p.persistNeedsDecision(run, truncateReason(reason, 120), blocker)
+		if wasNeedsDecision {
+			out.Result = DeliveryPollNeedsDecision
+			out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason)
+		}
 		return out, nil
 	}
 	if ready {
+		if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+			out.Ready = false
+			out.Result = DeliveryPollNeedsDecision
+			out.Reason = externalDecisionPendingReason
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status:          DeliveryStatusNeedsDecision,
+				Reason:          externalDecisionPendingReason,
+				DecisionBlocker: DecisionBlockerExternal,
+			})
+			return out, nil
+		}
 		if StackMergeLocked(run) {
 			out.Ready = false
 			out.Result = DeliveryPollChecksPending
 			out.Reason = stackMergeBlockedReason(run)
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
 			return out, nil
 		}
 		out.Ready = true
@@ -266,8 +453,53 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if pending {
 		out.Result = DeliveryPollChecksPending
 		out.Reason = "checks obrigatórios ou mergeabilidade pendentes"
+		p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: out.Reason})
 	}
 	return out, nil
+}
+
+// classifyPRBlockingNeedsDecision classifica como needs_decision os bloqueios
+// de CI/mergeabilidade que não têm correção automática disponível. É chamado
+// antes do gate de aprovação para que PR não aprovado não esconda o bloqueio em
+// waiting_approval/awaiting_review. Retorna true quando persistiu needs_decision.
+func (p *Pipeline) classifyPRBlockingNeedsDecision(run *RunState, status prStatus, out *prPassOutcome) bool {
+	wasNeedsDecision := run != nil && run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision
+	if name, failed := p.requiredCheckFailed(status); failed {
+		shortReason := "check " + name + " falhou"
+		reason := shortReason + " sem correção automática"
+		if run.CIFix == nil {
+			run.CIFix = &CIFixState{}
+		}
+		run.CIFix.LastError = reason
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = shortReason
+		p.persistNeedsDecision(run, reason, DecisionBlockerCI)
+		if wasNeedsDecision {
+			out.Result = DeliveryPollNeedsDecision
+			out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason)
+		}
+		return true
+	}
+	if !mergeabilityIssuePresent(status) {
+		return false
+	}
+	reason := "PR não está mergeável: " + strings.TrimSpace(status.Mergeable)
+	if strings.EqualFold(strings.TrimSpace(status.Mergeable), "CONFLICTING") {
+		reason = "PR com conflito de merge"
+	}
+	if run.Conflict == nil {
+		run.Conflict = &ConflictState{}
+	}
+	run.Conflict.Status = "paused"
+	run.Conflict.LastError = reason
+	out.Result = DeliveryPollChecksFailed
+	out.Reason = reason
+	p.persistNeedsDecision(run, truncateReason(reason, 120), DecisionBlockerConflict)
+	if wasNeedsDecision {
+		out.Result = DeliveryPollNeedsDecision
+		out.Reason = firstNonEmpty(run.Delivery.Reason, out.Reason)
+	}
+	return true
 }
 
 // delegatedPRPass orquestra a passagem única de review/CI e arma o auto-merge
@@ -276,6 +508,12 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 	out, err := p.prReviewPass(ctx, run, trace, budget, resume, origin)
 	if err != nil {
 		if errors.Is(err, ErrDeliveryPending) {
+			if p.needsDecisionStillActive(run, out) {
+				return delegatedOutcome{
+					Result: DeliveryPollNeedsDecision,
+					Reason: firstNonEmpty(out.Reason, deliveryReason(run), err.Error()),
+				}, err
+			}
 			p.ensurePRReview(run)
 			return delegatedOutcome{Result: out.Result, Reason: out.Reason}, err
 		}
@@ -308,11 +546,15 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 	if out.Ready {
 		return p.enableAutoMerge(ctx, run, out.Status)
 	}
-	p.ensurePRReview(run)
+	if p.needsDecisionStillActive(run, out) {
+		reason := firstNonEmpty(out.Reason, deliveryReason(run), defaultNeedsDecisionReason)
+		return delegatedOutcome{Result: DeliveryPollNeedsDecision, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+	}
 	reason := strings.TrimSpace(out.Reason)
 	if reason == "" {
 		reason = "PR aguardando aprovação ou CI"
 	}
+	p.ensurePRReviewWithReason(run, reason)
 	result := out.Result
 	if result == "" {
 		result = DeliveryPollChecksPending

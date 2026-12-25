@@ -48,6 +48,9 @@ func EnqueueDeliveryPolls(
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	if _, err := RecoverOrphanActiveDeliveryStates(ctx, cfg, store, ops, now); err != nil {
+		return 0, err
+	}
 	next := now.Add(interval).UTC()
 
 	enqueued := 0

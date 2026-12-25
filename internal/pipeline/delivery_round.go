@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/donwellus/aiw/internal/worktree"
 )
@@ -121,4 +122,31 @@ func (p *Pipeline) restoreStatusIfPaused(run *RunState, previous string, err err
 	}
 	run.Delivery.Status = ""
 	p.save(run, p.runDir(run))
+}
+
+// restoreDeliveryStateIfPaused restaura o snapshot completo de delivery quando
+// a ação foi interrompida por pausa, sem deixar worktree_in_use preso.
+func (p *Pipeline) restoreDeliveryStateIfPaused(run *RunState, previous *DeliveryState, err error) {
+	if !errors.Is(err, ErrPauseRequested) || run == nil || run.Delivery == nil {
+		return
+	}
+	if previous != nil && strings.TrimSpace(previous.Status) != "" {
+		p.restoreDeliverySnapshot(run, previous, "")
+		return
+	}
+	run.Delivery.Status = ""
+	run.Delivery.WorktreeInUse = false
+	run.Delivery.WorktreeReason = ""
+	p.save(run, p.runDir(run))
+}
+
+func truncateReason(value string, max int) string {
+	value = strings.TrimSpace(value)
+	if max <= 0 || len(value) <= max {
+		return value
+	}
+	if max <= 3 {
+		return value[:max]
+	}
+	return strings.TrimSpace(value[:max-3]) + "..."
 }

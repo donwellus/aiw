@@ -1866,25 +1866,26 @@ func (s *Server) toolReport(ctx context.Context, raw json.RawMessage) (any, *rpc
 }
 
 type runSummary struct {
-	RunID        string    `json:"run_id"`
-	Current      bool      `json:"current"`
-	SupersededBy string    `json:"superseded_by,omitempty"`
-	TaskID       string    `json:"task_id"`
-	Title        string    `json:"title"`
-	Source       string    `json:"source,omitempty"`
-	Status       string    `json:"status"`
-	Stage        string    `json:"stage,omitempty"`
-	Delivery     string    `json:"delivery,omitempty"`
-	Repo         string    `json:"repo,omitempty"`
-	Branch       string    `json:"branch,omitempty"`
-	Worktree     string    `json:"worktree,omitempty"`
-	CostUSD      float64   `json:"cost_usd"`
-	InputTokens  int       `json:"input_tokens"`
-	OutputTokens int       `json:"output_tokens"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	PRURL        string    `json:"pr_url,omitempty"`
-	Error        string    `json:"error,omitempty"`
+	RunID         string                      `json:"run_id"`
+	Current       bool                        `json:"current"`
+	SupersededBy  string                      `json:"superseded_by,omitempty"`
+	TaskID        string                      `json:"task_id"`
+	Title         string                      `json:"title"`
+	Source        string                      `json:"source,omitempty"`
+	Status        string                      `json:"status"`
+	Stage         string                      `json:"stage,omitempty"`
+	Delivery      string                      `json:"delivery,omitempty"`
+	DeliveryState *pipeline.DeliveryStateView `json:"delivery_state,omitempty"`
+	Repo          string                      `json:"repo,omitempty"`
+	Branch        string                      `json:"branch,omitempty"`
+	Worktree      string                      `json:"worktree,omitempty"`
+	CostUSD       float64                     `json:"cost_usd"`
+	InputTokens   int                         `json:"input_tokens"`
+	OutputTokens  int                         `json:"output_tokens"`
+	CreatedAt     time.Time                   `json:"created_at"`
+	UpdatedAt     time.Time                   `json:"updated_at"`
+	PRURL         string                      `json:"pr_url,omitempty"`
+	Error         string                      `json:"error,omitempty"`
 }
 
 func deliveryStatus(run *pipeline.RunState) string {
@@ -1934,25 +1935,26 @@ func (s *Server) toolRuns(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 	for _, entry := range filtered {
 		run := entry.Run
 		out = append(out, runSummary{
-			RunID:        run.ID,
-			Current:      entry.Current,
-			SupersededBy: entry.SupersededBy,
-			TaskID:       run.Task.ExternalID,
-			Title:        run.Task.Title,
-			Source:       run.Source,
-			Status:       run.Status,
-			Stage:        run.Stage,
-			Delivery:     deliveryStatus(run),
-			Repo:         run.Repo,
-			Branch:       run.Branch,
-			Worktree:     run.Worktree,
-			CostUSD:      run.Usage.CostUSD,
-			InputTokens:  run.Usage.InputTokens,
-			OutputTokens: run.Usage.OutputTokens,
-			CreatedAt:    run.CreatedAt,
-			UpdatedAt:    run.UpdatedAt,
-			PRURL:        run.PRURL,
-			Error:        run.Error,
+			RunID:         run.ID,
+			Current:       entry.Current,
+			SupersededBy:  entry.SupersededBy,
+			TaskID:        run.Task.ExternalID,
+			Title:         run.Task.Title,
+			Source:        run.Source,
+			Status:        run.Status,
+			Stage:         run.Stage,
+			Delivery:      deliveryStatus(run),
+			DeliveryState: pipeline.DeriveDeliveryStateView(run),
+			Repo:          run.Repo,
+			Branch:        run.Branch,
+			Worktree:      run.Worktree,
+			CostUSD:       run.Usage.CostUSD,
+			InputTokens:   run.Usage.InputTokens,
+			OutputTokens:  run.Usage.OutputTokens,
+			CreatedAt:     run.CreatedAt,
+			UpdatedAt:     run.UpdatedAt,
+			PRURL:         run.PRURL,
+			Error:         run.Error,
 		})
 	}
 	result, err := toolResult(map[string]any{"total": total, "runs": out})
@@ -1988,7 +1990,11 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 	if len(events) > limit {
 		events = events[len(events)-limit:]
 	}
-	result, err := toolResult(map[string]any{"run": run, "events": events})
+	result, err := toolResult(map[string]any{
+		"run":            run,
+		"delivery_state": pipeline.DeriveDeliveryStateView(run),
+		"events":         events,
+	})
 	if err != nil {
 		return toolError(err.Error()), nil
 	}

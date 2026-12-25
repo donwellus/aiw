@@ -1043,8 +1043,8 @@ func TestExternalReviewConflictPauses(t *testing.T) {
 	if _, err := p.handleExternalReview(context.Background(), loaded, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0); !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("segunda passagem deveria permanecer pendente, obtive %v", err)
 	}
-	if loaded.ExternalReview.Rounds != 2 {
-		t.Fatalf("Rounds = %d; esperado 2 (fila não pode ser ignorada)", loaded.ExternalReview.Rounds)
+	if loaded.ExternalReview.Rounds != 1 {
+		t.Fatalf("Rounds = %d; esperado 1 (sem feedback novo não reanalisa)", loaded.ExternalReview.Rounds)
 	}
 }
 

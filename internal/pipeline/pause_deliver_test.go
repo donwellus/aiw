@@ -267,6 +267,19 @@ func TestDeliverPauseUndoesRound(t *testing.T) {
 				t.Fatalf("chamadas = %d; esperado 1", got)
 			}
 			s.assertUndone(t, before)
+			if strings.HasPrefix(tc.span, "stage.external-review") {
+				ended := findPRJSONEvent(prJSONDeliveryEvents(t, s.cfg, s.run.ID), "external_review.round.ended")
+				if len(ended) == 0 || ended[len(ended)-1]["outcome"] != "pause" {
+					t.Fatalf("external_review.round.ended = %+v; esperado outcome pause", ended)
+				}
+				saved, err := LoadRun(s.cfg, s.run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.Delivery != nil && (saved.Delivery.WorktreeInUse || saved.Delivery.WorktreeReason != "") {
+					t.Fatalf("delivery snapshot não restaurado: %+v", saved.Delivery)
+				}
+			}
 
 			sw.off()
 			if err := s.do(ctx); err != nil {

@@ -21,6 +21,7 @@ type statusRow struct {
 	Status                   string
 	Stage                    string
 	Delivery                 string
+	DeliveryState            *pipeline.DeliveryStateView
 	DependsOn                string
 	RunID                    string
 	CostUSD                  float64
@@ -91,6 +92,12 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			row.StackParent = formatStatusStackParent(run.StackParent)
 			if run.Delivery != nil {
 				row.Delivery = run.Delivery.Status
+				if view := pipeline.DeriveDeliveryStateView(run); view != nil {
+					row.DeliveryState = view
+					if strings.TrimSpace(view.Status) != "" {
+						row.Delivery = view.Status
+					}
+				}
 			}
 			row.CostUSD = run.Usage.CostUSD
 			row.Source = run.Source
@@ -173,8 +180,11 @@ func statusLayout(rows []statusRow, width int) ([]statusColumn, int) {
 	if statusHasAuthor(rows) {
 		optional = append(optional, statusColumn{Header: "AUTOR", Optional: "author", Value: func(row statusRow) string { return statusCell(row.Author) }})
 	}
+	if statusHasDeliveryOwner(rows) {
+		optional = append(optional, statusColumn{Header: "RESPONSÁVEL", Optional: "owner", Value: func(row statusRow) string { return truncateStatusText(statusOwnerText(row), 32) }})
+	}
 	if statusHasApprovalReason(rows) {
-		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Value: func(row statusRow) string { return truncateStatusText(row.ApprovalReason, 48) }})
+		optional = append(optional, statusColumn{Header: "MOTIVO", Optional: "reason", Value: func(row statusRow) string { return truncateStatusText(statusReasonText(row), 48) }})
 	}
 	if statusHasError(rows) {
 		optional = append(optional, statusColumn{Header: "ERRO", Optional: "error", Value: func(row statusRow) string { return truncateStatusText(statusErrorText(row), 48) }})
@@ -209,10 +219,58 @@ func formatStatusStage(row statusRow) string {
 	if delivery == "" || delivery == "-" {
 		return stage
 	}
+	result := ""
 	if stage == "-" || stage == "deliver" {
-		return "deliver:" + delivery
+		result = "deliver:" + delivery
+	} else {
+		result = stage + ":" + delivery
 	}
-	return stage + ":" + delivery
+	if row.DeliveryState != nil && row.DeliveryState.WorktreeInUse {
+		result += "~"
+	}
+	return result
+}
+
+func statusOwnerText(row statusRow) string {
+	if row.DeliveryState == nil {
+		return "-"
+	}
+	owner := strings.TrimSpace(row.DeliveryState.Owner)
+	if owner == "" {
+		return "-"
+	}
+	if row.DeliveryState.WorktreeInUse {
+		return owner + " (worktree em uso)"
+	}
+	return owner
+}
+
+func statusHasDeliveryOwner(rows []statusRow) bool {
+	for _, row := range rows {
+		if row.DeliveryState != nil && strings.TrimSpace(row.DeliveryState.Owner) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func statusReasonText(row statusRow) string {
+	if strings.TrimSpace(row.ApprovalReason) != "" {
+		return row.ApprovalReason
+	}
+	if row.DeliveryState != nil {
+		return firstNonEmptyString(row.DeliveryState.WorktreeReason, row.DeliveryState.Reason)
+	}
+	return ""
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func formatStatusDependencies(deps []string) string {
@@ -283,7 +341,7 @@ func statusHasAuthor(rows []statusRow) bool {
 
 func statusHasApprovalReason(rows []statusRow) bool {
 	for _, row := range rows {
-		if strings.TrimSpace(row.ApprovalReason) != "" {
+		if strings.TrimSpace(statusReasonText(row)) != "" {
 			return true
 		}
 	}

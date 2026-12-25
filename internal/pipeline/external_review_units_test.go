@@ -622,8 +622,8 @@ func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
 	if loaded.ExternalReview.Rounds != 2 {
 		t.Fatalf("Rounds = %d; limite não pode resetar", loaded.ExternalReview.Rounds)
 	}
-	if len(reviewer.calls) != 4 {
-		t.Fatalf("chamadas = %d; esperado 4 (respostas repetidas são consequência aceita)", len(reviewer.calls))
+	if len(reviewer.calls) != 2 {
+		t.Fatalf("chamadas = %d; esperado 2 (sem novidade o limite não repete respostas)", len(reviewer.calls))
 	}
 	if pending := p.pendingExternalFeedback(loaded, feedback); len(pending) != 2 {
 		t.Fatalf("pending = %+v; limite não pode esvaziar a fila", pending)

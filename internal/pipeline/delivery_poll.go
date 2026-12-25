@@ -24,6 +24,7 @@ const (
 	DeliveryPollChanged         = "changed"
 	DeliveryPollAutoMerge       = "auto_merge_enabled"
 	DeliveryPollReadyToMerge    = "ready_to_merge"
+	DeliveryPollNeedsDecision   = "needs_decision"
 	DeliveryPollMerged          = "merged"
 	DeliveryPollClosed          = "closed"
 	DeliveryPollError           = "error"
@@ -33,16 +34,17 @@ const (
 // DeliveryPollResult é o resultado de uma passagem leve de review/CI de uma run
 // delivery.merge: manual ou delegated.
 type DeliveryPollResult struct {
-	TaskID           string    `json:"task_id,omitempty"`
-	Result           string    `json:"result"`
-	Reason           string    `json:"reason,omitempty"`
-	RunStatus        string    `json:"status"`
-	DeliveryStatus   string    `json:"delivery_status,omitempty"`
-	PRURL            string    `json:"pr_url,omitempty"`
-	NextPollAt       time.Time `json:"next_poll_at,omitempty"`
-	Merged           bool      `json:"merged,omitempty"`
-	AutoMergeEnabled bool      `json:"auto_merge_enabled,omitempty"`
-	Skipped          bool      `json:"skipped,omitempty"`
+	TaskID           string             `json:"task_id,omitempty"`
+	Result           string             `json:"result"`
+	Reason           string             `json:"reason,omitempty"`
+	RunStatus        string             `json:"status"`
+	DeliveryStatus   string             `json:"delivery_status,omitempty"`
+	PRURL            string             `json:"pr_url,omitempty"`
+	NextPollAt       time.Time          `json:"next_poll_at,omitempty"`
+	Merged           bool               `json:"merged,omitempty"`
+	AutoMergeEnabled bool               `json:"auto_merge_enabled,omitempty"`
+	Skipped          bool               `json:"skipped,omitempty"`
+	DeliveryState    *DeliveryStateView `json:"delivery_state,omitempty"`
 }
 
 // NormalizeDeliveryPollMode normaliza delivery.merge para a passagem periódica.
@@ -82,8 +84,12 @@ func DeliveryPollEligible(run *RunState, mergeMode string) (bool, string) {
 	}
 	switch mergeMode {
 	case MergeModeManual:
+		if IsActiveDeliveryStatus(run.Delivery.Status) {
+			return true, ""
+		}
 		switch run.Delivery.Status {
-		case DeliveryStatusManualReview:
+		case DeliveryStatusAwaitingReview, DeliveryStatusWaitingCI, DeliveryStatusReadyToMerge,
+			DeliveryStatusNeedsDecision, DeliveryStatusManualReview:
 			return true, ""
 		case DeliveryStatusMerged:
 			if run.PRMerged {
@@ -94,8 +100,12 @@ func DeliveryPollEligible(run *RunState, mergeMode string) (bool, string) {
 			return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
 		}
 	case MergeModeDelegated:
+		if IsActiveDeliveryStatus(run.Delivery.Status) {
+			return true, ""
+		}
 		switch run.Delivery.Status {
-		case DeliveryStatusPRReview, DeliveryStatusAutoMergeEnabled:
+		case DeliveryStatusPRReview, DeliveryStatusAutoMergeEnabled,
+			DeliveryStatusWaitingCI, DeliveryStatusNeedsDecision:
 			return true, ""
 		case DeliveryStatusMerged:
 			if run.PRMerged {
@@ -233,8 +243,9 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 }
 
 // pollManualDelivery executa a passagem leve do modo manual: somente
-// prReviewPass, sem auto-merge e sem merge. Toda saída que não conclui restaura
-// delivery.status=manual_review para manter a run elegível ao próximo tick.
+// prReviewPass, sem auto-merge e sem merge. A classificação final usa o estado
+// de repouso do ciclo (awaiting_review/ready_to_merge/waiting_ci/
+// needs_decision), nunca manual_review em fluxo PR.
 func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result *DeliveryPollResult) (*DeliveryPollResult, error) {
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.delivery.poll"})
 	out, passErr := p.prReviewPass(ctx, run, trace, 0, true, passPeriodic)
@@ -249,11 +260,11 @@ func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result
 		return skippedDeliveryPoll(result, passErr.Error()), nil
 	}
 	if passErr != nil {
-		p.restoreManualReview(run)
+		p.applyManualRestingState(run, out, passErr)
 		p.fillDeliveryPollResult(result, run)
 		if errors.Is(passErr, ErrDeliveryPending) && out.Result != "" && out.Result != DeliveryPollError {
 			result.Result = manualPollResult(out)
-			result.Reason = firstNonEmptyReason(out.Reason, passErr.Error())
+			result.Reason = firstNonEmptyReason(out.Reason, deliveryReason(run), passErr.Error())
 			p.emitDeliveryPollEvent(run, result)
 			return result, nil
 		}
@@ -286,13 +297,13 @@ func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result
 		return result, nil
 	}
 
-	p.restoreManualReview(run)
+	p.applyManualRestingState(run, out, nil)
 	p.fillDeliveryPollResult(result, run)
 	if out.Ready {
 		result.Result = DeliveryPollReadyToMerge
 		result.Reason = firstNonEmptyReason(out.Reason, "PR pronto para merge humano")
 	} else if out.Result != "" {
-		result.Result = out.Result
+		result.Result = manualPollResult(out)
 		result.Reason = firstNonEmptyReason(out.Reason, "passagem aplicada")
 	} else {
 		result.Result = DeliveryPollChanged
@@ -300,6 +311,130 @@ func (p *Pipeline) pollManualDelivery(ctx context.Context, run *RunState, result
 	}
 	p.emitDeliveryPollEvent(run, result)
 	return result, nil
+}
+
+// applyManualRestingState classifica o resultado da passagem manual no estado
+// de repouso correto do ciclo, emitindo transição somente quando necessário.
+func (p *Pipeline) applyManualRestingState(run *RunState, out prPassOutcome, passErr error) {
+	if run == nil {
+		return
+	}
+	if run.PRMerged || (run.Delivery != nil && run.Delivery.Status == DeliveryStatusMerged) {
+		return
+	}
+	raw := ""
+	if run.Delivery != nil {
+		raw = run.Delivery.Status
+	}
+	current := NormalizeDeliveryStatus(run)
+	legacyManual := raw == DeliveryStatusManualReview && isPRDeliveryRun(run)
+	needsDecisionAlias := legacyManual && current == DeliveryStatusNeedsDecision
+	if needsDecisionAlias {
+		reason := truncateReason(firstNonEmptyReason(out.Reason, errorReason(passErr), externalDecisionPendingReason, defaultNeedsDecisionReason), 120)
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Reason:          reason,
+			DecisionBlocker: DecisionBlockerExternal,
+		})
+		return
+	}
+
+	if passErr != nil && !errors.Is(passErr, ErrDeliveryPending) {
+		if legacyManual || current == "" || IsActiveDeliveryStatus(current) {
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusAwaitingReview,
+				Reason: truncateReason(firstNonEmptyReason(out.Reason, "falha na passagem periódica: "+passErr.Error()), 120),
+			})
+		}
+		return
+	}
+
+	if current == DeliveryStatusNeedsDecision && out.Result == DeliveryPollNeedsDecision {
+		return
+	}
+	if out.Result == DeliveryPollNeedsDecision {
+		blocker := DecisionBlockerCI
+		if run.Delivery != nil && run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+			blocker = DecisionBlockerExternal
+		}
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Reason:          truncateReason(firstNonEmptyReason(out.Reason, errorReason(passErr), defaultNeedsDecisionReason), 120),
+			DecisionBlocker: blocker,
+		})
+		return
+	}
+	if out.Ready {
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusReadyToMerge,
+			Reason: firstNonEmptyReason(out.Reason, defaultReadyToMergeReason),
+		})
+		return
+	}
+	if legacyManual && out.Result == "" && current == DeliveryStatusAwaitingReview {
+		p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAwaitingReview, Reason: defaultAwaitingReviewReason})
+		return
+	}
+	switch out.Result {
+	case DeliveryPollWaitingApproval:
+		p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAwaitingReview, Reason: defaultAwaitingReviewReason})
+	case DeliveryPollChecksPending:
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: firstNonEmptyReason(out.Reason, "aguardando checks do PR"),
+		})
+	case DeliveryPollChecksFailed:
+		if current == DeliveryStatusAwaitingReview || current == DeliveryStatusNeedsDecision {
+			if legacyManual {
+				p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAwaitingReview, Reason: defaultAwaitingReviewReason})
+			}
+			return
+		}
+		reason := truncateReason(firstNonEmptyReason(out.Reason, "check de CI falhou sem correção automática"), 120)
+		if run.CIFix == nil {
+			run.CIFix = &CIFixState{}
+		}
+		run.CIFix.LastError = reason
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Reason:          reason,
+			DecisionBlocker: DecisionBlockerCI,
+		})
+	case DeliveryPollChanged:
+		if current != DeliveryStatusWaitingCI {
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusWaitingCI,
+				Reason: firstNonEmptyReason(out.Reason, "aguardando CI e nova revisão do PR"),
+			})
+		}
+	case DeliveryPollClosed:
+		if legacyManual {
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAwaitingReview, Reason: defaultAwaitingReviewReason})
+		}
+		return
+	case DeliveryPollMerged:
+		return
+	default:
+		if current == DeliveryStatusNeedsDecision {
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAwaitingReview, Reason: defaultAwaitingReviewReason})
+			return
+		}
+		if legacyManual || current == "" ||
+			(current != DeliveryStatusAwaitingReview && current != DeliveryStatusWaitingCI &&
+				current != DeliveryStatusReadyToMerge && current != DeliveryStatusNeedsDecision) {
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusAwaitingReview,
+				Reason: firstNonEmptyReason(out.Reason, defaultAwaitingReviewReason),
+			})
+		}
+	}
+}
+
+func errorReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // manualPollResult traduz o resultado da passagem para o vocabulário do modo
@@ -314,9 +449,8 @@ func manualPollResult(out prPassOutcome) string {
 	return out.Result
 }
 
-// restoreManualReview devolve a run de estados transitórios da passagem
-// (resolving_conflict/remediating) para manual_review. Não toca em runs já
-// mergeadas ou concluídas.
+// restoreManualReview mantém compatibilidade para chamadores antigos: em fluxo
+// PR classifica para awaiting_review, nunca manual_review.
 func (p *Pipeline) restoreManualReview(run *RunState) {
 	if run == nil {
 		return
@@ -324,10 +458,23 @@ func (p *Pipeline) restoreManualReview(run *RunState) {
 	if run.PRMerged || (run.Delivery != nil && run.Delivery.Status == DeliveryStatusMerged) {
 		return
 	}
-	if run.Delivery != nil && run.Delivery.Status == DeliveryStatusManualReview {
+	if p.delegatedMerge() {
+		if run.Delivery != nil && run.Delivery.Status == DeliveryStatusPRReview {
+			if run.Delivery.WorktreeInUse || run.Delivery.WorktreeReason != "" {
+				run.Delivery.WorktreeInUse = false
+				run.Delivery.WorktreeReason = ""
+				p.save(run, p.runDir(run))
+			}
+			return
+		}
+		reason := defaultAwaitingReviewReason
+		if run.Delivery != nil && strings.TrimSpace(run.Delivery.Reason) != "" {
+			reason = run.Delivery.Reason
+		}
+		p.ensurePRReviewWithReason(run, reason)
 		return
 	}
-	p.markPRReview(run)
+	p.applyManualRestingState(run, prPassOutcome{}, nil)
 }
 
 func skippedDeliveryPoll(result *DeliveryPollResult, reason string) *DeliveryPollResult {
@@ -344,7 +491,17 @@ func deliveryStatusOf(run *RunState) string {
 	if run == nil || run.Delivery == nil {
 		return ""
 	}
+	if view := DeriveDeliveryStateView(run); view != nil && strings.TrimSpace(view.Status) != "" {
+		return view.Status
+	}
 	return run.Delivery.Status
+}
+
+func deliveryReason(run *RunState) string {
+	if run == nil || run.Delivery == nil {
+		return ""
+	}
+	return strings.TrimSpace(run.Delivery.Reason)
 }
 
 func firstNonEmptyReason(values ...string) string {
@@ -362,6 +519,7 @@ func (p *Pipeline) fillDeliveryPollResult(result *DeliveryPollResult, run *RunSt
 	}
 	result.RunStatus = run.Status
 	result.DeliveryStatus = deliveryStatusOf(run)
+	result.DeliveryState = DeriveDeliveryStateView(run)
 	result.PRURL = run.PRURL
 	result.NextPollAt = time.Time{}
 	if run.Delivery != nil {

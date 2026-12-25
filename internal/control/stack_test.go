@@ -134,7 +134,7 @@ func TestEnqueueStackPropagationsCompletesAlreadyCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.StackSyncPending || loaded.Delivery == nil || loaded.Delivery.Status != pipeline.DeliveryStatusManualReview {
+	if loaded.StackSyncPending || loaded.Delivery == nil || loaded.Delivery.Status != pipeline.DeliveryStatusAwaitingReview {
 		t.Fatalf("run não concluiu pending/transição: %+v delivery=%+v", loaded, loaded.Delivery)
 	}
 	if ok, reason := pipeline.DeliveryPollEligible(loaded, pipeline.MergeModeManual); !ok {
@@ -190,7 +190,7 @@ func TestEnqueueStackPropagationsSkipsBusyRunAndRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.StackSyncPending || loaded.Delivery.Status != pipeline.DeliveryStatusManualReview {
+	if loaded.StackSyncPending || loaded.Delivery.Status != pipeline.DeliveryStatusAwaitingReview {
 		t.Fatalf("sweep deveria concluir após release: %+v delivery=%+v", loaded, loaded.Delivery)
 	}
 }
@@ -285,7 +285,7 @@ func TestRunSyncBranchStackArgPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.StackSyncPending || loaded.Delivery == nil || loaded.Delivery.Status != pipeline.DeliveryStatusManualReview {
+	if loaded.StackSyncPending || loaded.Delivery == nil || loaded.Delivery.Status != pipeline.DeliveryStatusAwaitingReview {
 		t.Fatalf("run = %+v delivery=%+v", loaded, loaded.Delivery)
 	}
 	events, err := os.ReadFile(filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl"))
@@ -507,7 +507,7 @@ func TestEnqueueStackPropagationsCascadeABC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(loadedB.Delivery.Status, "manual_review") {
+	if loadedB.Delivery.Status != pipeline.DeliveryStatusAwaitingReview {
 		t.Fatalf("B delivery = %+v", loadedB.Delivery)
 	}
 	containsA, err := wtB.Contains(ctx, aNew)
@@ -563,7 +563,7 @@ func stackedControlRun(id, taskID string, wt *worktree.Worktree, baseBranch, bas
 			Kind:     "pull_request",
 			URL:      "https://github.com/owner/repo/pull/" + taskID,
 			Branch:   wt.Branch,
-			Status:   pipeline.DeliveryStatusManualReview,
+			Status:   pipeline.DeliveryStatusAwaitingReview,
 		},
 		Gates:     map[string]string{"spec": "approved", "plan": "approved"},
 		Artifacts: map[string]string{},

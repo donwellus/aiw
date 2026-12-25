@@ -61,6 +61,7 @@ type Task struct {
 	Status         string                         `json:"status" yaml:"status"`
 	Stage          string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
 	Delivery       string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	DeliveryState  *pipeline.DeliveryStateView    `json:"delivery_state,omitempty" yaml:"delivery_state,omitempty"`
 	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
 	BaseCommit     string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
 	BaseBranch     string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
@@ -343,6 +344,7 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.Stage = run.Stage
 	if run.Delivery != nil {
 		row.Delivery = run.Delivery.Status
+		row.DeliveryState = pipeline.DeriveDeliveryStateView(run)
 		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}
 	row.BaseSync = run.BaseSync
@@ -455,6 +457,18 @@ func buildAlerts(report *Report, tasks []Task) []Alert {
 				Message: message,
 			})
 		case "paused":
+			if task.DeliveryState != nil && task.DeliveryState.WorktreeInUse {
+				detail := firstNonEmpty(task.DeliveryState.WorktreeReason, task.DeliveryState.Reason, task.DeliveryState.Status)
+				owner := firstNonEmpty(task.DeliveryState.Owner, "aiw")
+				alerts = append(alerts, Alert{
+					Level:   "info",
+					Kind:    "delivery_active",
+					TaskID:  task.ID,
+					RunID:   task.RunID,
+					Message: fmt.Sprintf("trabalho ativo de %s no worktree: %s", owner, detail),
+				})
+				continue
+			}
 			alerts = append(alerts, Alert{
 				Level:   "warn",
 				Kind:    "paused",

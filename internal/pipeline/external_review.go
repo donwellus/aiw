@@ -167,13 +167,22 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		}
 		return externalReviewOutcome{}, nil
 	}
-	if request.Origin == passPeriodic && queue.allRegistered() {
+	state := p.externalState(run)
+	// Sem feedback novo (todo item já registrado em pending_decision), a
+	// passagem não reanalisa a decisão — inclusive em resume/merge explícito.
+	if queue.allRegistered() {
 		if p.prunePendingDecision(run, pending) {
 			p.save(run, p.runDir(run))
 		}
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Round:           state.Rounds,
+			ReviewOrigin:    ReviewOriginExternal,
+			Reason:          externalDecisionPendingReason,
+			DecisionBlocker: DecisionBlockerExternal,
+		})
 		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
 	}
-	state := p.externalState(run)
 	maxRounds := p.Cfg.Delivery.MaxFixRounds
 	if maxRounds <= 0 {
 		maxRounds = 3
@@ -184,7 +193,32 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
 		state.ConflictPath = path
 		p.setExternalPendingDecision(run, pending)
-		p.save(run, p.runDir(run))
+		p.emitExternalRoundStarted(run, state.Rounds, len(pending))
+		p.emitExternalRoundEnded(run, state.Rounds, "LIMIT", "limit", len(pending), nil)
+		limitReason := "limite de rodadas do review externo"
+		if run.Delivery != nil && run.Delivery.Status == DeliveryStatusNeedsDecision {
+			// Mesmo estado: não reinicia started_at nem reemite transição, mas o
+			// motivo observável passa a ser o limite e o estado alterado
+			// (ConflictPath/PendingDecision) deve ser persistido mesmo quando o
+			// motivo não muda.
+			run.Delivery.Reason = limitReason
+			run.Delivery.Round = state.Rounds
+			run.Delivery.ReviewOrigin = ReviewOriginExternal
+			run.Delivery.WorktreeInUse = false
+			run.Delivery.WorktreeReason = ""
+			run.Delivery.DecisionBlocker = DecisionBlockerExternal
+			p.save(run, p.runDir(run))
+		} else {
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status:          DeliveryStatusNeedsDecision,
+				Round:           state.Rounds,
+				ReviewOrigin:    ReviewOriginExternal,
+				Reason:          limitReason,
+				WorktreeInUse:   false,
+				WorktreeReason:  "",
+				DecisionBlocker: DecisionBlockerExternal,
+			})
+		}
 		p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
 		appendEvent(p.runDir(run), "external_review.limit", map[string]any{"round": state.Rounds, "feedback": len(pending)})
 		p.mirror(run)
@@ -197,15 +231,70 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	if err != nil {
 		return externalReviewOutcome{Handled: true}, err
 	}
+	previousDelivery := snapshotDeliveryState(run)
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:         DeliveryStatusFixing,
+		Round:          next,
+		ReviewOrigin:   ReviewOriginExternal,
+		Reason:         "corretor corrigindo feedback de review",
+		WorktreeInUse:  true,
+		WorktreeReason: "corretor corrigindo feedback de review",
+	})
+	p.emitExternalRoundStarted(run, next, len(pending))
 	outcome, err := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, request, queue, budget)
-	return outcome, reversible.settle(ctx, err)
+	err = reversible.settle(ctx, err)
+	if errors.Is(err, ErrPauseRequested) {
+		p.restoreDeliverySnapshot(run, previousDelivery, "pausa durante rodada de review externo")
+	}
+	return outcome, err
 }
 
-func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, queue externalQueue, budget float64) (externalReviewOutcome, error) {
+func (p *Pipeline) emitExternalRoundStarted(run *RunState, round, feedbackCount int) {
+	appendEvent(p.runDir(run), "external_review.round.started", map[string]any{
+		"round":         round,
+		"review_origin": ReviewOriginExternal,
+		"feedback":      feedbackCount,
+	})
+}
+
+func (p *Pipeline) emitExternalRoundEnded(run *RunState, round int, verdict, outcome string, feedbackCount int, err error) {
+	meta := map[string]any{
+		"round":         round,
+		"review_origin": ReviewOriginExternal,
+		"verdict":       verdict,
+		"outcome":       outcome,
+		"feedback":      feedbackCount,
+	}
+	if err != nil {
+		meta["error"] = err.Error()
+	}
+	appendEvent(p.runDir(run), "external_review.round.ended", meta)
+}
+
+func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, queue externalQueue, budget float64) (out externalReviewOutcome, retErr error) {
 	pending := queue.Items
 	state := p.externalState(run)
 	state.Rounds++
 	round := state.Rounds
+	feedbackCount := len(pending)
+	outcomeKind := ""
+	verdictName := ""
+	defer func() {
+		if verdictName == "" {
+			verdictName = "UNKNOWN"
+		}
+		if errors.Is(retErr, ErrPauseRequested) {
+			outcomeKind = "pause"
+		}
+		if outcomeKind == "" {
+			if retErr != nil {
+				outcomeKind = "error"
+			} else {
+				outcomeKind = "completed"
+			}
+		}
+		p.emitExternalRoundEnded(run, round, verdictName, outcomeKind, feedbackCount, retErr)
+	}()
 	pendingFeedback := externalFeedbackText(pending)
 	p.writeWork(run, fmt.Sprintf("external-review-feedback-round-%d.md", round), pendingFeedback)
 	if err := p.runExternalCorrection(ctx, run, trace, round, pendingFeedback, budget); err != nil {
@@ -213,6 +302,7 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 	}
 	verdict := parseExternalVerdict(p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round)))
 	state.LastDecision = verdict.Decision
+	verdictName = verdict.Decision
 	state.LastFeedbackAt = time.Now().UTC()
 	if verdict.Decision == "FIXED" {
 		// Até o push concluir, só o grupo 2 continua em espera: o grupo 1 volta
@@ -238,11 +328,18 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 				ctx, run, trace, round, pendingFeedback, firstText, verdict, failure, budget,
 			)
 			if retryErr != nil {
+				if !errors.Is(retryErr, ErrPauseRequested) {
+					outcomeKind = "error"
+					p.transitionExternalRestAfterFailure(run, "nova tentativa do corretor falhou")
+				}
 				return externalReviewOutcome{Handled: true}, retryErr
 			}
 			state.LastDecision = finalVerdict.Decision
+			verdictName = finalVerdict.Decision
 			p.save(run, p.runDir(run))
 			if !retryFailure.ok() {
+				outcomeKind = "commit_invalid"
+				p.transitionExternalRestAfterFailure(run, "COMMIT: inválido após retry")
 				return externalReviewOutcome{Handled: true}, p.blockExternalReviewCommit(run, round, retryFailure, pending)
 			}
 			verdict = finalVerdict
@@ -253,24 +350,42 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			return p.runExternalCorrection(ctx, run, trace, round, feedback, budget)
 		})
 		if err != nil {
+			if !errors.Is(err, ErrPauseRequested) {
+				outcomeKind = "tests_failed"
+				p.transitionExternalRestAfterFailure(run, "testes falharam após correção de review")
+			}
 			return externalReviewOutcome{Handled: true}, err
 		}
 		if !ok {
 			p.writeWork(run, "external-review-blocked.md", "# Review externo bloqueado\n\nOs testes falharam após a correção.\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
 			p.mirror(run)
+			outcomeKind = "tests_failed"
+			p.transitionExternalRestAfterFailure(run, "testes falharam após correção de review")
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: testes falharam após correção de review externo", ErrDeliveryPending)
 		}
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:         DeliveryStatusAnswering,
+			Round:          round,
+			ReviewOrigin:   ReviewOriginExternal,
+			Reason:         "commit, push e respostas do review",
+			WorktreeInUse:  true,
+			WorktreeReason: "commit, push e respostas do review",
+		})
 		if _, err := p.snapshotDiff(run); err != nil {
+			p.transitionExternalRestAfterFailure(run, "falha ao gerar diff da correção externa")
 			return externalReviewOutcome{Handled: true}, err
 		}
 		committed, err := wt.Commit(ctx, subject)
 		if err != nil {
+			p.transitionExternalRestAfterFailure(run, "falha no commit da correção externa")
 			return externalReviewOutcome{Handled: true}, err
 		}
 		if !committed {
+			p.transitionExternalRestAfterFailure(run, "corretor externo não alterou o worktree")
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: corretor externo não alterou o worktree", ErrDeliveryPending)
 		}
 		if worktree.NormalizeRemote(wt.Remote) == "" {
+			p.transitionExternalRestAfterFailure(run, "codebase local sem remote")
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: codebase local sem remote; correção de review externo exige remote", ErrDeliveryPending)
 		}
 		sha, err := wt.Head(ctx)
@@ -278,13 +393,16 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			if err == nil {
 				err = errors.New("SHA vazio")
 			}
+			p.transitionExternalRestAfterFailure(run, "falha ao obter SHA da correção externa")
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: obtendo SHA da correção externa: %v", ErrDeliveryPending, err)
 		}
 		sha = strings.TrimSpace(sha)
 		if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
+			p.transitionExternalRestAfterFailure(run, "push da correção externa bloqueado")
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}
 		if err := wt.Push(ctx); err != nil {
+			p.transitionExternalRestAfterFailure(run, "falha no push da correção externa")
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, sha, false)
@@ -294,17 +412,46 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 		appendEvent(p.runDir(run), "external_review.fixed", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
 		p.requestExternalReReview(ctx, run, wt, reviewer, pr, pending, verdict.ItemOutcomes, round)
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:       DeliveryStatusWaitingCI,
+			Round:        round,
+			ReviewOrigin: ReviewOriginExternal,
+			Reason:       "aguardando CI e nova revisão do PR",
+		})
+		outcomeKind = "fixed"
 		return externalReviewOutcome{Handled: true, Fixed: true}, nil
 	case "NO_ACTION":
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:         DeliveryStatusAnswering,
+			Round:          round,
+			ReviewOrigin:   ReviewOriginExternal,
+			Reason:         "publicando respostas do review",
+			WorktreeInUse:  true,
+			WorktreeReason: "publicando respostas do review",
+		})
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, "", false)
 		p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
 		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes))
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "external_review.no_action", map[string]any{"round": round, "feedback": len(pending)})
 		p.mirror(run)
+		outcomeKind = "no_action"
 		if request.BlockOnDecision && len(state.PendingDecision) > 0 {
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status:          DeliveryStatusNeedsDecision,
+				Round:           round,
+				ReviewOrigin:    ReviewOriginExternal,
+				Reason:          externalDecisionPendingReason,
+				DecisionBlocker: DecisionBlockerExternal,
+			})
 			return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
 		}
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:       DeliveryStatusWaitingCI,
+			Round:        round,
+			ReviewOrigin: ReviewOriginExternal,
+			Reason:       "aguardando revisão após respostas",
+		})
 		return externalReviewOutcome{Handled: true}, nil
 	default:
 		message := externalConflictReply(verdict.Decision, verdict.Details)
@@ -315,9 +462,43 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 		p.save(run, p.runDir(run))
 		p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
 		appendEvent(p.runDir(run), "external_review.conflict", map[string]any{"round": round, "decision": verdict.Decision})
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Round:           round,
+			ReviewOrigin:    ReviewOriginExternal,
+			Reason:          "review externo retornou " + verdict.Decision,
+			DecisionBlocker: DecisionBlockerExternal,
+		})
 		p.mirror(run)
+		outcomeKind = "conflict"
 		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: review externo exige mudança de requisitos/spec/plano; veja %s", ErrDeliveryPending, path)
 	}
+}
+
+// transitionExternalRestAfterFailure deixa a run em repouso quando a rodada
+// externa falha em caminhos que preservam o fluxo atual (testes falhando ou
+// COMMIT: inválido), sem emitir manual_review em fluxo PR.
+func (p *Pipeline) transitionExternalRestAfterFailure(run *RunState, reason string) {
+	if run == nil || run.Delivery == nil {
+		return
+	}
+	round := run.Delivery.Round
+	if run.ExternalReview != nil {
+		round = run.ExternalReview.Rounds
+	}
+	target := DeliveryStatusAwaitingReview
+	switch p.mergeMode() {
+	case MergeModeDelegated:
+		target = DeliveryStatusPRReview
+	case MergeModeAuto:
+		target = DeliveryStatusWaitingCI
+	}
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:       target,
+		Round:        round,
+		ReviewOrigin: ReviewOriginExternal,
+		Reason:       reason,
+	})
 }
 
 // externalCorrectionPrompt renderiza o prompt `external-correct` da rodada e

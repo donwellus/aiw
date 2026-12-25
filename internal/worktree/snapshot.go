@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ type Snapshot struct {
 	index     []byte
 	indexTime time.Time
 	ignored   []string
+	modes     map[string]fs.FileMode
 }
 
 // Snapshot registra o estado atual sem alterar índice, HEAD nem arquivos.
@@ -51,7 +53,60 @@ func (w *Worktree) Snapshot(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.modes, err = snapshotFileModes(ctx, w.Path, s.tree); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+// snapshotFileModes registra as permissões exatas dos arquivos cobertos pelo
+// snapshot: o checkout do git só preserva o bit executável e aplica o umask
+// corrente ao recriar arquivos.
+func snapshotFileModes(ctx context.Context, dir, tree string) (map[string]fs.FileMode, error) {
+	out, err := git(ctx, dir, "ls-tree", "-r", "-z", "--name-only", tree)
+	if err != nil {
+		return nil, err
+	}
+	modes := map[string]fs.FileMode{}
+	for _, name := range strings.Split(out, "\x00") {
+		if name == "" {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			// Falha ao inspecionar um caminho não deve quebrar o snapshot: o
+			// conteúdo continua protegido pelo restante do mecanismo.
+			continue
+		}
+		if info.Mode().IsRegular() {
+			modes[name] = info.Mode().Perm()
+		}
+	}
+	return modes, nil
+}
+
+func restoreFileModes(dir string, modes map[string]fs.FileMode) error {
+	for name, mode := range modes {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		info, err := os.Lstat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		// Chmod segue symlinks; só ajusta permissões de arquivos regulares.
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if info.Mode().Perm() == mode {
+			continue
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RestoreSnapshot devolve HEAD, índice e conteúdo ao estado do snapshot e
@@ -112,6 +167,9 @@ func (w *Worktree) RestoreSnapshot(ctx context.Context, s *Snapshot) error {
 		if err := alignSubmodule(ctx, w.Path, path, sha, path); err != nil {
 			return err
 		}
+	}
+	if err := restoreFileModes(w.Path, s.modes); err != nil {
+		return err
 	}
 
 	if head, err = w.Head(ctx); err != nil {

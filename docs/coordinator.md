@@ -575,7 +575,7 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
-  poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
+  poll (`awaiting_review`/`ready_to_merge`/`needs_decision`/`waiting_ci` ou `pr_review`) ou preparando resume automático no `auto`.
   Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
   push parcial; o daemon não reenfileira para o mesmo alvo.
 
@@ -649,7 +649,7 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   a resposta traz `transient=true` e `retry_after_seconds`; não insista em loop
   no coordinator.
 - `clean_apply` também exige `confirm=true` no MCP.
-- `manual_review` e `pr_review` exigem `aiw_diff` antes de `aiw_merge`. `push_failed` não é
+- `awaiting_review`, `ready_to_merge`, `needs_decision`, `waiting_ci`, `manual_review` (local) e `pr_review` exigem `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
 - A entrega é decidida pelo **modo persistido na run** (`delivery_mode`,
   resolvido de `delivery.mode` + codebase/provider): `pr` abre PR no GitHub,
@@ -659,10 +659,11 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `push_failed` mantém a task fora de done e pode ser tentado novamente.
 - `delivery.merge: manual` não faz merge: o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga) para processar feedback
-  externo e CI, mantendo a task em `manual_review`; o merge continua humano no
-  host. `resume` força uma passagem imediata e `aiw_merge` só reconcilia PR já
+  externo e CI, conduzindo o ciclo (`awaiting_review`, `fixing`, `answering`,
+  `waiting_ci`, `remediating`, `syncing`, `resolving_conflict`, `needs_decision`,
+  `ready_to_merge`); o merge continua humano no host. `resume` força uma passagem imediata pelo mesmo contrato (`allRegistered`) e `aiw_merge` só reconcilia PR já
   `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`). Feedback
-  em `pending_decision` não é reanalisado pela passagem; `resume` reanalisa.
+  em `pending_decision` não é reanalisado pela passagem periódica nem por `resume` sem feedback novo no PR.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
   fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
   cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
@@ -670,10 +671,23 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
   responder busy e o coordinator deve aguardar a operação atual. Com item em
   `pending_decision`, a passagem não arma o auto-merge; `resume`/`aiw_merge`
-  reanalisam.
+  seguem o mesmo contrato e só reanalisam com feedback novo no PR (ou decisão
+  humana explícita de CI).
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
   passagem periódica.
+- `delivery_state` (`status`, `owner`, `round`, `review_origin`, `started_at`,
+  `reason`, `worktree_in_use`, `worktree_reason`) aparece em `run_show`,
+  `runs`, `status`, `report`, `situation` e `aiw status`. Responsáveis:
+  `awaiting_review`/`pr_review`→`reviewer`; `fixing`/`answering`/`remediating`/
+  `syncing`/`resolving_conflict`/`merging`→`aiw` (worktree em uso);
+  `waiting_ci`/`auto_merge_enabled`→`ci`; `needs_decision`/`ready_to_merge`→
+  `human`. Em `needs_decision`, sem feedback novo a passagem periódica mantém o
+  estado/motivo e retorna `result=needs_decision` sem chamar engine; feedback
+  novo reentra o ciclo automaticamente, e itens removidos/resolvidos do PR
+  permitem reclassificar. Em `ready_to_merge` (manual), feedback novo volta ao
+  ciclo com nova rodada. Estado ativo órfão (sem operação/lease vivo) é
+  recuperado para `awaiting_review`/`pr_review` sem tocar no worktree.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
@@ -716,20 +730,22 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
   reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
   conflito/limite **não** marcam e continuam pendentes. Item que aguarda decisão
-  humana não é reanalisado pela passagem periódica; volta ao corretor com
-  feedback novo no PR ou com `aiw_resume` (no `delegated`, também `aiw_merge`),
-  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` volta na passagem
-  seguinte. Os itens pendentes de decisão humana ficam em
+  humana não é reanalisado pela passagem periódica nem por `aiw_resume` (no
+  `delegated`, também `aiw_merge`) sem feedback novo no PR; volta ao corretor com
+  feedback novo no PR, respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY`
+  volta na passagem seguinte. Os itens pendentes de decisão humana ficam em
   `run.external_review.pending_decision` (`run_show`) e em
   `external_review_pending` (`aiw_situation`); a contagem é `len(...)` e reflete
   a última passagem do pipeline, sem consulta ao GitHub.
 - Com itens em `pending_decision` e sem feedback novo, a passagem periódica
   termina pendente com o motivo `feedback externo aguardando decisão humana`, sem
-  chamar a engine, gastar rodada nem repetir resposta. Para liberar: responder no
-  PR, resolver a thread, `aiw_resume` ou merge humano no host. Review formal e
-  comentário de topo não têm thread: descartar o review ou apagar o comentário.
-  Com `max_fix_rounds` atingido, `aiw_resume` não reanalisa. Se a publicação da
-  mensagem falhar, a passagem periódica não tenta de novo.
+  chamar a engine, gastar rodada nem repetir resposta; `aiw_resume` segue o mesmo
+  contrato e também não reanalisa sem feedback novo. Para liberar: responder no
+  PR com feedback novo, resolver a thread, decidir o ponto no host ou fazer o
+  merge humano. Review formal e comentário de topo não têm thread: descartar o
+  review ou apagar o comentário. Com `max_fix_rounds` atingido, `aiw_resume`
+  também não reanalisa. Se a publicação da mensagem falhar, a passagem periódica
+  não tenta de novo.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em
