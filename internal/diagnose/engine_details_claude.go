@@ -86,7 +86,6 @@ func collectClaudeDetails(cfg *config.Config, run *pipeline.RunState, engine, dr
 		excerpt := rawText
 		if parseErr != nil {
 			summary = "Result.Raw inválido/truncado"
-			kind = "error"
 		} else {
 			if strings.TrimSpace(parsed.Result) != "" {
 				excerpt = parsed.Result

@@ -285,7 +285,3 @@ func stringSliceValue(value any) []string {
 		return []string{}
 	}
 }
-
-func sanitizeWithLimit(text string, limit int) string {
-	return sanitizeText(text, limit)
-}

@@ -541,7 +541,3 @@ func nonEmptyOr(value, fallback string) string {
 	}
 	return value
 }
-
-func sanitizeBlockText(text string, limit int) string {
-	return sanitizeText(text, limit)
-}
