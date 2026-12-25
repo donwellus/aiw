@@ -61,6 +61,7 @@ type Data struct {
 	PRPath                     string
 	Feedback                   string
 	HumanFeedback              string
+	Guidance                   string
 	ReviewRound                int
 	ExternalFeedback           string
 	ExternalPath               string

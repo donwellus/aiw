@@ -190,6 +190,7 @@ aiw resume <run-id>
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
 | `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`, com `¹`–`⁹`/`*` na célula `STATUS` quando há operação de controle enfileirada; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>] [--width N]` | relatório read-only de todas as tarefas, custos, claims e alertas |
+| `aiw diagnose <run-id> [--stage <nome>] [--json] [--tail N] [--engine-details] [--raw]` | diagnóstico read-only de falha/pausa de uma run/estágio (próximo passo apenas sugerido) |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
 | `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado (o daemon processa review/CI periodicamente, sem mergear); em `delegated` força uma passagem de review/CI e arma o auto-merge nativo (o daemon também faz essa passagem periodicamente) |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
@@ -245,6 +246,30 @@ aiw report --width 120                  # força a largura da tabela de texto
 - `--json`, `--yaml`, `--md` e `--html` são mutuamente exclusivos; a tabela é o padrão.
 - Alertas incluem failed, needs_input, needs_approval, paused, pausa global, claims vencidos e estado apontando para run ausente.
 - `aiw status` continua sendo o resumo operacional curto; use `aiw report` para visão histórica/completa.
+
+### Diagnóstico de falhas (`aiw diagnose`)
+
+```bash
+aiw diagnose <run-id>                        # resumo, estágios, eventos, artefatos, CI e avisos
+aiw diagnose <run-id> --stage architect      # restringe estágios/eventos/artefatos ao estágio
+aiw diagnose <run-id> --json                 # um único objeto JSON no stdout
+aiw diagnose <run-id> --tail 50              # limita eventos relevantes aos últimos 50
+aiw diagnose <run-id> --engine-details       # detalhes read-only por engine (best-effort)
+aiw diagnose <run-id> --raw                  # stdout/stderr/JSON bruto redigido e truncado
+```
+
+- É **somente leitura** e **engine-agnostic**: carrega `run.json` e `events.jsonl`, lê artefatos da run/worktree e dados persistidos de CI (`ci_fix`, `ci-blockers.md`, eventos `ci.fix.blocked`) sem abrir `.aiw/state`, controle, providers de CI, rede ou executar engines/`gh`/`git` de escrita.
+- Seções de texto: `Resumo` (task/run/status/stage/gates/delivery/erro principal/próximo passo), `Stages` (status/duração/engine/model/tokens/custo/erro), `Eventos relevantes`, `Artefatos-chave` (caminho, prévia e linhas `BLOCKING`), `CI` (checks, conclusão, URL e log persistido), `Avisos` e, com as flags, `Engine details` e `Raw`.
+- O próximo passo sugerido (`resume`, `refine`, `merge`, `ci_decision` ou neutro) é apenas texto/JSON determinístico; o comando **nunca** executa `resume`, `refine`, `merge` ou `ci_decision`.
+- `--stage <nome>` aceita `intake`, `requirements`, `architect`, `implement`, `test`, `review`, `deliver` e estágios extras presentes na run; estágio inválido retorna erro não-zero listando os válidos. O filtro é aplicado antes do `--tail`.
+- `--tail N` (default `20`; `0` usa o default) limita a quantidade de eventos relevantes exibidos, preservando a ordem cronológica.
+- `--json` emite um único objeto JSON (slices nunca `null`); avisos de config continuam em stderr. `engine_details`, `raw` e `summary.stage_filter` só aparecem com as flags correspondentes.
+- `--engine-details` é **best-effort** e falha vira aviso, nunca erro fatal:
+  - OpenCode lê `opencode.db` em modo SQLite estritamente somente-leitura (`mode=ro`/`query_only`), procurando `AIW_DIAGNOSE_OPENCODE_DB`, `$XDG_DATA_HOME/opencode/opencode.db` e `~/.local/share/opencode/opencode.db`; quando `AIW_DIAGNOSE_OPENCODE_DB` está definido e não vazio, é a única fonte consultada.
+  - Claude lê `Result.Raw` persistido em `engine-errors.jsonl` e sessões JSONL em `AIW_DIAGNOSE_CLAUDE_PROJECTS_DIR`, `$CLAUDE_CONFIG_DIR/projects` ou `~/.claude/projects` (o override `AIW_DIAGNOSE_CLAUDE_PROJECTS_DIR`, quando definido e não vazio, é exclusivo); nunca executa o binário `claude`.
+  - Demais engines (`fake`, `exec`, custom) derivam somente de eventos/artefatos comuns da run; nenhum DB ou binário externo é acessado.
+- `--raw` exibe o detalhe bruto disponível em `engine-errors.jsonl` (ou eventos `engine.error` quando o artefato não existir), sempre redigido (`RedactSecrets`) e truncado com limite de 32 KiB; sem dados retorna `raw: []` e saída 0.
+- O contrato comum de erro de engine grava `engine.error` em `events.jsonl` e `engine-errors.jsonl` (redigido/truncado, sem prompt) **somente quando o engine falha**, com `stage`, `step`, `engine`, `model`, `command` mascarado, `exit_code`, `stderr`, `artifact_paths` e `raw`/`raw_truncated`/`raw_original_bytes`; `engine.call` mantém os campos atuais e ganha apenas `session_id` opcional.
 
 ### Limpeza (`aiw clean`)
 
@@ -343,10 +368,10 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
   clean, create_issue, close_issue, approve_issue, hold/unhold, set_dependencies,
-  sync_branch, merge, daemon_start, daemon_stop e daemon_restart. `refine`,
+  sync_branch, merge, daemon_start, daemon_stop, guide e daemon_restart. `refine`,
   `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`, `release`,
   `clean_apply`, `config_apply`, `sync_branch`, `close_issue`, `approve_issue`,
-  `create_issue`, `approve`, `answer` e `ci_decision` pedem confirmação no
+  `create_issue`, `approve`, `answer`, `ci_decision` e `guide` pedem confirmação no
   OpenCode; `pause`, `resume`, `cancel`, `operation_cancel`,
   `operation_priority`, `hold`, `unhold`, `set_dependencies` e
   `ignore_visual_reference` são diretos. `clean_apply` e `config_apply` também
@@ -540,6 +565,7 @@ implement → test → review
 - Depois de `FIXED` com push, o aiw pede nova revisão aos autores de itens `FIXED` nesta rodada: humanos via `gh pr edit --add-reviewer` em lote; bots via comando configurado em `delivery.external_review_bot_commands` como comentário de topo. Bot sem comando gera aviso e evento `external_review.rereview` (`status=skipped`), sem bloquear a entrega.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado como processado. `delivery.external_review_bots` lista os logins completos (trim, case-insensitive) de bots de review cujo feedback continua válido; `dependabot` não libera `dependabot[bot]`. Lista vazia ignora todo feedback de bot, então bots legítimos precisam ser listados.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
+- **Orientação humana e rodadas guiadas:** `aiw guide <run-id> <orientação> [--rounds N]` (CLI síncrono, retomada como `aiw resume`) e a tool MCP `guide`/`aiw_guide` (`run_id`, `feedback` obrigatório não vazio, `rounds` opcional > 0 e `confirm=true` com confirmação humana) registram uma orientação append-only em `run.guidance.history` para uma run `paused` no estágio `deliver`. A última entrada é a vigente e congela o número resolvido (`rounds` informado, origem `informado`, inclusive igual ao config; ou `delivery.guided_rounds`, default 1, origem `config`), ator local/fallback `humano`, canal `cli`/`mcp`, timestamp UTC, custo-base (`run.usage.cost_usd`) e bases/saldos independentes de review externo (`external_review.rounds`) e conflito (`conflict.attempts`). Antes da primeira orientação valem `max_fix_rounds` (default 3) e `conflict_max_rounds` (default 2); depois cada mecanismo usa `usadas = contador atual - base` contra `liberadas`, e uma nova orientação substitui o saldo anterior (não soma), reinicia o custo-base e o freio `no_progress`, e reabilita a passagem de itens retidos sem tocar em `processed`. Alterar o config ou reiniciar o daemon não muda o saldo já gravado; runs antigas carregam sem migração e usam o contador atual como base na primeira orientação. A orientação vira seção de prioridade em `external-correct`/`conflict-correct` antes do feedback/arquivos de conflito, sem autorizar mudar `intake.md`/`spec.md`/`plan.md`, e não é injetada em `ci-correct` nem nos demais prompts; o fluxo `aiw_ci_decision`/`feedback/delivery.md`/`CIFix` permanece inalterado. `run_show` expõe `guidance` (histórico) e `guidance_summary` (liberadas, usadas, restantes, custo desde a orientação, pendentes); `situation` expõe `guidance_summary` e mantém `external_review_pending`; pausas por limite incluem o resumo e cada orientação grava `guidance.recorded`. No conflito, `conflict.round_seq` separa a numeração de `conflict-round-N.md`/`ConflictRound` de `attempts` (runs antigas derivam de `max(attempts, maior sufixo) + 1`); no review externo, `analysis_seq` continua separado de `rounds`. `delivery.guided_rounds` é editável pelo fluxo `config_preview`/`config_apply` e exibido pelo `aiw doctor` (default 1, `0` normaliza para 1, negativo inválido).
 - Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL). `FIXED`/`NO_ACTION` marcam apenas itens com desfecho reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e `CONFLICT`/`NEEDS_CLARIFICATION`/limite **não** marcam, então continuam pendentes. Item que aguarda decisão humana não é reanalisado pela passagem periódica; volta ao corretor com feedback novo no PR ou com `resume` (no `delegated`, também `aiw merge`), respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` não fica em repetição ilimitada: cada análise `NO_ACTION` sem desfecho reconhecido incrementa `run.external_review.no_progress[ID]` (teto = `max_fix_rounds` efetivo) e, ao atingir o teto, o item entra em `pending_decision`; esse freio só curto-circuita a passagem periódica e a entrada em `pending_decision` — `resume`/`aiw merge` com `rounds < max_fix_rounds` reanalisam itens ainda não `processed`, inclusive os retidos pelo freio.
 - A numeração dos artefatos `external-review-feedback-round-N.md`/`external-review-round-N.md` é própria da análise (`run.external_review.analysis_seq`), separada do contador `rounds` que limita as correções; toda análise (normal ou triagem) avança `analysis_seq`, e runs antigas derivam o próximo número de `max(rounds, maior sufixo encontrado) + 1` sem migração manual.
 - Com `max_fix_rounds` atingido e feedback novo (fora de `pending_decision`), a passagem executa uma triagem/resposta no mesmo corretor, acrescida da instrução para não editar código, não rodar testes, não commitar e não fazer push: `NO_ACTION`/`CONFLICT`/`NEEDS_CLARIFICATION` respondem sem consumir rodada e `FIXED` grava `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem feedback novo, a passagem periódica é curto-circuitada e `resume`/`aiw merge` mantêm o caminho de limite sem engine.
@@ -937,6 +963,7 @@ delivery:
   ci_timeout: 30m
   ci_poll_interval: 10s
   max_fix_rounds: 3
+  guided_rounds: 1            # rodadas liberadas por orientação sem --rounds; default 1
   ci_fix: true
   ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
   ci_fix_test_files: []  # paths/globs de suporte a teste; case-insensitive; vazio = estrito

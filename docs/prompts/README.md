@@ -94,6 +94,7 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.PRPath |
 | prompts.Data.Feedback |
 | prompts.Data.HumanFeedback |
+| prompts.Data.Guidance |
 | prompts.Data.ReviewRound |
 | prompts.Data.ExternalFeedback |
 | prompts.Data.ExternalPath |

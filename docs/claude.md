@@ -63,13 +63,15 @@ No modo projeto, o instalador sugere commitar `.mcp.json`,
 ## Permissões `allow` x `ask`
 
 `permissions.allow` recebe `Read`, `Grep`, `Glob` e as 20 tools read-only do
-AIW. `permissions.ask` recebe todas as 24 tools de write/flow. A skill também
+AIW. `permissions.ask` recebe todas as 25 tools de write/flow. A skill também
 lista as mesmas leituras em `allowed-tools`.
 
 **Nenhuma write é pré-aprovada.** `allowed-tools` é pré-aprovação, não
 restrição: ela evita prompts das leituras durante a skill. O gate real dos
 writes é `permissions.ask` do Claude Code (`deny` → `ask` → `allow`). Além do
-`ask`, a skill exige confirmação humana explícita na conversa.
+`ask`, a skill exige confirmação humana explícita na conversa, inclusive para
+`mcp__aiw__guide` (orientação humana que libera rodadas em run pausada por
+limite de review externo/conflito; nunca por comentário no PR/issue).
 
 Regras existentes do usuário em `allow`/`ask` são preservadas e mantêm a ordem;
 apenas o que falta é acrescentado. Se uma write já existir em `allow` por

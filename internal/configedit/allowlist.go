@@ -24,6 +24,7 @@ var deliveryFields = map[string]fieldKind{
 	"ci_timeout":                   kindDuration,
 	"ci_poll_interval":             kindDuration,
 	"max_fix_rounds":               kindInt,
+	"guided_rounds":                kindInt,
 	"ci_fix":                       kindBool,
 	"ci_fix_checks":                kindStringList,
 	"max_ci_fix_rounds":            kindInt,
@@ -230,6 +231,9 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		n, err := toInt64(value)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		if spec.path == "delivery.guided_rounds" && n < 0 {
+			return nil, fmt.Errorf("%s: não pode ser negativo", spec.path)
 		}
 		return n, nil
 	case kindNumber:

@@ -608,6 +608,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		}
 		conflict := &ConflictState{
 			Attempts:   base.Attempts,
+			RoundSeq:   p.conflictRoundSeqForCurrentAttempt(run, base.Attempts),
 			BaseRef:    baseRef,
 			BaseCommit: result.NewBase,
 			Files:      append([]string(nil), result.Conflicts...),
@@ -3218,7 +3219,13 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if effectiveVariant != "" {
 		meta["model_variant"] = effectiveVariant
 	}
+	if res.SessionID != "" {
+		meta["session_id"] = res.SessionID
+	}
 	appendEvent(p.runDir(run), "engine.call", meta)
+	if err != nil {
+		p.recordEngineError(run, billingStage, displayName, engineName, effectiveModel, effectiveVariant, prompt, res, err)
+	}
 	return res, err
 }
 

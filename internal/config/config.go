@@ -249,6 +249,7 @@ type DeliveryConfig struct {
 	CITimeout                 Duration          `yaml:"ci_timeout"`
 	CIPollInterval            Duration          `yaml:"ci_poll_interval"`
 	MaxFixRounds              int               `yaml:"max_fix_rounds"`
+	GuidedRounds              int               `yaml:"guided_rounds"`
 	CIFix                     *bool             `yaml:"ci_fix"`
 	CIFixChecks               []string          `yaml:"ci_fix_checks"`
 	CIFixTestFiles            []string          `yaml:"ci_fix_test_files"`
@@ -485,6 +486,16 @@ func (d DeliveryConfig) MaxAddedLinesValue() int {
 		return defaultDeliveryMaxAddedLines
 	}
 	return *d.MaxAddedLines
+}
+
+// GuidedRoundsValue devolve o número efetivo de rodadas liberadas quando a
+// orientação humana não informa rounds explicitamente. Ausência ou 0 usa 1;
+// valores negativos são inválidos em Validate.
+func (d DeliveryConfig) GuidedRoundsValue() int {
+	if d.GuidedRounds == 0 {
+		return 1
+	}
+	return d.GuidedRounds
 }
 
 // DrainTimeoutValue devolve o prazo de drain configurado e se o campo existe.
@@ -1064,6 +1075,9 @@ func (c *Config) applyDefaults() {
 	if c.Delivery.MaxFixRounds == 0 {
 		c.Delivery.MaxFixRounds = 3
 	}
+	if c.Delivery.GuidedRounds == 0 {
+		c.Delivery.GuidedRounds = 1
+	}
 	if len(c.Delivery.CIFixChecks) == 0 {
 		c.Delivery.CIFixChecks = []string{"verify"}
 	}
@@ -1312,6 +1326,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Delivery.MaxAddedLines != nil && *c.Delivery.MaxAddedLines < 0 {
 		return fmt.Errorf("delivery.max_added_lines não pode ser negativo")
+	}
+	if c.Delivery.GuidedRounds < 0 {
+		return fmt.Errorf("delivery.guided_rounds não pode ser negativo")
 	}
 	if err := c.Delivery.Reviewers.Validate(); err != nil {
 		return err
