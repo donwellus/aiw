@@ -16,7 +16,7 @@ import (
 
 const ReviewCheckpointsFile = "review-checkpoints.json"
 
-const reviewCheckpointVersion = 1
+const reviewCheckpointVersion = 2
 
 type reviewCheckpoint struct {
 	Round   int      `json:"round"`
@@ -53,8 +53,11 @@ func (p *Pipeline) loadReviewCheckpoints(run *RunState) reviewCheckpointStore {
 		}
 		return store
 	}
-	if loaded.Version == 0 {
-		loaded.Version = reviewCheckpointVersion
+	if loaded.Version != reviewCheckpointVersion {
+		if p != nil && p.Log != nil {
+			p.Log.Warn("checkpoints de revisão em versão antiga; tratando como cache miss", "version", loaded.Version)
+		}
+		return store
 	}
 	return loaded
 }
@@ -74,7 +77,7 @@ func (p *Pipeline) saveReviewCheckpoints(run *RunState, store reviewCheckpointSt
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "review-checkpoints-*.json")
+	tmp, err := os.CreateTemp(dir, ".review-tmp-*")
 	if err != nil {
 		return err
 	}
@@ -134,13 +137,17 @@ func putReviewCheckpoint(store *reviewCheckpointStore, round int, files []string
 	store.Entries = entries
 }
 
-// reviewPartDigest calcula um hash estável do conjunto de arquivos e dos
-// trechos crus correspondentes no diff. A codificação usa prefixos de tamanho
-// para evitar ambiguidades e não depende da numeração das partes.
-func reviewPartDigest(rawByPath map[string]string, files []string) string {
+// reviewPartDigest calcula um hash estável do conjunto de arquivos, dos trechos
+// crus correspondentes no diff e do contexto opcional (modo/árvore de
+// referência). A codificação usa prefixos de tamanho para evitar ambiguidades e
+// não depende da numeração das partes.
+func reviewPartDigest(rawByPath map[string]string, files []string, context ...string) string {
 	sortedFiles := sortedCopy(files)
 	h := sha256.New()
-	h.Write([]byte("aiw-review-part-v1\x00"))
+	h.Write([]byte("aiw-review-part-v2\x00"))
+	for _, item := range context {
+		fmt.Fprintf(h, "ctx:%d:%s\n", len(item), item)
+	}
 	for _, file := range sortedFiles {
 		raw := rawByPath[file]
 		fmt.Fprintf(h, "%d:%s%d:%s\n", len(file), file, len(raw), raw)
