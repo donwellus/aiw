@@ -162,6 +162,67 @@ func NormalizeStartAfter(value string) (string, error) {
 	}
 }
 
+// BaseUpdateConfig configura quando atualizar a branch do PR após a base
+// avançar. Ponteiros preservam a presença por chave: nil é ausência (legado) e
+// string vazia é valor presente inválido.
+type BaseUpdateConfig struct {
+	DefaultBranch *string `yaml:"default_branch"`
+	Stacked       *string `yaml:"stacked"`
+}
+
+const (
+	BaseUpdateKindDefaultBranch = "default_branch"
+	BaseUpdateKindStacked       = "stacked"
+
+	BaseUpdatePolicyWait         = "wait"
+	BaseUpdatePolicyOnAdvance    = "on_advance"
+	BaseUpdatePolicyWhenApproved = "when_approved"
+)
+
+// BaseUpdatePath devolve o caminho completo da chave do tipo de base.
+func BaseUpdatePath(baseKind string) string {
+	switch baseKind {
+	case BaseUpdateKindStacked:
+		return "delivery.base_update.stacked"
+	default:
+		return "delivery.base_update.default_branch"
+	}
+}
+
+// NormalizeBaseUpdatePolicy normaliza trim/minúsculas e valida os valores
+// aceitos, citando o caminho completo da chave no erro.
+func NormalizeBaseUpdatePolicy(path, value string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	switch normalized {
+	case BaseUpdatePolicyWait, BaseUpdatePolicyOnAdvance, BaseUpdatePolicyWhenApproved:
+		return normalized, nil
+	default:
+		if strings.TrimSpace(path) == "" {
+			path = "delivery.base_update"
+		}
+		return "", fmt.Errorf("%s inválido %q (use wait, on_advance ou when_approved)", path, value)
+	}
+}
+
+// BaseUpdatePolicy devolve a política configurada para o tipo de base e se a
+// chave correspondente está definida.
+func (d DeliveryConfig) BaseUpdatePolicy(baseKind string) (string, bool) {
+	var value *string
+	switch baseKind {
+	case BaseUpdateKindDefaultBranch:
+		value = d.BaseUpdate.DefaultBranch
+	case BaseUpdateKindStacked:
+		value = d.BaseUpdate.Stacked
+	default:
+		return "", false
+	}
+	if value == nil {
+		return "", false
+	}
+	policy := strings.ToLower(strings.TrimSpace(*value))
+	return policy, true
+}
+
 type DeliveryConfig struct {
 	Mode                      string            `yaml:"mode"` // auto|pr|local|none
 	PR                        *bool             `yaml:"pr"`
@@ -186,6 +247,7 @@ type DeliveryConfig struct {
 	ResolveConflicts          string            `yaml:"resolve_conflicts"`
 	ConflictMaxRounds         int               `yaml:"conflict_max_rounds"`
 	ResumePolicy              string            `yaml:"resume_policy"`
+	BaseUpdate                BaseUpdateConfig  `yaml:"base_update"`
 	Reviewers                 ReviewersConfig   `yaml:"reviewers"`
 	ReviewersCount            int               `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery manual e
@@ -1131,6 +1193,16 @@ func (c *Config) Validate() error {
 	case "off", "wait", "rerun", "refresh":
 	default:
 		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
+	}
+	if c.Delivery.BaseUpdate.DefaultBranch != nil {
+		if _, err := NormalizeBaseUpdatePolicy(BaseUpdatePath(BaseUpdateKindDefaultBranch), *c.Delivery.BaseUpdate.DefaultBranch); err != nil {
+			return err
+		}
+	}
+	if c.Delivery.BaseUpdate.Stacked != nil {
+		if _, err := NormalizeBaseUpdatePolicy(BaseUpdatePath(BaseUpdateKindStacked), *c.Delivery.BaseUpdate.Stacked); err != nil {
+			return err
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.PRMeta)) {
 	case "", "fixed", "agent":

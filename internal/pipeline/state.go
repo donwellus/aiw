@@ -118,6 +118,26 @@ type BranchSyncState struct {
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
 }
 
+type BaseUpdateAttempt struct {
+	Head string `json:"head"`
+	Base string `json:"base"`
+}
+
+// BaseUpdateState persiste a última avaliação de delivery.base_update na run.
+type BaseUpdateState struct {
+	Behind            bool                `json:"behind"`
+	BaseKind          string              `json:"base_kind,omitempty"`
+	Policy            string              `json:"policy,omitempty"`
+	Status            string              `json:"status,omitempty"`
+	Reason            string              `json:"reason,omitempty"`
+	NextCondition     string              `json:"next_condition,omitempty"`
+	ApprovalDismissed bool                `json:"approval_dismissed"`
+	Head              string              `json:"head,omitempty"`
+	Base              string              `json:"base,omitempty"`
+	Attempted         []BaseUpdateAttempt `json:"attempted,omitempty"`
+	UpdatedAt         time.Time           `json:"updated_at,omitempty"`
+}
+
 type DeliveryState struct {
 	Provider       string    `json:"provider,omitempty"`
 	Kind           string    `json:"kind,omitempty"`
@@ -199,6 +219,7 @@ type RunState struct {
 	PRJSONRetry        *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
 	BaseSync           *BaseSyncState       `json:"base_sync,omitempty"`
 	BranchSync         *BranchSyncState     `json:"branch_sync,omitempty"`
+	BaseUpdate         *BaseUpdateState     `json:"base_update,omitempty"`
 	Delivery           *DeliveryState       `json:"delivery,omitempty"`
 	DeliverySize       *DeliverySizeState   `json:"delivery_size,omitempty"`
 	ExternalReview     *ExternalReviewState `json:"external_review,omitempty"`

@@ -210,6 +210,14 @@ func (c *Config) normalizeDelivery() {
 	}
 	c.Delivery.PRMeta = strings.TrimSpace(c.Delivery.PRMeta)
 	c.Delivery.BranchPrefix = strings.TrimSpace(c.Delivery.BranchPrefix)
+	if c.Delivery.BaseUpdate.DefaultBranch != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*c.Delivery.BaseUpdate.DefaultBranch))
+		c.Delivery.BaseUpdate.DefaultBranch = &normalized
+	}
+	if c.Delivery.BaseUpdate.Stacked != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*c.Delivery.BaseUpdate.Stacked))
+		c.Delivery.BaseUpdate.Stacked = &normalized
+	}
 }
 
 func (c *Config) mirrorTasks() {

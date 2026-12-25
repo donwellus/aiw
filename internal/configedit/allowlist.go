@@ -56,6 +56,11 @@ var dependenciesFields = map[string]fieldKind{
 	"start_after": kindString,
 }
 
+var baseUpdateFields = map[string]fieldKind{
+	"default_branch": kindString,
+	"stacked":        kindString,
+}
+
 var cleanupFields = map[string]fieldKind{
 	"enabled":       kindBool,
 	"on_success":    kindBool,
@@ -139,6 +144,11 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 			return fieldSpec{path: trimmed, kind: kind}, nil
 		}
 	}
+	if len(parts) == 3 && parts[0] == "delivery" && parts[1] == "base_update" {
+		if kind, ok := baseUpdateFields[parts[2]]; ok {
+			return fieldSpec{path: trimmed, kind: kind}, nil
+		}
+	}
 	if len(parts) == 3 && parts[0] == "workspace" && parts[1] == "gates" {
 		if !validGates[parts[2]] {
 			return fieldSpec{}, fmt.Errorf("gate inválido: %s", parts[2])
@@ -213,6 +223,9 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		}
 		if spec.path == "dependencies.start_after" {
 			return config.NormalizeStartAfter(s)
+		}
+		if strings.HasPrefix(spec.path, "delivery.base_update.") {
+			return config.NormalizeBaseUpdatePolicy(spec.path, s)
 		}
 		return s, nil
 	case kindDuration:
