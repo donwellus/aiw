@@ -26,7 +26,8 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	switch req.Stage {
 	case "intake":
-		if strings.Contains(strings.ToLower(req.Prompt), "needs-input") {
+		lowerPrompt := strings.ToLower(req.Prompt)
+		if strings.Contains(lowerPrompt, "needs-input") {
 			return Result{Output: `# Intake (fake)
 
 ## Critérios de aceite
@@ -43,11 +44,27 @@ DECISION: NEEDS_INPUT
 RISK: MEDIUM
 `}, nil
 		}
+		scopeLines := ""
+		if strings.Contains(lowerPrompt, "scope-bounded") {
+			scopeLines = "SCOPE: BOUNDED\nSCOPE_REASON: fluxo existente em internal/pipeline/pipeline.go\n"
+		} else if strings.Contains(lowerPrompt, "scope-architectural") {
+			scopeLines = "SCOPE: ARCHITECTURAL\nSCOPE_REASON: mudança estrutural no fluxo\n"
+		} else if strings.Contains(lowerPrompt, "scope-invalid") {
+			scopeLines = "SCOPE: TALVEZ\nSCOPE_REASON: valor fora do contrato\n"
+		}
 		return Result{Output: `# Intake (fake)
 
 ## Resumo
 
 Tarefa pronta para implementação.
+
+## Escopo
+
+Ajuste incremental no fluxo existente de intake.
+
+## Fora de escopo
+
+Refatorações amplas.
 
 ## Critérios de aceite
 
@@ -59,7 +76,7 @@ Tarefa pronta para implementação.
 
 DECISION: READY
 RISK: LOW
-`}, nil
+` + scopeLines}, nil
 	case "eval-judge":
 		return Result{Output: "SCORE: 9\n"}, nil
 	case "spec-validator":
@@ -68,7 +85,8 @@ RISK: LOW
 		}
 		return Result{Output: "DECISION: APPROVED\n"}, nil
 	case "plan-validator":
-		if strings.Contains(strings.ToLower(req.Prompt), "validator-splits") {
+		lowerPrompt := strings.ToLower(req.Prompt)
+		if strings.Contains(lowerPrompt, "validator-splits") {
 			return Result{Output: `DECISION: SPLIT
 ESTIMATE: 1800
 BLOCKING: estimativa de 1800 linhas adicionadas sem testes excede o limite de 1000
@@ -80,10 +98,16 @@ PART P2: Integração
   DEPENDS_ON: P1
 `}, nil
 		}
+		if strings.Contains(strings.ToLower(req.Prompt), "scope-escalate-validator") {
+			return Result{Output: "DECISION: APPROVED\nSCOPE_ESCALATE: complexidade estrutural detectada pelo validador\n"}, nil
+		}
 		return Result{Output: "DECISION: APPROVED\n"}, nil
 	case "requirements":
 		return Result{Output: "# Spec (fake)\n\n## Contexto\n\nGerado pelo engine fake para validar o pipeline.\n\n## Critérios de aceite\n\n- Pipeline executa todos os estágios.\n"}, nil
 	case "architect":
+		if strings.Contains(strings.ToLower(req.Prompt), "scope-escalate-plan") {
+			return Result{Output: "# Plano (fake)\n\n1. Ajuste incremental no fluxo existente.\n\nSCOPE_ESCALATE: complexidade estrutural escondida no plano\n"}, nil
+		}
 		return Result{Output: "# Plano (fake)\n\n1. Criar arquivo de demonstração.\n2. Validar pipeline.\n"}, nil
 	case "implement":
 		if err := writeFakePRJSONFromEnv(req.Workdir, "AIW_FAKE_PRJSON_IMPLEMENT"); err != nil {

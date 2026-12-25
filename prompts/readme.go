@@ -113,6 +113,9 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.Attachments |
 | prompts.Data.TestCommands |
 | prompts.Data.MaxAddedLines |
+| prompts.Data.ScopeClass |
+| prompts.Data.ScopeReason |
+| prompts.Data.ScopeShortcut |
 | prompts.Data.DiffIndex |
 | prompts.Data.DiffTotalBytes |
 | prompts.Data.DiffLimitBytes |
@@ -126,6 +129,20 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 
 Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
 .Task.Description e .Task.ExternalID.
+
+## Contratos de escopo
+
+- O intake termina com as linhas de controle DECISION:, RISK:, SCOPE: e
+  SCOPE_REASON:, nesta ordem. SCOPE aceita somente BOUNDED ou ARCHITECTURAL;
+  SCOPE_REASON cita o fluxo existente quando BOUNDED.
+- prompts.Data.ScopeClass (vazio em off/run legado), ScopeReason e
+  ScopeShortcut (verdadeiro apenas no atalho BOUNDED não escalado) ficam
+  disponíveis aos prompts, em especial architect e plan-validator.
+- No atalho BOUNDED, o plano pode ser curto e proporcional ao fluxo existente;
+  o validador não deve recusá-lo apenas por brevidade.
+- architect (no plan.md) e plan-validator (no plan-review.md) podem pedir
+  subida única de classe com uma linha própria SCOPE_ESCALATE: <motivo>.
+  Fora do atalho, essa linha é ignorada.
 
 ## Campos de prompts.JudgeData
 

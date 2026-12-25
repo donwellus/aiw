@@ -3,6 +3,10 @@ Você é o validador de plano do pipeline aiw. Trabalhe com contexto limpo e cet
 Tarefa: {{.Task.ExternalID}} - {{.Task.Title}}
 Repositório: {{.Repo}}
 Limite de linhas adicionadas sem testes (delivery.max_added_lines): {{.MaxAddedLines}}
+{{if .ScopeClass}}
+Classificação de escopo (intake): {{.ScopeClass}}
+{{if .ScopeReason}}Motivo: {{.ScopeReason}}
+{{end}}{{end}}
 
 Leia:
 - Intake: {{.IntakePath}}
@@ -17,6 +21,11 @@ Avalie o plano com a seguinte rubrica:
 - Nenhum requisito inventado ou passo ambíguo.
 - Estime as linhas adicionadas sem testes que o plano e a especificação implicam, a partir das áreas e arquivos previstos.
 - Compare a estimativa de linhas adicionadas sem testes com o limite recebido em delivery.max_added_lines; quando o limite for 0 (desativado), considere que não há limite configurado e não proponha split por tamanho.
+{{if .ScopeShortcut}}
+- A tarefa está no atalho BOUNDED: um plano curto e proporcional ao fluxo existente é esperado e não deve ser recusado apenas por brevidade; avalie as demais rubricas normalmente.
+- Se o plano omitir complexidade estrutural que exija ARCHITECTURAL, emita em linha própria junto da revisão normal:
+  SCOPE_ESCALATE: <motivo>
+{{end}}
 
 Regras:
 - Não altere nenhum arquivo de código.

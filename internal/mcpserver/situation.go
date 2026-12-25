@@ -77,6 +77,7 @@ type situationTask struct {
 	BaseBranch               string                         `json:"base_branch,omitempty"`
 	StackParent              *pipeline.StackParentState     `json:"stack_parent,omitempty"`
 	Network                  *pipeline.NetworkState         `json:"network,omitempty"`
+	Scope                    *pipeline.ScopeState           `json:"scope,omitempty"`
 	RunID                    string                         `json:"run_id,omitempty"`
 	Gate                     string                         `json:"gate,omitempty"`
 	Reason                   string                         `json:"reason,omitempty"`
@@ -312,6 +313,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		BaseBranch:         task.BaseBranch,
 		StackParent:        task.StackParent,
 		Network:            task.Network,
+		Scope:              task.Scope,
 		RunID:              task.RunID,
 		DependsOn:          append([]string(nil), task.DependsOn...),
 		BlockedBy:          append([]string(nil), task.BlockedBy...),
@@ -337,6 +339,10 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 			if result.Network == nil {
 				result.Network = run.Network
+			}
+			if result.Scope == nil && run.Scope != nil {
+				scope := *run.Scope
+				result.Scope = &scope
 			}
 			if result.StackParent == nil {
 				result.StackParent = run.StackParent

@@ -679,7 +679,7 @@ func (p *Pipeline) failBaseSync(ctx context.Context, run *RunState, wt *worktree
 
 func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {
 	dir := p.runDir(run)
-	for i := range run.Stages {
+	for i := 0; i < len(run.Stages); i++ {
 		st := &run.Stages[i]
 		if st.Status == "done" {
 			continue
@@ -717,7 +717,7 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 		case "intake":
 			err = p.runIntakeStage(ctx, run, trace, budget, opts)
 		case "requirements":
-			err = p.runValidatedStage(ctx, run, trace, "requirements", "spec.md", "spec-validator", "spec", budget, opts)
+			err = p.runRequirementsStage(ctx, run, trace, budget, opts)
 		case "architect":
 			err = p.runValidatedStage(ctx, run, trace, "architect", "plan.md", "plan-validator", "plan", budget, opts)
 		case "implement":
@@ -737,6 +737,12 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 		}
 
 		if err != nil {
+			if errors.Is(err, errScopeEscalated) {
+				// O estado já foi resetado e persistido por escalateScope; recomeça
+				// o loop pelo primeiro estágio pendente (requirements).
+				i = -1
+				continue
+			}
 			if errors.Is(err, ErrPauseRequested) {
 				st.Status, st.Error, st.EndedAt = "pending", "", time.Time{}
 				p.save(run, dir)
@@ -820,6 +826,8 @@ func (p *Pipeline) runArtifactStage(ctx context.Context, run *RunState, trace te
 type intakeVerdict struct {
 	Decision    string
 	Risk        string
+	Scope       string
+	ScopeReason string
 	Questions   []string
 	Assumptions []string
 	Acceptance  []string
@@ -843,6 +851,14 @@ func parseIntake(text string) intakeVerdict {
 			verdict.Risk = cleanDecision(strings.TrimSpace(line[len("RISK:"):]))
 			currentSection = ""
 			currentIndex = -1
+			continue
+		}
+		if value, ok := controlLineValue(rawLine, "SCOPE_REASON"); ok {
+			verdict.ScopeReason = value
+			continue
+		}
+		if value, ok := controlLineValue(rawLine, "SCOPE"); ok {
+			verdict.Scope = cleanDecision(value)
 			continue
 		}
 		if strings.HasPrefix(line, "##") {
@@ -1026,6 +1042,7 @@ func (p *Pipeline) runIntakeStage(ctx context.Context, run *RunState, trace tele
 	p.writeAssumptions(run, append(append([]string{}, verdict.Assumptions...), verdict.Questions...))
 
 	risky := p.riskyLabels(run.Task.Labels)
+	p.classifyAndPersistScope(run, trace, verdict, risky)
 	riskHigh := strings.EqualFold(verdict.Risk, "HIGH") || len(risky) > 0
 	mode := p.Cfg.Workspace.GateModeFor("intake")
 	if mode == config.GateHuman || (mode == config.GatePolicy && riskHigh) {
@@ -1078,9 +1095,19 @@ func (p *Pipeline) runValidatedStage(ctx context.Context, run *RunState, trace t
 		if err := p.runArtifactStage(ctx, run, trace, stage, artifact, budget, feedback); err != nil {
 			return err
 		}
+		if stage == "architect" && ScopeShortcutActive(run) {
+			if reason, ok := parseScopeEscalate(p.readWork(run, "plan.md")); ok {
+				p.escalateScope(run, trace, reason, ScopeOriginPlan, "architect")
+				return errScopeEscalated
+			}
+		}
 		decision, err := p.runValidator(ctx, run, trace, stage, validator, budget)
 		if err != nil {
 			return err
+		}
+		if stage == "architect" && ScopeShortcutActive(run) && decision.ScopeEscalate {
+			p.escalateScope(run, trace, decision.ScopeEscalateReason, ScopeOriginPlanValidator, "architect")
+			return errScopeEscalated
 		}
 		if decision.Kind == validatorApproved {
 			return p.gate(ctx, run, gateName, trace, opts.AutoApprove)
@@ -1151,10 +1178,12 @@ type validatorPart struct {
 }
 
 type validatorDecision struct {
-	Kind     validatorDecisionKind
-	Blockers []string
-	Parts    []validatorPart
-	Estimate int
+	Kind                validatorDecisionKind
+	Blockers            []string
+	Parts               []validatorPart
+	Estimate            int
+	ScopeEscalate       bool
+	ScopeEscalateReason string
 }
 
 func normalizeValidatorLine(raw string) string {
@@ -1225,6 +1254,15 @@ func parseValidatorDecision(text string) validatorDecision {
 		if value, ok := validatorKeyValue(line, "DECISION"); ok {
 			decisionSeen = true
 			decisionValue = cleanDecision(value)
+			continue
+		}
+		if value, ok := controlLineValue(line, scopeEscalateKey); ok {
+			decision.ScopeEscalate = true
+			reason := strings.TrimSpace(value)
+			if reason == "" {
+				reason = scopeEscalateFallbackReason
+			}
+			decision.ScopeEscalateReason = reason
 			continue
 		}
 		if _, ok := validatorKeyValue(line, "BLOCKING"); ok {
@@ -2830,7 +2868,7 @@ func (p *Pipeline) engineFor(run *RunState, stage string) (string, string) {
 }
 
 func (p *Pipeline) promptData(run *RunState) prompts.Data {
-	return prompts.Data{
+	data := prompts.Data{
 		Task:           run.Task,
 		Repo:           run.Repo,
 		Worktree:       run.Worktree,
@@ -2853,7 +2891,13 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
 		MaxAddedLines:  p.Cfg.Delivery.MaxAddedLinesValue(),
+		ScopeShortcut:  ScopeShortcutActive(run),
 	}
+	if run.Scope != nil {
+		data.ScopeClass = run.Scope.Class
+		data.ScopeReason = run.Scope.Reason
+	}
+	return data
 }
 
 func (p *Pipeline) humanFeedback(run *RunState, stage string) string {

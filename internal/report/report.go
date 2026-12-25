@@ -66,6 +66,7 @@ type Task struct {
 	BaseBranch     string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
 	StackParent    *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
 	Network        *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
+	Scope          *pipeline.ScopeState           `json:"scope,omitempty" yaml:"scope,omitempty"`
 	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
 	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
 	DependsOn      []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
@@ -350,6 +351,10 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.BaseBranch = run.BaseBranch
 	row.StackParent = run.StackParent
 	row.Network = run.Network
+	if run.Scope != nil {
+		scope := *run.Scope
+		row.Scope = &scope
+	}
 	if row.Title == "" {
 		row.Title = run.Task.Title
 	}

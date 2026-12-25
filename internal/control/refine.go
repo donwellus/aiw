@@ -104,6 +104,21 @@ func PrepareRefine(cfg *config.Config, runID, target, feedback string) (*pipelin
 	run.Status = "paused"
 	run.Stage = stage
 	run.Error = ""
+	if target == TargetSpec && pipeline.ScopeShortcutActive(run) {
+		reason := "refine da spec em run BOUNDED"
+		run.Scope.Class = pipeline.ScopeArchitectural
+		run.Scope.Reason = reason
+		run.Scope.Origin = pipeline.ScopeOriginHuman
+		run.Scope.Escalated = true
+		pipeline.AppendRunEvent(cfg, run.ID, "scope.escalated", map[string]any{
+			"from":   pipeline.ScopeBounded,
+			"to":     pipeline.ScopeArchitectural,
+			"reason": reason,
+			"origin": pipeline.ScopeOriginHuman,
+			"stage":  "requirements",
+			"target": TargetSpec,
+		})
+	}
 	if err := pipeline.SaveRun(cfg, run); err != nil {
 		return nil, RefineResult{}, err
 	}

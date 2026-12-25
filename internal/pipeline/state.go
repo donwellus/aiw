@@ -156,6 +156,43 @@ type StackParentState struct {
 }
 
 const (
+	ScopeBounded       = "BOUNDED"
+	ScopeArchitectural = "ARCHITECTURAL"
+
+	ScopeModeClassify = "classify"
+	ScopeModeShortcut = "shortcut"
+
+	ScopeOriginIntake        = "intake"
+	ScopeOriginFallback      = "fallback"
+	ScopeOriginLabel         = "label"
+	ScopeOriginPlan          = "plan"
+	ScopeOriginPlanValidator = "plan-validator"
+	ScopeOriginHuman         = "human"
+)
+
+// ScopeState registra a classificação de escopo da tarefa no intake e
+// eventual promoção única para ARCHITECTURAL. Todos os campos são opcionais
+// para manter run.json antigos carregáveis.
+type ScopeState struct {
+	Class     string `json:"class,omitempty" yaml:"class,omitempty"`
+	Reason    string `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Origin    string `json:"origin,omitempty" yaml:"origin,omitempty"`
+	Mode      string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Escalated bool   `json:"escalated,omitempty" yaml:"escalated,omitempty"`
+}
+
+// ScopeShortcutActive indica se o caminho curto da BOUNDED está ativo no
+// estado persistido. Runs legadas (Scope nil), ARCHITECTURAL, classify ou já
+// escaladas seguem o caminho completo.
+func ScopeShortcutActive(run *RunState) bool {
+	return run != nil &&
+		run.Scope != nil &&
+		run.Scope.Mode == ScopeModeShortcut &&
+		run.Scope.Class == ScopeBounded &&
+		!run.Scope.Escalated
+}
+
+const (
 	ReviewStepReview  = "review"
 	ReviewStepCorrect = "correct"
 	ReviewStepTests   = "tests"
@@ -206,6 +243,7 @@ type RunState struct {
 	ReviewProgress     *ReviewProgressState `json:"review_progress,omitempty"`
 	Conflict           *ConflictState       `json:"conflict,omitempty"`
 	Network            *NetworkState        `json:"network,omitempty"`
+	Scope              *ScopeState          `json:"scope,omitempty"`
 	StackParent        *StackParentState    `json:"stack_parent,omitempty"`
 	Stacked            bool                 `json:"stacked,omitempty"`
 	StackRetargetBase  string               `json:"stack_retarget_base,omitempty"`

@@ -514,6 +514,26 @@ func (n NetworkConfig) JitterValue() float64 {
 type IntakeConfig struct {
 	RiskLabels          []string `yaml:"risk_labels"`
 	MinDescriptionChars int      `yaml:"min_description_chars"`
+	ScopeMode           string   `yaml:"scope_mode"`
+}
+
+const (
+	ScopeModeOff      = "off"
+	ScopeModeClassify = "classify"
+	ScopeModeShortcut = "shortcut"
+)
+
+// ScopeModeValue devolve o modo efetivo de classificação de escopo.
+// Configs construídas à mão (sem Normalize) tratam vazio/desconhecido como off.
+func (i IntakeConfig) ScopeModeValue() string {
+	switch strings.ToLower(strings.TrimSpace(i.ScopeMode)) {
+	case ScopeModeClassify:
+		return ScopeModeClassify
+	case ScopeModeShortcut:
+		return ScopeModeShortcut
+	default:
+		return ScopeModeOff
+	}
 }
 
 type StageConfig struct {
@@ -936,6 +956,16 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Intake.MinDescriptionChars == 0 {
 		c.Intake.MinDescriptionChars = 10
+	}
+	rawScopeMode := strings.TrimSpace(c.Intake.ScopeMode)
+	switch strings.ToLower(rawScopeMode) {
+	case "":
+		c.Intake.ScopeMode = ScopeModeOff
+	case ScopeModeOff, ScopeModeClassify, ScopeModeShortcut:
+		c.Intake.ScopeMode = strings.ToLower(rawScopeMode)
+	default:
+		c.Intake.ScopeMode = ScopeModeOff
+		c.addWarning(fmt.Sprintf("intake.scope_mode inválido %q (use off, classify ou shortcut); usando off", rawScopeMode))
 	}
 	if c.Delivery.Merge == "" {
 		c.Delivery.Merge = "manual"
@@ -1496,6 +1526,7 @@ network:
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]
   min_description_chars: 10
+  scope_mode: off      # off|classify|shortcut
 `
 
 func WriteDefault(root string, force bool) (string, error) {

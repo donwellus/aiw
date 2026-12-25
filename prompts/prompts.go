@@ -68,4 +68,7 @@ type Data struct {
 	TestLogTruncated  bool
 	TestLogShownBytes int
 	TestLogTotalBytes int
+	ScopeClass        string
+	ScopeReason       string
+	ScopeShortcut     bool
 }
