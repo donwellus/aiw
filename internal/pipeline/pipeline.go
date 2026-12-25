@@ -324,8 +324,36 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if run.Status == "paused" && run.Network != nil {
 		run.Network = nil
 	}
+	stacked := run.StackParent != nil || strings.TrimSpace(run.StackRetargetBase) != "" || run.StackSyncPending
 	if _, err := os.Stat(run.Worktree); err != nil {
+		if stacked && run.Status == "paused" && run.BranchSync != nil && run.BranchSync.Status == "failed" && !run.BranchSync.ManualRetryRequested {
+			run.BranchSync.ManualRetryRequested = true
+			_ = saveRun(run, dir)
+		}
 		return p.resumeWithoutWorktree(ctx, run, opts, dir)
+	}
+	if stacked && run.Status == "paused" && run.BranchSync != nil && run.BranchSync.Status == "failed" {
+		res, syncErr := p.SyncBranch(ctx, runID, SyncBranchOptions{
+			Strategy:         SyncBranchMerge,
+			StackPropagation: true,
+			Automatic:        false,
+			BudgetUSD:        opts.BudgetUSD,
+		})
+		if syncErr == nil && (res == nil || res.Result == "failed" || res.Result == "conflict" || res.Result == "skipped") {
+			msg := "sync de branch pendente"
+			if res != nil && res.Error != "" {
+				msg = res.Error
+			}
+			syncErr = errors.New(msg)
+		}
+		fresh, loadErr := LoadRun(p.Cfg, runID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		run = fresh
+		if syncErr != nil {
+			return p.result(run, "sync de branch pendente"), syncErr
+		}
 	}
 	run.Status = "running"
 	run.Error = ""

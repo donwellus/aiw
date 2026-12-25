@@ -406,10 +406,20 @@ aiw_operation_show {operation_id: "op-..."}
 ```
 
 Use `strategy=rebase` apenas com `force=true` (force-with-lease); `force` com
-`strategy=merge` é rejeitado. O sync atualiza `run.json` somente após push
-bem-sucedido, roda os testes antes do push e falha fechado em conflito,
-worktree ausente/suja, fetch/push com erro ou run não pausada (exceto quando o
-PR já está mergeado).
+`strategy=merge` é rejeitado. O sync roda os testes antes do push e falha
+fechado em conflito, worktree ausente/suja, fetch/push com erro ou run não
+pausada (exceto quando o PR já está mergeado). Em falha de teste/push/rede o
+`run.json` registra `branch_sync` (`status`, `stage`, `failure_kind`,
+`attempts`, `next_retry_at`, `last_error`, `expected_action`) e a run permanece
+`paused`; só testes verdes publicam a branch (sem push parcial). Falha de teste
+para o mesmo par `(from_head, to_commit)` não é repetida pelo sweep automático:
+liberam nova tentativa um commit novo na base ou na branch da run, ou um pedido
+explícito de `sync_branch`/`resume`. A resolução de conflito já paga é
+preservada e reutilizada no mesmo par sem chamar o engine de novo; novo par
+descarta a resolução antiga. Falhas transitórias respeitam backoff e o limite
+`network.max_retries`; o pulo do gate emite `branch.sync.skipped` uma vez por
+par. `result.result` pode ser `skipped` no caminho automático, e
+`run_show`/`situation` expõem `branch_sync` e `branch_sync_action`.
 
 ## Exemplo de conversa
 
@@ -604,6 +614,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
   Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
   push parcial; o daemon não reenfileira para o mesmo alvo.
+- **Gate e retry do sync de pilha**: o sweep compara `from_head` (head atual da
+  run) e `to_commit` (alvo atual da base). Falha de teste mantém a run `paused`
+  com `branch_sync.status=failed`, `stage=tests`, `last_error` e ação esperada;
+  o mesmo par não é reexecutado (`branch.sync.skipped` uma vez por par) até
+  commit novo na base/branch ou pedido explícito `sync_branch`/`resume`. Falhas
+  transitórias de rede/fetch/push têm backoff e limite `network.max_retries`. A
+  resolução de conflito preservada é reutilizada para o mesmo par sem nova
+  chamada ao engine e descartada quando os commits mudam; `situation`/`run_show`
+  mostram `branch_sync` e `branch_sync_action`. Conflito não resolvido continua
+  `needs_input`.
 
 ## Segurança
 
