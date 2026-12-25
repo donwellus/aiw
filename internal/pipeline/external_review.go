@@ -121,10 +121,16 @@ func (p *Pipeline) pendingExternalFeedback(run *RunState, feedback []source.Pull
 	for _, id := range state.Processed {
 		processed[id] = true
 	}
+	decided := make(map[string]bool, len(state.Decisions))
+	for _, decision := range state.Decisions {
+		if strings.TrimSpace(decision.ItemID) != "" {
+			decided[decision.ItemID] = true
+		}
+	}
 	allowlist := externalBotAllowlist(p.Cfg.Delivery.ExternalReviewBots)
 	pending := make([]source.PullRequestFeedback, 0, len(feedback))
 	for _, item := range feedback {
-		if processed[item.ID] || strings.TrimSpace(item.Body) == "" {
+		if processed[item.ID] || decided[item.ID] || strings.TrimSpace(item.Body) == "" {
 			continue
 		}
 		if externalFeedbackIsBot(item) && !allowlist[strings.ToLower(strings.TrimSpace(item.Author))] {
@@ -158,6 +164,12 @@ func externalBotLogin(login string) bool {
 }
 
 func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, budget float64) (externalReviewOutcome, error) {
+	if ActiveDecisionResume(run) {
+		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, decisionResumePendingReason(run))
+	}
+	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
+	}
 	queue := p.buildExternalQueue(run, request)
 	pending := queue.Items
 	if len(pending) == 0 {
@@ -323,10 +335,15 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 // externalCorrectionPrompt renderiza o prompt `external-correct` da rodada e
 // devolve o caminho do artefato append-only correspondente.
 func (p *Pipeline) externalCorrectionPrompt(run *RunState, round int, feedback string) (string, string, error) {
+	return p.externalCorrectionPromptRound(run, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "")
+}
+
+func (p *Pipeline) externalCorrectionPromptRound(run *RunState, round int, artifactName, feedback, humanDecisions string) (string, string, error) {
 	data := p.promptData(run)
 	data.ExternalFeedback = feedback
-	data.ExternalPath = p.workArtifact(run, fmt.Sprintf("external-review-round-%d.md", round))
+	data.ExternalPath = p.workArtifact(run, artifactName)
 	data.ExternalRound = round
+	data.HumanDecisions = humanDecisions
 	prompt, err := p.renderPrompt(run, "external-correct", data)
 	return prompt, data.ExternalPath, err
 }
@@ -339,7 +356,20 @@ func (p *Pipeline) runExternalCorrection(
 	feedback string,
 	budget float64,
 ) error {
-	prompt, artifactPath, err := p.externalCorrectionPrompt(run, round, feedback)
+	return p.runExternalCorrectionRound(ctx, run, trace, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "", budget)
+}
+
+func (p *Pipeline) runExternalCorrectionRound(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	artifactName string,
+	feedback string,
+	humanDecisions string,
+	budget float64,
+) error {
+	prompt, artifactPath, err := p.externalCorrectionPromptRound(run, round, artifactName, feedback, humanDecisions)
 	if err != nil {
 		return err
 	}
@@ -353,9 +383,9 @@ func (p *Pipeline) runExternalCorrection(
 			return statErr
 		}
 		if strings.TrimSpace(res.Output) == "" {
-			return fmt.Errorf("engine %s não gerou external-review-round-%d.md", engineName, round)
+			return fmt.Errorf("engine %s não gerou %s", engineName, artifactName)
 		}
-		p.writeWork(run, fmt.Sprintf("external-review-round-%d.md", round), res.Output+"\n")
+		p.writeWork(run, artifactName, res.Output+"\n")
 	}
 	return nil
 }

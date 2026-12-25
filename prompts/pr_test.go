@@ -7,7 +7,7 @@ import (
 
 func TestPromptNamesIncludePR(t *testing.T) {
 	names := Embedded().Names()
-	if len(names) != 13 {
+	if len(names) != 15 {
 		t.Fatalf("nomes = %v", names)
 	}
 	found := false

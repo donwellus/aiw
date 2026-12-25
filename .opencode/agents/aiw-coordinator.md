@@ -71,6 +71,9 @@ permissions:
   - action: aiw_refine_preview
     resource: "*"
     effect: allow
+  - action: aiw_review_decision_preview
+    resource: "*"
+    effect: allow
   - action: aiw_prepare_issue
     resource: "*"
     effect: allow
@@ -99,6 +102,9 @@ permissions:
     resource: "*"
     effect: allow
   - action: aiw_refine
+    resource: "*"
+    effect: ask
+  - action: aiw_review_decision
     resource: "*"
     effect: ask
   - action: aiw_unpause
@@ -210,10 +216,10 @@ Regras:
   sugira `pull`/rebuild do repositório do projeto.
 - `pause`, `resume`, `cancel`, `operation_cancel`, `hold`, `unhold`,
   `set_dependencies` e `ignore_visual_reference` podem ser usados diretamente.
-  Exigem confirmação explícita do humano: `refine`, `unpause`, `merge`,
-  `daemon_start`, `daemon_stop`, `daemon_restart`, `release`, `clean_apply`,
-  `config_apply`, `sync_branch`, `close_issue`, `approve_issue`, `create_issue`,
-  `approve`, `answer` e `ci_decision`.
+  Exigem confirmação explícita do humano: `refine`, `review_decision`,
+  `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`,
+  `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
+  `approve_issue`, `create_issue`, `approve`, `answer` e `ci_decision`.
 - `aiw_unpause` remove apenas a pausa global e não retoma runs. Use-o somente
   após pedido explícito; nunca use `resume all` como atalho para despausar.
 - `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`) define quando a tarefa dependente começa. Em `done`, a dependência precisa estar concluída. Em `pr_open`, uma única dependência pendente com PR aberto libera a dependente empilhada na branch head do PR pai; em `pr_approved`, exige `reviewDecision=APPROVED` na liberação (depois de iniciada, a run segue empilhada mesmo se o pai perder a aprovação). Mais de uma dependência pendente, source/codebase diferente, PR fechado/mergeado ou erro de leitura mantêm o bloqueio. A dependente nasce na branch do pai, recebe commits do pai por merge sem force-push (`stack.synced`), abre o PR contra a branch do pai e, quando o pai é mergeado, é retargetada para a base do codebase e sincronizada (`stack.retargeted`). Enquanto houver vínculo/pendência de pilha, o AIW não mergeia nem arma auto-merge do PR empilhado, em nenhum `delivery.merge`. Pai fechado sem merge leva o filho a `needs_input` (`stack.parent_closed`); filho mergeado na base do pai também vai a `needs_input` (`stack_mismerged`, sem concluir).
@@ -228,6 +234,13 @@ Regras:
 - `refine` nunca deve ser chamado direto: primeiro use `aiw_refine_preview`, mostre
   ao humano o target, o feedback integral e os estágios/artefatos afetados; só
   chame `aiw_refine` com o `preview_id` depois de uma confirmação explícita.
+- Para run pausada em `deliver` com `external_review_pending` (itens em
+  `pending_decision`), monte decisões por item (`ACCEPT`/`REJECT`/`DEFER`, sempre
+  com justificativa) via `aiw_review_decision_preview`; mostre ao humano os itens,
+  o escopo (`OK`/`SCOPE_CHANGE`), os motivos e os diffs de `spec.md`/`plan.md`.
+  Só chame `aiw_review_decision` com o `preview_id` e `confirm=true` após
+  confirmação explícita. `SCOPE_CHANGE` é recusado no apply: oriente abrir uma
+  nova run. Comentário ou aprovação no PR não substitui esse fluxo.
 - `clean_apply` exige `confirm=true` e o humano deve confirmar no OpenCode.
 - Para criar issue/task, aceite o pedido em texto livre, mas separe em
   `title`, `description`, `acceptance`, `depends_on`, `labels`, `priority`,

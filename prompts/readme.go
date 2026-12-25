@@ -34,7 +34,7 @@ não participa desta resolução nesta entrega.
 
 ## Nomes permitidos
 
-Somente estes 13 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
+Somente estes 15 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
 
 | Nome | Arquivo |
 |---|---|
@@ -49,6 +49,8 @@ Somente estes 13 nomes são reconhecidos (o arquivo correspondente é <nome>.md)
 | ci-correct | ci-correct.md |
 | conflict-correct | conflict-correct.md |
 | external-correct | external-correct.md |
+| review-decision-preview | review-decision-preview.md |
+| proportional-review | proportional-review.md |
 | pr | pr.md |
 | eval-judge | eval-judge.md |
 
@@ -70,7 +72,7 @@ de erro contém o caminho absoluto do arquivo e o motivo.
 
 ## Campos de prompts.Data
 
-Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
+Os 14 prompts de estágio recebem prompts.Data. Campos disponíveis:
 
 | Campo |
 |---|
@@ -102,6 +104,12 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.ExternalFeedback |
 | prompts.Data.ExternalPath |
 | prompts.Data.ExternalRound |
+| prompts.Data.HumanDecisions |
+| prompts.Data.ReviewDecisionFeedback |
+| prompts.Data.ProportionalDiff |
+| prompts.Data.ReviewDecisionSpec |
+| prompts.Data.ReviewDecisionPlan |
+| prompts.Data.AmendmentID |
 | prompts.Data.ConflictFiles |
 | prompts.Data.ConflictPath |
 | prompts.Data.ConflictRound |

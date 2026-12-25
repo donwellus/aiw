@@ -210,6 +210,19 @@ func (w *Worktree) Diff(ctx context.Context) (string, error) {
 	return git(ctx, w.Path, "diff", w.BaseCommit)
 }
 
+// DiffFrom devolve o diff unificado de ref até o worktree corrente, incluindo
+// alterações commitadas, não commitadas e untracked. O add -N apenas registra
+// intenção de adicionar para viabilizar o diff; não altera conteúdo.
+func (w *Worktree) DiffFrom(ctx context.Context, ref string) (string, error) {
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("ref vazia para DiffFrom")
+	}
+	if _, err := git(ctx, w.Path, "add", "-A", "-N"); err != nil {
+		return "", err
+	}
+	return git(ctx, w.Path, "diff", ref)
+}
+
 func (w *Worktree) Status(ctx context.Context) (string, error) {
 	return git(ctx, w.Path, "status", "--porcelain")
 }

@@ -115,6 +115,12 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   refine ou peça a um agente com permissão de edição.
 - `mcp__aiw__clean_apply` exige `confirm=true` e confirmação humana.
 
+## Decisão de review externo
+
+- Quando uma run estiver pausada em `deliver` com `external_review_pending`, mostre os itens pendentes e use `mcp__aiw__review_decision_preview` para montar decisões por item (`ACCEPT`, `REJECT` ou `DEFER`, sempre com justificativa). O preview persiste um ID, valida o feedback vivo do host e, havendo `ACCEPT`, gera diffs de `spec.md`/`plan.md` em diretório isolado sem alterar a run.
+- Mostre ao humano o escopo (`OK`/`SCOPE_CHANGE`), os motivos e os diffs. Só chame `mcp__aiw__review_decision` com o `preview_id` e `confirm=true` depois de confirmação explícita. `SCOPE_CHANGE` é recusado no apply: oriente abrir uma nova run.
+- Comentário ou resposta no PR não é decisão humana e não altera spec/plano. Enquanto houver `decision_resume` ativo, novas decisões são recusadas; em `proportional_blocked`/`correction_blocked`, use `mcp__aiw__resume` após confirmação para uma nova tentativa.
+
 ## Issues
 
 - Para criar issue/task, aceite o pedido em texto livre, mas separe em `title`,

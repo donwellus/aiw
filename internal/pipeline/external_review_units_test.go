@@ -622,8 +622,8 @@ func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
 	if loaded.ExternalReview.Rounds != 2 {
 		t.Fatalf("Rounds = %d; limite não pode resetar", loaded.ExternalReview.Rounds)
 	}
-	if len(reviewer.calls) != 4 {
-		t.Fatalf("chamadas = %d; esperado 4 (respostas repetidas são consequência aceita)", len(reviewer.calls))
+	if len(reviewer.calls) != 2 {
+		t.Fatalf("chamadas = %d; esperado 2 (pending_decision bloqueia nova passagem)", len(reviewer.calls))
 	}
 	if pending := p.pendingExternalFeedback(loaded, feedback); len(pending) != 2 {
 		t.Fatalf("pending = %+v; limite não pode esvaziar a fila", pending)
@@ -657,7 +657,7 @@ func TestExternalReviewLimitReplyPolicy(t *testing.T) {
 	}
 }
 
-func TestExternalReviewNoPendingClearsPendingDecision(t *testing.T) {
+func TestExternalReviewNoPendingKeepsPendingDecision(t *testing.T) {
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-no-pending", "auto_unless_conflict", 1, 3)
 	run.ExternalReview.PendingDecision = []string{"review:old"}
 	if err := SaveRun(cfg, run); err != nil {
@@ -665,21 +665,21 @@ func TestExternalReviewNoPendingClearsPendingDecision(t *testing.T) {
 	}
 
 	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{}, 0)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
 	}
-	if outcome.Handled {
-		t.Fatalf("outcome = %+v; sem feedback não deveria ser tratado", outcome)
+	if !outcome.Handled {
+		t.Fatalf("outcome = %+v; pendência de decisão deveria ser tratada", outcome)
 	}
-	if len(run.ExternalReview.PendingDecision) != 0 {
-		t.Fatalf("PendingDecision = %+v; esperado vazio", run.ExternalReview.PendingDecision)
+	if len(run.ExternalReview.PendingDecision) != 1 || run.ExternalReview.PendingDecision[0] != "review:old" {
+		t.Fatalf("PendingDecision = %+v; esperado intacto", run.ExternalReview.PendingDecision)
 	}
 	loaded, err := LoadRun(cfg, run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.ExternalReview.PendingDecision) != 0 {
-		t.Fatalf("PendingDecision persistido = %+v; esperado vazio", loaded.ExternalReview.PendingDecision)
+	if len(loaded.ExternalReview.PendingDecision) != 1 || loaded.ExternalReview.PendingDecision[0] != "review:old" {
+		t.Fatalf("PendingDecision persistido = %+v; esperado intacto", loaded.ExternalReview.PendingDecision)
 	}
 
 	t.Run("sem estado de review externo", func(t *testing.T) {

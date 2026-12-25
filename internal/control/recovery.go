@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/worktree"
@@ -87,6 +89,39 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 		}, nil)
 		if err != nil {
 			return enqueued, fmt.Errorf("enfileirando recuperação da run %s: %w", run.ID, err)
+		}
+		if ok {
+			enqueued++
+		}
+	}
+	return enqueued, nil
+}
+
+// EnqueueDecisionResumeRecoveries enfileira um resume único para runs pausadas
+// com decision_resume em fase recuperável (pending_correction/validating). Fases
+// bloqueadas exigem aiw resume explícito.
+func EnqueueDecisionResumeRecoveries(ctx context.Context, cfg *config.Config, store *state.Store, ops *OperationStore) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if pause.Active(cfg.DataDir()) || draining.Active(cfg.DataDir()) {
+		return 0, nil
+	}
+	enqueued := 0
+	for _, run := range loadRunsSorted(cfg) {
+		if err := ctx.Err(); err != nil {
+			return enqueued, err
+		}
+		if run == nil || run.Status != "paused" || run.ExternalReview == nil || run.ExternalReview.DecisionResume == nil {
+			continue
+		}
+		dr := run.ExternalReview.DecisionResume
+		if dr.Phase != pipeline.DecisionResumePhasePendingCorrection && dr.Phase != pipeline.DecisionResumePhaseValidating {
+			continue
+		}
+		_, ok, err := ops.EnqueueIfIdle(ActionResume, run.ID, map[string]any{"decision_resume": true}, nil)
+		if err != nil {
+			return enqueued, fmt.Errorf("enfileirando recuperação de decision_resume da run %s: %w", run.ID, err)
 		}
 		if ok {
 			enqueued++

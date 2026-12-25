@@ -69,6 +69,8 @@ var aiwWriteFlow = []string{
 	"aiw_refine",
 	"aiw_refine_preview",
 	"aiw_release",
+	"aiw_review_decision",
+	"aiw_review_decision_preview",
 	"aiw_resume",
 	"aiw_set_dependencies",
 	"aiw_sync_branch",
@@ -80,6 +82,7 @@ var coordinatorReadOnly = append(append([]string{}, planBuildReadOnly...),
 	"aiw_config_preview",
 	"aiw_clean_preview",
 	"aiw_refine_preview",
+	"aiw_review_decision_preview",
 	"aiw_prepare_issue",
 )
 
@@ -96,6 +99,7 @@ var coordinatorAllowWrites = []string{
 
 var coordinatorAsk = []string{
 	"aiw_refine",
+	"aiw_review_decision",
 	"aiw_unpause",
 	"aiw_merge",
 	"aiw_daemon_start",

@@ -339,6 +339,8 @@ func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[
 		return e.runRerun(ctx, operation)
 	case ActionRefine:
 		return e.runRefine(ctx, operation)
+	case ActionReviewDecision:
+		return e.runReviewDecision(ctx, operation)
 	case ActionMerge:
 		return e.runMerge(ctx, operation)
 	case ActionSyncBranch:
@@ -456,6 +458,59 @@ func (e *Executor) runRefine(ctx context.Context, operation *Operation) (map[str
 	}
 	if outcome.RunID == "" && runErr != nil {
 		return result, runErr
+	}
+	return result, nil
+}
+
+func (e *Executor) runReviewDecision(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if err := ValidateRunID(operation.RunID); err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	previewID, _ := operation.Args["preview_id"].(string)
+	p := e.newPipeline()
+	res, applyErr := p.ApplyReviewDecision(ctx, operation.RunID, previewID)
+	result := map[string]any{
+		"run_id":       operation.RunID,
+		"preview_id":   strings.TrimSpace(previewID),
+		"needs_resume": false,
+	}
+	if res != nil {
+		result["applied"] = res.Applied
+		result["already_applied"] = res.AlreadyApplied
+		result["preview_id"] = res.PreviewID
+		result["amendment_id"] = res.AmendmentID
+		result["scope"] = res.Scope
+		result["scope_reason"] = res.ScopeReason
+		result["pending_decision"] = res.PendingDecision
+		result["needs_resume"] = res.NeedsResume
+		result["decisions"] = res.Decisions
+	}
+	if applyErr != nil {
+		result["error"] = applyErr.Error()
+		return result, applyErr
+	}
+	if res != nil && res.NeedsResume {
+		outcome, runErr := e.runner.Resume(ctx, operation.RunID, e.options(operation.Args))
+		resumeResult := outcomeResult(outcome, runErr)
+		result["resume"] = resumeResult
+		if outcome.RunID != "" {
+			result["status"] = outcome.Status
+			result["stage"] = outcome.Stage
+		}
+		if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
+			e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
+			if runErr == nil {
+				runErr = recErr
+				resumeResult["error"] = recErr.Error()
+			}
+		}
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		if outcome.RunID == "" && runErr != nil {
+			return result, runErr
+		}
+		return result, nil
 	}
 	return result, nil
 }

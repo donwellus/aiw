@@ -23,13 +23,14 @@ const (
 	StatusFailed    = "failed"
 	StatusCanceled  = "canceled"
 
-	ActionResume       = "resume"
-	ActionResumeAll    = "resume_all"
-	ActionRerun        = "rerun"
-	ActionRefine       = "refine"
-	ActionMerge        = "merge"
-	ActionSyncBranch   = "sync_branch"
-	ActionDeliveryPoll = "delivery_poll"
+	ActionResume         = "resume"
+	ActionResumeAll      = "resume_all"
+	ActionRerun          = "rerun"
+	ActionRefine         = "refine"
+	ActionMerge          = "merge"
+	ActionSyncBranch     = "sync_branch"
+	ActionDeliveryPoll   = "delivery_poll"
+	ActionReviewDecision = "review_decision"
 )
 
 type Operation struct {
@@ -104,7 +105,7 @@ func newQueuedOperation(action, runID string, args map[string]any) *Operation {
 // validAction lista as ações de controle aceitas pela fila.
 func validAction(action string) bool {
 	switch action {
-	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionMerge, ActionSyncBranch, ActionDeliveryPoll:
+	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionMerge, ActionSyncBranch, ActionDeliveryPoll, ActionReviewDecision:
 		return true
 	default:
 		return false

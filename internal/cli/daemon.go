@@ -301,6 +301,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 						if drain.Draining() || pollCtx.Err() != nil {
 							return
 						}
+						if recovered, recoverErr := control.EnqueueDecisionResumeRecoveries(pollCtx, cfg, store, ops); recoverErr != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: recuperação de decisão de review: %v\n", recoverErr)
+						} else if recovered > 0 {
+							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] %d recuperação(ões) de decisão de review enfileirada(s)\n", recovered)
+						}
 						n, err := control.EnqueueDeliveryPolls(pollCtx, cfg, store, ops, time.Now().UTC())
 						if err != nil {
 							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: passagem de delivery: %v\n", err)
@@ -477,6 +482,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				}
 				idleLogged = false
 				pool.SetPaused(false)
+				if recovered, recoverErr := control.EnqueueDecisionResumeRecoveries(ctx, cfg, store, ops); recoverErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: recuperação de decisão de review: %v\n", recoverErr)
+				} else if recovered > 0 {
+					fmt.Fprintf(logOut, "[daemon] %d recuperação(ões) de decisão de review enfileirada(s)\n", recovered)
+				}
 				if recovered, recoverErr := control.EnqueueBaseRecoveries(ctx, cfg, store, ops); recoverErr != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: recuperação de base: %v\n", recoverErr)
 				} else if recovered > 0 {
