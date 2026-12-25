@@ -371,7 +371,11 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	if err := wt.AlignSubmodules(ctx, conflicts...); err != nil {
 		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
-	if err := wt.CommitMerge(ctx, conflicts...); err != nil {
+	if strings.TrimSpace(state.BaseMergeSHA) != "" {
+		if err := wt.CommitBaseMerge(ctx, state.BaseMergeSHA); err != nil {
+			return failAfterReset(p, ctx, wt, oldHead, err, onFail)
+		}
+	} else if err := wt.CommitMerge(ctx, conflicts...); err != nil {
 		return failAfterReset(p, ctx, wt, oldHead, err, onFail)
 	}
 	if err := wt.RequireClean(ctx); err != nil {

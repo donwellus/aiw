@@ -103,10 +103,41 @@ type PRJSONRetryState struct {
 	Attempted bool `json:"attempted,omitempty"`
 }
 
+type ExternalSyncCommit struct {
+	SHA     string   `json:"sha"`
+	Author  string   `json:"author,omitempty"`
+	Email   string   `json:"email,omitempty"`
+	Login   string   `json:"login,omitempty"`
+	Subject string   `json:"subject,omitempty"`
+	Files   []string `json:"files,omitempty"`
+	Base    bool     `json:"base,omitempty"`
+}
+
+type ExternalSyncState struct {
+	Status           string               `json:"status,omitempty"`
+	Strategy         string               `json:"strategy,omitempty"`
+	OldHead          string               `json:"old_head,omitempty"`
+	NewHead          string               `json:"new_head,omitempty"`
+	RemoteHead       string               `json:"remote_head,omitempty"`
+	ReasonCode       string               `json:"reason_code,omitempty"`
+	Reason           string               `json:"reason,omitempty"`
+	Decision         string               `json:"decision,omitempty"`
+	AnalysisMode     string               `json:"analysis_mode,omitempty"`
+	Summary          string               `json:"summary,omitempty"`
+	Commits          []ExternalSyncCommit `json:"commits,omitempty"`
+	Artifact         string               `json:"artifact,omitempty"`
+	Attempts         int                  `json:"attempts,omitempty"`
+	Files            []string             `json:"files,omitempty"`
+	ConflictFiles    []string             `json:"conflict_files,omitempty"`
+	TestsInvalidated bool                 `json:"tests_invalidated,omitempty"`
+	UpdatedAt        time.Time            `json:"updated_at,omitempty"`
+}
+
 type ConflictState struct {
 	Attempts     int       `json:"attempts,omitempty"`
 	BaseRef      string    `json:"base_ref,omitempty"`
 	BaseCommit   string    `json:"base_commit,omitempty"`
+	BaseMergeSHA string    `json:"base_merge_sha,omitempty"`
 	Files        []string  `json:"files,omitempty"`
 	Status       string    `json:"status,omitempty"`
 	LastError    string    `json:"last_error,omitempty"`
@@ -330,6 +361,7 @@ type RunState struct {
 	Delivery            *DeliveryState       `json:"delivery,omitempty"`
 	DeliverySize        *DeliverySizeState   `json:"delivery_size,omitempty"`
 	ExternalReview      *ExternalReviewState `json:"external_review,omitempty"`
+	ExternalSync        *ExternalSyncState   `json:"external_sync,omitempty"`
 	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
 	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
 	Conflict            *ConflictState       `json:"conflict,omitempty"`

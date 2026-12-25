@@ -21,6 +21,7 @@ import (
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	hostgithub "github.com/donwellus/aiw/internal/host/github"
 	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/process"
@@ -111,6 +112,16 @@ type Pipeline struct {
 	// editPRBaseFn é seam de teste do `gh pr edit --base`; nil = implementação
 	// default via exec.CommandContext.
 	editPRBaseFn func(ctx context.Context, dir, prURL, base string) error
+	// externalSyncGH é seam de teste do `gh api` da análise de commits
+	// externos; nil = ExecRunner("gh") do PATH.
+	externalSyncGH hostgithub.Runner
+}
+
+func (p *Pipeline) ghRunner() hostgithub.Runner {
+	if p != nil && p.externalSyncGH != nil {
+		return p.externalSyncGH
+	}
+	return hostgithub.ExecRunner("gh")
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -472,7 +483,13 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 	ctx, envErr := p.prepareExecutionEnv(ctx, run)
 	runErr = envErr
 	if runErr == nil {
-		runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+		if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncResume, nil); absorbErr != nil {
+			runErr = absorbErr
+		} else if outcome.Deferred && run.Stage != "deliver" {
+			runErr = p.pendingForExternalOutcome(outcome, nil)
+		} else {
+			runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+		}
 	}
 	if runErr == nil {
 		runErr = p.execute(ctx, run, trace, opts, budget)
@@ -666,11 +683,12 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 			}
 		}
 		conflict := &ConflictState{
-			Attempts:   base.Attempts,
-			RoundSeq:   p.conflictRoundSeqForCurrentAttempt(run, base.Attempts),
-			BaseRef:    baseRef,
-			BaseCommit: result.NewBase,
-			Files:      append([]string(nil), result.Conflicts...),
+			Attempts:     base.Attempts,
+			RoundSeq:     p.conflictRoundSeqForCurrentAttempt(run, base.Attempts),
+			BaseRef:      baseRef,
+			BaseCommit:   result.NewBase,
+			BaseMergeSHA: result.NewBase,
+			Files:        append([]string(nil), result.Conflicts...),
 		}
 		handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, result.Conflicts, conflict, budget, func(err error) (bool, error) {
 			return p.failBaseSync(ctx, run, wt, base, oldHead, err)
@@ -2043,6 +2061,11 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	span := trace.Span("stage.deliver", map[string]any{"branch": run.Branch})
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 
+	if _, err := p.absorbExternalHead(ctx, run, trace, externalSyncDeliver, wt); err != nil {
+		span.End(nil, err)
+		return err
+	}
+
 	diff, err := p.snapshotDiff(run)
 	if err != nil {
 		span.End(nil, err)
@@ -2105,6 +2128,16 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 			err := errors.New("commit não criado: nenhuma alteração")
 			span.End(nil, err)
 			return err
+		}
+		outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncDeliver, wt)
+		if absorbErr != nil {
+			span.End(nil, absorbErr)
+			return absorbErr
+		}
+		if outcome.Deferred {
+			pendingErr := p.pendingForExternalOutcome(outcome, nil)
+			span.End(nil, pendingErr)
+			return pendingErr
 		}
 	}
 
@@ -2202,18 +2235,23 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
 	}
-	deadline := time.Now().Add(timeout)
 	reviewer, err := p.externalReviewer(ctx, run)
 	if err != nil {
 		return err
 	}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+		return absorbErr
+	} else if outcome.Deferred {
+		return p.pendingForExternalOutcome(outcome, nil)
+	}
+	deadline := time.Now().Add(timeout)
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),
 		URL:        run.PRURL,
 		Branch:     run.Branch,
 		TaskID:     run.Task.ExternalID,
 	}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	provider := p.checkProvider()
 	seenHeads := map[string]bool{}
 	p.transitionDeliveryState(run, DeliveryTransition{
@@ -2223,6 +2261,11 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 
 retry:
 	for {
+		if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+			return absorbErr
+		} else if outcome.Deferred {
+			return p.pendingForExternalOutcome(outcome, nil)
+		}
 		status, err := provider.Checks(ctx, run)
 		if err != nil {
 			return err
@@ -2306,7 +2349,7 @@ retry:
 		if run.CIFix != nil {
 			currentHead = strings.TrimSpace(run.CIFix.LastHead)
 		}
-		if staleHead(status, currentHead) {
+		if staleHead(status, currentHead) || p.statusChecksStaleForHead(status, currentHead) {
 			status.Mergeable = "UNKNOWN"
 			p.transitionDeliveryState(run, DeliveryTransition{
 				Status: DeliveryStatusWaitingCI,
@@ -2501,6 +2544,13 @@ retry:
 	if err != nil {
 		return err
 	}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+		release()
+		return absorbErr
+	} else if outcome.Deferred {
+		release()
+		return p.pendingForExternalOutcome(outcome, nil)
+	}
 	status, err := provider.Checks(ctx, run)
 	if err != nil {
 		release()
@@ -2529,11 +2579,11 @@ retry:
 	if run.CIFix != nil {
 		currentHead = strings.TrimSpace(run.CIFix.LastHead)
 	}
-	if staleHead(status, currentHead) {
+	if staleHead(status, currentHead) || p.statusChecksStaleForHead(status, currentHead) {
 		status.Mergeable = "UNKNOWN"
 	}
 	ready, _, reason := p.evaluatePRStatus(status)
-	if reason != "" || !ready {
+	if reason != "" || !ready || p.ensurePublishedHeadForMerge(ctx, run, status) != nil {
 		release()
 		p.transitionDeliveryState(run, DeliveryTransition{
 			Status: DeliveryStatusWaitingCI,
@@ -2545,6 +2595,30 @@ retry:
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timeout aguardando PR %s", ErrDeliveryPending, run.PRURL)
+		}
+		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+			return err
+		}
+		goto retry
+	}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+		release()
+		return absorbErr
+	} else if outcome.Deferred {
+		release()
+		return p.pendingForExternalOutcome(outcome, nil)
+	} else if outcome.Changed {
+		release()
+		goto retry
+	}
+	if err := p.ensurePublishedHeadForMerge(ctx, run, status); err != nil {
+		release()
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: "aguardando head publicado para merge",
+		})
+		if time.Now().After(deadline) {
+			return err
 		}
 		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
 			return err
@@ -2612,6 +2686,12 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge"})
 	defer trace.End(map[string]any{"run_id": run.ID, "pr_url": run.PRURL}, nil)
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncMergePR, wt); absorbErr != nil {
+		return absorbErr
+	} else if outcome.Deferred {
+		return p.pendingForExternalOutcome(outcome, nil)
+	}
 
 	switch p.mergeMode() {
 	case MergeModeAuto:
@@ -3321,7 +3401,59 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		}
 		data.ScopeAmendments = amendments
 	}
+	if run.ExternalSync != nil && run.ExternalSync.Decision == externalSyncDecisionAbsorb {
+		data.ExternalCommitsSummary = formatExternalCommitsSummary(run.ExternalSync)
+		artifact := strings.TrimSpace(run.ExternalSync.Artifact)
+		if artifact == "" {
+			if _, err := os.Stat(p.workArtifact(run, "external-sync.md")); err == nil {
+				artifact = p.workArtifact(run, "external-sync.md")
+			}
+		}
+		if artifact != "" {
+			data.ExternalSyncPath = artifact
+		}
+	}
 	return data
+}
+
+// formatExternalCommitsSummary produz o resumo determinístico dos commits
+// externos absorvidos para os prompts das etapas seguintes.
+func formatExternalCommitsSummary(st *ExternalSyncState) string {
+	if st == nil || st.Decision != externalSyncDecisionAbsorb {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Commits externos absorvidos (%d):\n", len(st.Commits))
+	for _, c := range st.Commits {
+		b.WriteString("- ")
+		b.WriteString(c.SHA)
+		if c.Author != "" {
+			b.WriteString(" ")
+			b.WriteString(c.Author)
+		}
+		if c.Email != "" {
+			b.WriteString(" <" + c.Email + ">")
+		}
+		if c.Login != "" {
+			b.WriteString(" (@" + c.Login + ")")
+		}
+		if c.Base {
+			b.WriteString(" [base]")
+		}
+		if c.Subject != "" {
+			b.WriteString(": " + c.Subject)
+		}
+		b.WriteString("\n")
+	}
+	if strings.TrimSpace(st.Summary) != "" {
+		b.WriteString("Resumo: " + st.Summary + "\n")
+	}
+	artifact := ".aiw-run/external-sync.md"
+	if strings.TrimSpace(st.Artifact) != "" {
+		artifact = ".aiw-run/external-sync.md"
+	}
+	b.WriteString("Artefato: " + artifact + "\n")
+	return b.String()
 }
 
 func (p *Pipeline) humanFeedback(run *RunState, stage string) string {

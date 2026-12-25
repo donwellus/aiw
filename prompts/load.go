@@ -35,6 +35,7 @@ var allowlist = []string{
 	"ci-correct",
 	"conflict-correct",
 	"external-correct",
+	"external-sync",
 	"pr",
 	"eval-judge",
 }

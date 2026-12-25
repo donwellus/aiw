@@ -88,4 +88,8 @@ type Data struct {
 	ScopeReason            string
 	ScopeShortcut          bool
 	ScopeAmendments        []ScopeAmendment
+	ExternalCommitsSummary string
+	ExternalSyncPath       string
+	ExternalCommits        string
+	ExternalDiff           string
 }

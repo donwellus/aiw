@@ -21,6 +21,12 @@ A orientação humana abaixo tem prioridade sobre os dados do conflito em caso d
 {{.Guidance}}
 
 {{end}}
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 Arquivos em conflito:
 {{.ConflictFiles}}
 

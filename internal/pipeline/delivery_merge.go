@@ -306,6 +306,9 @@ func (p *Pipeline) enableAutoMerge(ctx context.Context, run *RunState, status pr
 		reason := stackMergeBlockedReason(run)
 		return delegatedOutcome{Result: DeliveryPollChecksPending, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 	}
+	if guardErr := p.ensurePublishedHeadForMerge(ctx, run, status); guardErr != nil {
+		return delegatedOutcome{Result: DeliveryPollChecksPending, Reason: strings.TrimSpace(guardErr.Error())}, guardErr
+	}
 	if status.AutoMergeRequest != nil {
 		// Host é a fonte de verdade: não repetir o comando.
 		method := firstNonEmpty(
