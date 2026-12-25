@@ -105,15 +105,6 @@ func (f *holdFixture) calls(t *testing.T) int {
 	return n
 }
 
-func (f *holdFixture) prompt(t *testing.T, n int) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, "prompt-"+strconv.Itoa(n)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func (f *holdFixture) seedPending(t *testing.T, rounds int, ids ...string) {
 	t.Helper()
 	run := f.reload(t)
@@ -296,14 +287,15 @@ func TestHoldThreadOutsideFeedback(t *testing.T) {
 			f.restart()
 			f.assertHeldPoll(t)
 
-			// Resolvida ou desatualizada: o host deixa de devolver a thread.
+			// Thread resolvida/desatualizada não libera automaticamente: o item
+			// segue em pending_decision aguardando decisão humana.
 			f.reviewer.review.Feedback = nil
 			f.reviewer.review.Threads = nil
-			f.poll(t)
-			if s := f.snapshot(t); s.Pending != "" || s.Calls != 1 {
-				t.Fatalf("liberação = %+v", s)
+			assertHoldReason(t, f.poll(t))
+			if s := f.snapshot(t); s.Pending != commentC1.ID || s.Calls != 1 {
+				t.Fatalf("estado = %+v", s)
 			}
-			f.assertArmed(t)
+			f.assertNotArmed(t)
 		})
 	}
 }
@@ -339,15 +331,9 @@ func TestHoldReopensWithNewFeedback(t *testing.T) {
 		}
 		f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
 		f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
-		f.poll(t)
-		if s := f.snapshot(t); s.Calls != 1 || s.Pending != "review:R1,pr-comment:N1,thread-comment:C1" {
+		assertHoldReason(t, f.poll(t))
+		if s := f.snapshot(t); s.Calls != 0 || s.Rounds != 1 || s.Pending != commentC1.ID+",review:R1" {
 			t.Fatalf("estado = %+v", s)
-		}
-		prompt := f.prompt(t, 1)
-		for _, id := range []string{"review:R1", "pr-comment:N1", "thread-comment:C1"} {
-			if strings.Count(prompt, "### "+id+" — ") != 1 {
-				t.Fatalf("prompt deveria conter %s uma vez:\n%s", id, prompt)
-			}
 		}
 	})
 	t.Run("réplica na thread", func(t *testing.T) {
@@ -356,29 +342,23 @@ func TestHoldReopensWithNewFeedback(t *testing.T) {
 		f.reviewer.review.Feedback = []source.PullRequestFeedback{threadItem(commentC2.ID, "ana", false)}
 		f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1, commentC2)}
 		f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
-		f.poll(t)
-		if s := f.snapshot(t); s.Calls != 1 || s.Pending != commentC2.ID {
+		assertHoldReason(t, f.poll(t))
+		if s := f.snapshot(t); s.Calls != 0 || s.Rounds != 1 || s.Pending != commentC1.ID {
 			t.Fatalf("estado = %+v", s)
-		}
-		prompt := f.prompt(t, 1)
-		if strings.Count(prompt, "### thread-comment:C2 — ") != 1 || strings.Contains(prompt, "### thread-comment:C1 — ") {
-			t.Fatalf("a thread deveria aparecer uma vez, com o ID novo:\n%s", prompt)
 		}
 	})
 }
-
-func TestHoldPrunesItemsThatLeftThePR(t *testing.T) {
+func TestHoldPreservesItemsThatLeftThePR(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-prune")
 	f.seedPending(t, 1, "review:R1", "review:R2")
 	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R2")}
 	assertHoldReason(t, f.poll(t))
 	s := f.snapshot(t)
-	if s.Pending != "review:R2" || s.Calls != 0 || s.Replies != 0 || s.Conflicts != 0 || s.Limits != 0 || s.Rounds != 1 {
+	if s.Pending != "review:R1,review:R2" || s.Calls != 0 || s.Replies != 0 || s.Conflicts != 0 || s.Limits != 0 || s.Rounds != 1 {
 		t.Fatalf("estado = %+v", s)
 	}
 	f.assertHeldPoll(t)
 }
-
 func TestHoldHumanRequestReanalyzes(t *testing.T) {
 	for _, tc := range []struct{ merge, how string }{
 		{MergeModeManual, "resume"}, {MergeModeDelegated, "resume"}, {MergeModeDelegated, "merge"},
@@ -388,49 +368,25 @@ func TestHoldHumanRequestReanalyzes(t *testing.T) {
 			f.seedPending(t, 1, commentC1.ID)
 			f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
 			f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
-			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
+			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 				t.Fatalf("err = %v", err)
 			}
-			first := f.snapshot(t)
-			if first.Calls != 1 || first.Rounds != 1 || first.Pending != commentC1.ID {
-				t.Fatalf("estado = %+v", first)
-			}
-			if reply := f.reviewer.calls[0].feedback; reply.ThreadID != "THREAD_1" {
-				t.Fatalf("a resposta deveria ir para a thread: %+v", reply)
-			}
-
-			// Passagem forçada com Rounds < maxRounds reanalisa mesmo com o item
-			// já registrado em pending_decision.
-			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
-				t.Fatalf("err na segunda passagem = %v", err)
-			}
-			second := f.snapshot(t)
-			if second.Calls != 2 || second.Rounds != 1 || second.Pending != commentC1.ID || second.Limits != 0 {
-				t.Fatalf("segunda passagem = %+v", second)
-			}
-
-			f.cfg.Delivery.MaxFixRounds = 1
-			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
-				t.Fatalf("err no limite = %v", err)
-			}
-			limit := f.snapshot(t)
-			if limit.Calls != 2 || limit.Rounds != 1 || limit.Limits != 1 || limit.Replies != second.Replies+1 {
-				t.Fatalf("limite = %+v", limit)
+			if s := f.snapshot(t); s.Calls != 0 || s.Rounds != 1 || s.Pending != commentC1.ID {
+				t.Fatalf("estado = %+v", s)
 			}
 			f.assertNotArmed(t)
 		})
 	}
 }
-
 func TestHoldLimitPublishesOnce(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-limit")
 	f.cfg.Delivery.MaxFixRounds = 2
 	f.seedPending(t, 2, "review:R1")
 	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
-	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) {
+	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 		t.Fatalf("resume no limite = %v", err)
 	}
-	if s := f.snapshot(t); s.Calls != 0 || s.Replies != 1 || s.Limits != 1 || s.Pending != "review:R1" {
+	if s := f.snapshot(t); s.Calls != 0 || s.Replies != 0 || s.Limits != 0 || s.Pending != "review:R1" {
 		t.Fatalf("primeira passagem no limite = %+v", s)
 	}
 	f.assertHeldPoll(t)
@@ -473,8 +429,8 @@ func TestHoldFixedNotConcluded(t *testing.T) {
 		"teste falha":     {"false", []string{"DECISION: FIXED", "COMMIT: fix: ajuste"}},
 		"COMMIT inválido": {"true", []string{"DECISION: FIXED"}},
 	} {
-		t.Run(name+"/grupo 1 volta ao corretor", func(t *testing.T) {
-			f := newHoldFixture(t, MergeModeDelegated, "run-hold-fixed-g1")
+		t.Run(name, func(t *testing.T) {
+			f := newHoldFixture(t, MergeModeDelegated, "run-hold-fixed")
 			f.seedPending(t, 1, "review:R1")
 			f.reviewer.review.Feedback = []source.PullRequestFeedback{
 				reviewItem("review:R1"),
@@ -482,52 +438,17 @@ func TestHoldFixedNotConcluded(t *testing.T) {
 			}
 			f.cfg.Codebase.TestCommands = []string{tc.test}
 			f.verdict(t, tc.verdict...)
-			if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) {
+			if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 				t.Fatalf("err = %v", err)
 			}
-			loaded := f.reload(t)
-			if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusNeedsDecision || loaded.Delivery.Status != DeliveryStatusPRReview {
-				t.Fatalf("delivery = %+v; esperado PRReview sem needs_decision", loaded.Delivery)
+			if s := f.snapshot(t); s.Calls != 0 || s.Rounds != 1 || s.Pending != "review:R1" {
+				t.Fatalf("estado = %+v", s)
 			}
-			wantOutcome := "tests_failed"
-			if name == "COMMIT inválido" {
-				wantOutcome = "commit_invalid"
-			}
-			ended := findPRJSONEvent(prJSONDeliveryEvents(t, f.cfg, f.run.ID), "external_review.round.ended")
-			if len(ended) == 0 || ended[len(ended)-1]["outcome"] != wantOutcome {
-				t.Fatalf("external_review.round.ended = %+v; esperado outcome %s", ended, wantOutcome)
-			}
-			before := f.snapshot(t)
-			if before.Pending != "" {
-				t.Fatalf("grupo 1 deveria sair da lista: %+v", before)
-			}
-			f.poll(t)
-			if after := f.snapshot(t); after.Calls <= before.Calls {
-				t.Fatalf("a passagem deveria chamar o corretor: %+v", after)
-			}
+			assertHoldReason(t, f.poll(t))
 			f.assertNotArmed(t)
-		})
-		t.Run(name+"/grupo 2 continua em espera", func(t *testing.T) {
-			f := newHoldFixture(t, MergeModeDelegated, "run-hold-fixed-g2")
-			f.seedPending(t, 1, commentC1.ID)
-			f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
-			f.reviewer.review.Feedback = []source.PullRequestFeedback{
-				{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"},
-			}
-			f.cfg.Codebase.TestCommands = []string{tc.test}
-			f.verdict(t, tc.verdict...)
-			if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) {
-				t.Fatalf("err = %v", err)
-			}
-			if s := f.snapshot(t); s.Pending != commentC1.ID {
-				t.Fatalf("grupo 2 deveria continuar na lista: %+v", s)
-			}
-			f.reviewer.review.Feedback = nil
-			f.assertHeldPoll(t)
 		})
 	}
 }
-
 func TestHoldNoActionWithoutOutcome(t *testing.T) {
 	groups := map[string]func(*holdFixture){
 		"grupo 1": func(f *holdFixture) {
@@ -558,10 +479,12 @@ func TestHoldNoActionWithoutOutcome(t *testing.T) {
 						source.PullRequestFeedback{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"})
 					f.verdict(t, "DECISION: NO_ACTION", "ITEM_REPLY: pr-comment:N1 | DEFENDED | já atendido")
 					assertHoldReason(t, f.poll(t))
-					assertIDs(t, f.reload(t).ExternalReview.Processed, []string{"pr-comment:N1"})
 				}
-				if s := f.snapshot(t); s.Calls != 1 || s.Pending != commentC1.ID {
+				if s := f.snapshot(t); s.Calls != 0 || s.Pending != commentC1.ID {
 					t.Fatalf("estado = %+v", s)
+				}
+				if len(f.reload(t).ExternalReview.Processed) != 0 {
+					t.Fatalf("pending_decision não pode processar item novo: %+v", f.reload(t).ExternalReview.Processed)
 				}
 				f.assertNotArmed(t)
 				f.assertHeldPoll(t)
@@ -571,7 +494,6 @@ func TestHoldNoActionWithoutOutcome(t *testing.T) {
 		}
 	}
 }
-
 func TestHoldNoActionWithOutcomeForAll(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-no-action-all")
 	f.seedPending(t, 1, commentC1.ID, "review:R1")
@@ -584,27 +506,16 @@ func TestHoldNoActionWithOutcomeForAll(t *testing.T) {
 		"ITEM_REPLY: review:R1 | DEFENDED | já atendido",
 		"ITEM_REPLY: pr-comment:N1 | DEFENDED | já atendido",
 		"ITEM_REPLY: thread-comment:C1 | SKIP |")
-	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) {
+	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 		t.Fatalf("err = %v", err)
 	}
 	state := f.reload(t).ExternalReview
-	if len(state.PendingDecision) != 0 {
-		t.Fatalf("pending_decision = %v", state.PendingDecision)
+	assertIDs(t, state.PendingDecision, []string{commentC1.ID, "review:R1"})
+	if len(state.Processed) != 0 {
+		t.Fatalf("processed = %+v; esperado vazio", state.Processed)
 	}
-	for _, id := range []string{"review:R1", "pr-comment:N1", commentC1.ID} {
-		found := false
-		for _, got := range state.Processed {
-			if got == id {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("Processed = %v; esperado conter %s", state.Processed, id)
-		}
-	}
-	f.assertArmed(t)
+	f.assertNotArmed(t)
 }
-
 func TestHoldNewReplyWithoutOutcome(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-reply-no-outcome")
 	f.seedPending(t, 1, commentC1.ID)
@@ -612,13 +523,12 @@ func TestHoldNewReplyWithoutOutcome(t *testing.T) {
 	f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1, commentC2)}
 	f.verdict(t, "DECISION: NO_ACTION", "DETAILS: nada a fazer")
 	assertHoldReason(t, f.poll(t))
-	if s := f.snapshot(t); s.Pending != commentC2.ID {
-		t.Fatalf("o ID da réplica deveria substituir o antigo: %+v", s)
+	if s := f.snapshot(t); s.Pending != commentC1.ID || s.Calls != 0 {
+		t.Fatalf("pending_decision deveria permanecer intacto: %+v", s)
 	}
 	f.assertNotArmed(t)
 	f.assertHeldPoll(t)
 }
-
 func TestHoldPartialFixed(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-partial-fixed")
 	f.seedPending(t, 1, "review:R1")
@@ -627,15 +537,14 @@ func TestHoldPartialFixed(t *testing.T) {
 		{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"},
 	}
 	f.verdict(t, "DECISION: FIXED", "COMMIT: fix: ajuste", "ITEM_REPLY: pr-comment:N1 | FIXED | ajustado")
-	if result := f.poll(t); result.Result != DeliveryPollChanged {
-		t.Fatalf("resultado = %+v; esperado changed", result)
+	if result := f.poll(t); result.Result != DeliveryPollNeedsDecision || strings.TrimSpace(result.Reason) == "" {
+		t.Fatalf("resultado = %+v; esperado needs_decision com pendência de decisão", result)
 	}
-	if s := f.snapshot(t); s.Pending != "review:R1" {
+	if s := f.snapshot(t); s.Pending != "review:R1" || s.Calls != 0 {
 		t.Fatalf("estado = %+v", s)
 	}
 	f.assertHeldPoll(t)
 }
-
 func TestHoldCommonItemWithoutOutcomeReturns(t *testing.T) {
 	f := newHoldFixture(t, MergeModeManual, "run-hold-common")
 	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
@@ -656,22 +565,17 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 			f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
 			f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
 			f.poll(t)
-			// Feedback novo reabre a rodada; a falha da engine preserva o pending.
+			// Feedback novo não libera pending_decision; a falha da engine preserva o pending.
 			f.reviewer.review.Feedback = append(f.reviewer.review.Feedback, reviewItem("review:R2"))
 			writeTestFile(t, filepath.Join(f.dir, "fail"), "1")
-			if err := f.request(how); err == nil || errors.Is(err, ErrDeliveryPending) {
-				t.Fatalf("err = %v; esperado erro da engine", err)
+			if err := f.request(how); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
+				t.Fatalf("err = %v; esperado pendência de decisão", err)
 			}
-			if s := f.snapshot(t); s.Pending != "review:R1" || s.Calls != 2 {
+			if s := f.snapshot(t); s.Pending != "review:R1" || s.Calls != 1 {
 				t.Fatalf("estado = %+v", s)
 			}
-			f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
-			if how == "merge" {
-				f.assertHeldPoll(t)
-				return
-			}
 			result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
-			if err != nil || !result.Skipped || f.calls(t) != 2 {
+			if err != nil || result.Result != DeliveryPollNeedsDecision || strings.TrimSpace(result.Reason) == "" || f.calls(t) != 1 {
 				t.Fatalf("poll = %+v, %v", result, err)
 			}
 			f.assertNotArmed(t)
@@ -679,22 +583,24 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 	}
 }
 
-// delivery.merge: auto não liga BlockOnDecision: NO_ACTION segue devolvendo
-// sucesso ao laço de awaitAndMergePR.
-func TestHoldAutoModeNoActionKeepsSuccess(t *testing.T) {
+// delivery.merge: auto não liga BlockOnDecision, mas NO_ACTION com pendência de
+// decisão retorna ErrDeliveryPending e preserva PendingDecision.
+func TestHoldAutoModeNoActionKeepsPendingDecision(t *testing.T) {
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-hold-auto", "auto", 0, 3)
 	run.ExternalReview.PendingDecision = []string{"review:R1"}
 	run.ExternalReview.AnalysisSeq = 1
 	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-2.md"), "DECISION: NO_ACTION\n")
 	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer,
 		source.PullRequest{URL: "https://github.com/o/r/pull/1"},
-		externalReviewRequest{Feedback: []source.PullRequestFeedback{reviewItem("review:R1"), reviewItem("review:R2")}}, 0)
-	if err != nil || !outcome.Handled {
-		t.Fatalf("outcome = %+v, err = %v", outcome, err)
+		externalReviewRequest{Feedback: []source.PullRequestFeedback{reviewItem("review:R1")}}, 0)
+	if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
+		t.Fatalf("err = %v; esperado pendência de decisão", err)
+	}
+	if !outcome.Handled {
+		t.Fatalf("outcome = %+v", outcome)
 	}
 	assertIDs(t, run.ExternalReview.PendingDecision, []string{"review:R1"})
 }
-
 func holdThreadJSON(resolved, outdated, replied bool) string {
 	reply := ""
 	if replied {
@@ -752,9 +658,12 @@ func TestHoldGitHubThreadAnsweredByAIW(t *testing.T) {
 			}
 			assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"thread-comment:C_external"})
 
-			poll(final)
-			if !ghLogContains(t, logPath, "pr merge https://github.com/owner/repo/pull/42 --auto --squash") {
-				t.Fatalf("a thread encerrada deveria liberar o auto-merge:\n%s", readMaybe(logPath))
+			assertHoldReason(t, poll(final))
+			if ghLogContains(t, logPath, "pr merge https://github.com/owner/repo/pull/42 --auto --squash") {
+				t.Fatalf("auto-merge não pode ser armado com decisão pendente:\n%s", readMaybe(logPath))
+			}
+			if count := strings.Count(readMaybe(logPath), "addPullRequestReviewThreadReply(input"); count != 1 {
+				t.Fatalf("respostas na thread = %d; esperado 1:\n%s", count, readMaybe(logPath))
 			}
 		})
 	}

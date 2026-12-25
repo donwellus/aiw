@@ -34,10 +34,10 @@ func TestCanonicalToolLists(t *testing.T) {
 	if len(fileReadTools) != 3 {
 		t.Fatalf("fileReadTools = %d", len(fileReadTools))
 	}
-	if len(readOnlyTools) != 21 {
+	if len(readOnlyTools) != 22 {
 		t.Fatalf("readOnlyTools = %d", len(readOnlyTools))
 	}
-	if len(writeTools) != 26 {
+	if len(writeTools) != 27 {
 		t.Fatalf("writeTools = %d", len(writeTools))
 	}
 	seen := map[string]bool{}
@@ -53,10 +53,10 @@ func TestCanonicalToolLists(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	if len(allowRules()) != 24 {
+	if len(allowRules()) != 25 {
 		t.Fatalf("allowRules = %d", len(allowRules()))
 	}
-	if len(askRules()) != 26 {
+	if len(askRules()) != 27 {
 		t.Fatalf("askRules = %d", len(askRules()))
 	}
 	for _, rule := range askRules() {

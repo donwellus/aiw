@@ -65,46 +65,49 @@ type situationCapacity struct {
 }
 
 type situationTask struct {
-	ID                       string                         `json:"id"`
-	Title                    string                         `json:"title,omitempty"`
-	Source                   string                         `json:"source,omitempty"`
-	Status                   string                         `json:"status"`
-	Stage                    string                         `json:"stage,omitempty"`
-	Delivery                 string                         `json:"delivery,omitempty"`
-	DeliveryState            *pipeline.DeliveryStateView    `json:"delivery_state,omitempty"`
-	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
-	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
-	ExternalSync             *pipeline.ExternalSyncState    `json:"external_sync,omitempty"`
-	BaseUpdate               *pipeline.BaseUpdateState      `json:"base_update,omitempty"`
-	BranchSync               *pipeline.BranchSyncState      `json:"branch_sync,omitempty"`
-	BranchSyncAction         string                         `json:"branch_sync_action,omitempty"`
-	BaseCommit               string                         `json:"base_commit,omitempty"`
-	BaseBranch               string                         `json:"base_branch,omitempty"`
-	StackParent              *pipeline.StackParentState     `json:"stack_parent,omitempty"`
-	Network                  *pipeline.NetworkState         `json:"network,omitempty"`
-	Scope                    *pipeline.ScopeState           `json:"scope,omitempty"`
-	RunID                    string                         `json:"run_id,omitempty"`
-	Gate                     string                         `json:"gate,omitempty"`
-	Reason                   string                         `json:"reason,omitempty"`
-	DependsOn                []string                       `json:"depends_on,omitempty"`
-	BlockedBy                []string                       `json:"blocked_by,omitempty"`
-	BlockedReason            string                         `json:"blocked_reason,omitempty"`
-	Author                   string                         `json:"author,omitempty"`
-	ApprovalReason           string                         `json:"approval_reason,omitempty"`
-	Blockers                 []string                       `json:"blockers,omitempty"`
-	PRURL                    string                         `json:"pr_url,omitempty"`
-	CILogs                   map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
-	ExternalReviewPending    []string                       `json:"external_review_pending,omitempty"`
-	GuidanceSummary          *pipeline.GuidanceSummary      `json:"guidance_summary,omitempty"`
-	CostUSD                  float64                        `json:"cost_usd"`
-	LastEventAt              time.Time                      `json:"last_event_at,omitempty"`
-	ElapsedSeconds           int64                          `json:"elapsed_seconds,omitempty"`
-	UpdatedAt                time.Time                      `json:"updated_at,omitempty"`
-	DeliveryNextPollAt       time.Time                      `json:"delivery_next_poll_at,omitempty"`
-	ControlQueuedPosition    int                            `json:"control_queued_position,omitempty"`
-	ControlQueuedAction      string                         `json:"control_queued_action,omitempty"`
-	ControlQueuedOperationID string                         `json:"control_queued_operation_id,omitempty"`
-	ControlQueuedPriority    int                            `json:"control_queued_priority,omitempty"`
+	ID                       string                                 `json:"id"`
+	Title                    string                                 `json:"title,omitempty"`
+	Source                   string                                 `json:"source,omitempty"`
+	Status                   string                                 `json:"status"`
+	Stage                    string                                 `json:"stage,omitempty"`
+	Delivery                 string                                 `json:"delivery,omitempty"`
+	DeliveryState            *pipeline.DeliveryStateView            `json:"delivery_state,omitempty"`
+	ReviewProgress           *pipeline.ReviewProgressState          `json:"review_progress,omitempty"`
+	BaseSync                 *pipeline.BaseSyncState                `json:"base_sync,omitempty"`
+	ExternalSync             *pipeline.ExternalSyncState            `json:"external_sync,omitempty"`
+	BaseUpdate               *pipeline.BaseUpdateState              `json:"base_update,omitempty"`
+	BranchSync               *pipeline.BranchSyncState              `json:"branch_sync,omitempty"`
+	BranchSyncAction         string                                 `json:"branch_sync_action,omitempty"`
+	BaseCommit               string                                 `json:"base_commit,omitempty"`
+	BaseBranch               string                                 `json:"base_branch,omitempty"`
+	StackParent              *pipeline.StackParentState             `json:"stack_parent,omitempty"`
+	Network                  *pipeline.NetworkState                 `json:"network,omitempty"`
+	Scope                    *pipeline.ScopeState                   `json:"scope,omitempty"`
+	RunID                    string                                 `json:"run_id,omitempty"`
+	Gate                     string                                 `json:"gate,omitempty"`
+	Reason                   string                                 `json:"reason,omitempty"`
+	DependsOn                []string                               `json:"depends_on,omitempty"`
+	BlockedBy                []string                               `json:"blocked_by,omitempty"`
+	BlockedReason            string                                 `json:"blocked_reason,omitempty"`
+	Author                   string                                 `json:"author,omitempty"`
+	ApprovalReason           string                                 `json:"approval_reason,omitempty"`
+	Blockers                 []string                               `json:"blockers,omitempty"`
+	PRURL                    string                                 `json:"pr_url,omitempty"`
+	CILogs                   map[string]pipeline.CILogState         `json:"ci_logs,omitempty"`
+	ExternalReviewPending    []string                               `json:"external_review_pending,omitempty"`
+	ExternalReviewDecisions  []pipeline.ExternalReviewDecision      `json:"external_review_decisions,omitempty"`
+	ExternalReviewAmendments []pipeline.ExternalReviewAmendment     `json:"external_review_amendments,omitempty"`
+	DecisionResume           *pipeline.ExternalReviewDecisionResume `json:"decision_resume,omitempty"`
+	GuidanceSummary          *pipeline.GuidanceSummary              `json:"guidance_summary,omitempty"`
+	CostUSD                  float64                                `json:"cost_usd"`
+	LastEventAt              time.Time                              `json:"last_event_at,omitempty"`
+	ElapsedSeconds           int64                                  `json:"elapsed_seconds,omitempty"`
+	UpdatedAt                time.Time                              `json:"updated_at,omitempty"`
+	DeliveryNextPollAt       time.Time                              `json:"delivery_next_poll_at,omitempty"`
+	ControlQueuedPosition    int                                    `json:"control_queued_position,omitempty"`
+	ControlQueuedAction      string                                 `json:"control_queued_action,omitempty"`
+	ControlQueuedOperationID string                                 `json:"control_queued_operation_id,omitempty"`
+	ControlQueuedPriority    int                                    `json:"control_queued_priority,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -346,8 +349,20 @@ func (s *Server) situationTask(task report.Task) situationTask {
 				result.DeliveryState = view
 			}
 			result.Gate = escalatedGate(run)
-			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
-				result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+			if run.ExternalReview != nil {
+				if len(run.ExternalReview.PendingDecision) > 0 {
+					result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+				}
+				if len(run.ExternalReview.Decisions) > 0 {
+					result.ExternalReviewDecisions = append([]pipeline.ExternalReviewDecision(nil), run.ExternalReview.Decisions...)
+				}
+				if len(run.ExternalReview.Amendments) > 0 {
+					result.ExternalReviewAmendments = append([]pipeline.ExternalReviewAmendment(nil), run.ExternalReview.Amendments...)
+				}
+				if run.ExternalReview.DecisionResume != nil {
+					copyResume := *run.ExternalReview.DecisionResume
+					result.DecisionResume = &copyResume
+				}
 			}
 			result.GuidanceSummary = pipeline.BuildGuidanceSummary(run)
 			if run.ReviewProgress != nil {

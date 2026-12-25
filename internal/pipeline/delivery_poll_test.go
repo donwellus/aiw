@@ -1296,7 +1296,14 @@ func TestPollNeedsDecisionNewFeedbackStartsFixingNextRound(t *testing.T) {
 	if loaded.Delivery.Status != DeliveryStatusNeedsDecision || loaded.Delivery.Round != 1 {
 		t.Fatalf("delivery = %+v", loaded.Delivery)
 	}
-	// Feedback novo no PR reentra o ciclo na rodada N+1 sem resume.
+	// Bloqueio estrutural (sync) com feedback novo reentra o ciclo na rodada
+	// N+1 sem resume, preservando os itens em pending_decision (que só saem por
+	// decisão humana via review-decision).
+	loaded.Delivery.DecisionBlocker = DecisionBlockerSync
+	loaded.BranchSync = &BranchSyncState{Status: "failed", LastError: "testes falharam"}
+	if err := SaveRun(f.cfg, loaded); err != nil {
+		t.Fatal(err)
+	}
 	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1"), reviewItem("review:R2")}
 	f.verdict(t, "DECISION: NO_ACTION",
 		"ITEM_REPLY: review:R1 | DEFENDED | já atendido",
@@ -1388,34 +1395,35 @@ func TestPollNeedsDecisionLimitPersistsAndDoesNotRepeat(t *testing.T) {
 		t.Fatalf("estado mudou sem novidade: %+v", reloaded.Delivery)
 	}
 
-	// Feedback novo não registrado no limite: passa pela triagem uma vez e
-	// persiste o novo pending; a passagem seguinte não repete resposta/eventos.
+	// Com pending_decision, feedback novo no PR não libera a pendência nem
+	// reexecuta o corretor: a decisão humana é registrada por review-decision.
 	f.reviewer.review.Feedback = append(f.reviewer.review.Feedback, reviewItem("review:R2"))
 	third := f.poll(t)
-	if third.Result != DeliveryPollNeedsDecision || f.calls(t) != 2 {
+	if third.Result != DeliveryPollNeedsDecision || f.calls(t) != 1 {
 		t.Fatalf("terceira passagem = %+v calls=%d", third, f.calls(t))
 	}
 	loaded = f.reload(t)
-	assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"review:R1", "review:R2"})
+	assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"review:R1"})
 	if loaded.ExternalReview.Rounds != 1 {
 		t.Fatalf("Rounds = %d", loaded.ExternalReview.Rounds)
 	}
 	started3, limits3 := countRoundEvents()
 	replies3 := len(f.reviewer.calls)
-	if started3 != 2 || limits3 != 2 || replies3 != 2 {
-		t.Fatalf("triagem do feedback novo deveria emitir uma vez: started=%d limits=%d replies=%d", started3, limits3, replies3)
+	if started3 != started || limits3 != limits || replies3 != replies {
+		t.Fatalf("passagem não deveria emitir nova triagem: started=%d/%d limits=%d/%d replies=%d/%d",
+			started, started3, limits, limits3, replies, replies3)
 	}
 	fourth := f.poll(t)
 	if fourth.Result != DeliveryPollNeedsDecision {
 		t.Fatalf("quarta passagem = %+v", fourth)
 	}
 	started4, limits4 := countRoundEvents()
-	if started4 != started3 || limits4 != limits3 || len(f.reviewer.calls) != replies3 || f.calls(t) != 2 {
+	if started4 != started3 || limits4 != limits3 || len(f.reviewer.calls) != replies3 || f.calls(t) != 1 {
 		t.Fatalf("feedback novo persistido causou reemissão: started=%d/%d limits=%d/%d replies=%d/%d",
 			started3, started4, limits3, limits4, replies3, len(f.reviewer.calls))
 	}
 }
-func TestPollNeedsDecisionPendingRemovedReclassifiesWithoutEngine(t *testing.T) {
+func TestPollNeedsDecisionPendingRemovedRequiresHumanDecision(t *testing.T) {
 	f := newHoldFixture(t, MergeModeManual, "run-poll-needs-removed")
 	run := f.reload(t)
 	run.Delivery.Status = DeliveryStatusAwaitingReview
@@ -1428,22 +1436,24 @@ func TestPollNeedsDecisionPendingRemovedReclassifiesWithoutEngine(t *testing.T) 
 		t.Fatalf("primeira passagem = %+v", first)
 	}
 	callsBefore := f.calls(t)
-	// Item removido/resolvido no PR: fila vazia e PendingDecision limpo.
+	// Item sai do PR, mas pending_decision só é liberado por decisão humana
+	// (review-decision); a passagem mantém o estado sem chamar engine.
 	f.reviewer.review.Feedback = nil
 	f.reviewer.review.Threads = nil
 	second := f.poll(t)
-	if second.Result != DeliveryPollReadyToMerge {
+	if second.Result != DeliveryPollNeedsDecision {
 		t.Fatalf("segunda passagem = %+v", second)
 	}
 	if f.calls(t) != callsBefore {
-		t.Fatalf("reclassificação não deveria chamar engine: %d -> %d", callsBefore, f.calls(t))
+		t.Fatalf("passagem não deveria chamar engine: %d -> %d", callsBefore, f.calls(t))
 	}
 	loaded := f.reload(t)
-	if loaded.Delivery.Status != DeliveryStatusReadyToMerge || len(loaded.ExternalReview.PendingDecision) != 0 {
+	if loaded.Delivery.Status != DeliveryStatusNeedsDecision || len(loaded.ExternalReview.PendingDecision) != 1 ||
+		loaded.ExternalReview.PendingDecision[0] != "review:R1" {
 		t.Fatalf("delivery = %+v pending=%v", loaded.Delivery, loaded.ExternalReview.PendingDecision)
 	}
 	statuses := deliveryStateStartedStatuses(t, f.cfg, f.run.ID)
-	if !containsSubsequence(statuses, []string{DeliveryStatusNeedsDecision, DeliveryStatusReadyToMerge}) {
+	if !containsSubsequence(statuses, []string{DeliveryStatusNeedsDecision}) {
 		t.Fatalf("sequência = %v", statuses)
 	}
 }

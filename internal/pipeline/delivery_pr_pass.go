@@ -125,6 +125,12 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return out, nil
 	}
 
+	if ActiveDecisionResume(run) {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = decisionResumePendingReason(run)
+		return out, fmt.Errorf("%w: %s", ErrDeliveryPending, out.Reason)
+	}
+
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),
 		URL:        run.PRURL,
@@ -166,6 +172,16 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		} else if structuralHold {
 			return hold()
 		}
+	}
+
+	// Itens em pending_decision exigem decisão humana (review-decision) e não
+	// são reanalisados pela passagem nem por resume. Exceção preservada para
+	// bloqueios estruturais (sync/CI/conflito) com feedback novo: a rodada pode
+	// processar o feedback novo sem liberar os itens pendentes.
+	if prefetchedReview == nil && run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		out.Result = DeliveryPollNeedsDecision
+		out.Reason = externalDecisionPendingReason
+		return out, fmt.Errorf("%w: %s", ErrDeliveryPending, out.Reason)
 	}
 
 	seenHeads := map[string]bool{}
