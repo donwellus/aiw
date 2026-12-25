@@ -39,12 +39,16 @@ const (
 )
 
 type FreshnessResult struct {
-	State       FreshnessState
-	Reason      string
-	CurrentHead string
-	CurrentBase string
-	BranchBase  string
-	Checks      []CheckFreshness
+	State            FreshnessState
+	Reason           string
+	CurrentHead      string
+	CurrentBase      string
+	BranchBase       string
+	Checks           []CheckFreshness
+	HeadStale        bool
+	BaseAhead        bool
+	BaseUnverifiable bool
+	Cause            string
 }
 
 type CheckFreshness struct {
@@ -52,6 +56,7 @@ type CheckFreshness struct {
 	State   FreshnessState
 	HeadSHA string
 	Reason  string
+	Cause   string
 }
 
 type ProviderAction struct {
@@ -262,13 +267,46 @@ func (g *githubCIProvider) Freshness(ctx context.Context, run *RunState, status 
 		result.Reason = "require_ci_disabled"
 		return result, nil
 	}
+	baseAhead, unverifiable := g.baseAhead(ctx, run, result.CurrentBase, result.BranchBase, result.CurrentHead)
+	result.BaseAhead = baseAhead
+	result.BaseUnverifiable = unverifiable
 	checks := g.p.freshnessChecks(status)
 	if len(checks) == 0 {
 		result.State = FreshnessFresh
 		result.Reason = "no_checks"
 		return result, nil
 	}
-	return classifyFreshness(checks, result.CurrentHead, result.CurrentBase, result.BranchBase), nil
+	return classifyFreshnessDetailed(checks, result.CurrentHead, result.CurrentBase, result.BranchBase, baseAhead, unverifiable), nil
+}
+
+// baseAhead verifica por ancestralidade se a branch/head avaliado contém a
+// base atual. Sem worktree/objetos ou erro de git mantém a classificação
+// conservadora anterior (base avançou + BaseUnverifiable).
+func (g *githubCIProvider) baseAhead(ctx context.Context, run *RunState, currentBase, branchBase, prHead string) (bool, bool) {
+	if currentBase == "" || branchBase == "" || strings.EqualFold(currentBase, branchBase) {
+		return false, false
+	}
+	if run == nil || strings.TrimSpace(run.Worktree) == "" {
+		return true, true
+	}
+	if info, err := os.Stat(run.Worktree); err != nil || !info.IsDir() {
+		return true, true
+	}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	head := strings.TrimSpace(prHead)
+	if head == "" {
+		if resolved, err := wt.Head(ctx); err == nil {
+			head = strings.TrimSpace(resolved)
+		}
+	}
+	if head == "" {
+		return true, true
+	}
+	contained, err := wt.IsAncestor(ctx, currentBase, head)
+	if err != nil {
+		return true, true
+	}
+	return !contained, false
 }
 
 func (g *githubCIProvider) Rerun(ctx context.Context, run *RunState, check prCheck, sha string) (ProviderAction, error) {
@@ -406,7 +444,18 @@ func (p *Pipeline) freshnessChecks(status prStatus) []prCheck {
 }
 
 func classifyFreshness(checks []prCheck, currentHead, currentBase, branchBase string) FreshnessResult {
-	result := FreshnessResult{CurrentHead: currentHead, CurrentBase: currentBase, BranchBase: branchBase}
+	baseAhead := currentBase != "" && branchBase != "" && !strings.EqualFold(currentBase, branchBase)
+	return classifyFreshnessDetailed(checks, currentHead, currentBase, branchBase, baseAhead, false)
+}
+
+func classifyFreshnessDetailed(checks []prCheck, currentHead, currentBase, branchBase string, baseAhead, baseUnverifiable bool) FreshnessResult {
+	result := FreshnessResult{
+		CurrentHead:      currentHead,
+		CurrentBase:      currentBase,
+		BranchBase:       branchBase,
+		BaseAhead:        baseAhead,
+		BaseUnverifiable: baseUnverifiable,
+	}
 	rank := map[FreshnessState]int{
 		FreshnessFresh:       0,
 		FreshnessInProgress:  1,
@@ -417,13 +466,28 @@ func classifyFreshness(checks []prCheck, currentHead, currentBase, branchBase st
 	bestRank := -1
 	best := FreshnessFresh
 	for _, check := range checks {
-		state, reason := classifyCheck(check, currentHead, currentBase, branchBase)
+		state, reason, cause := classifyCheckDetailed(check, currentHead, currentBase, branchBase, baseAhead)
 		result.Checks = append(result.Checks, CheckFreshness{
 			Name:    checkName(check),
 			State:   state,
 			HeadSHA: check.HeadSHA,
 			Reason:  reason,
+			Cause:   cause,
 		})
+		if state == FreshnessStale {
+			switch cause {
+			case "stale_base":
+				result.BaseAhead = true
+				if result.Cause == "" || result.Cause == "stale_head" {
+					result.Cause = "stale_base"
+				}
+			case "stale_head":
+				result.HeadStale = true
+				if result.Cause == "" {
+					result.Cause = "stale_head"
+				}
+			}
+		}
 		if rank[state] > bestRank {
 			bestRank = rank[state]
 			best = state
@@ -440,45 +504,51 @@ func classifyFreshness(checks []prCheck, currentHead, currentBase, branchBase st
 }
 
 func classifyCheck(check prCheck, currentHead, currentBase, branchBase string) (FreshnessState, string) {
+	baseAhead := currentBase != "" && branchBase != "" && !strings.EqualFold(currentBase, branchBase)
+	state, reason, _ := classifyCheckDetailed(check, currentHead, currentBase, branchBase, baseAhead)
+	return state, reason
+}
+
+func classifyCheckDetailed(check prCheck, currentHead, currentBase, branchBase string, baseAhead bool) (FreshnessState, string, string) {
 	name := checkName(check)
 	if strings.EqualFold(check.TypeName, "StatusContext") {
 		state := strings.ToUpper(strings.TrimSpace(check.State))
 		switch state {
 		case "PENDING", "EXPECTED":
-			return FreshnessInProgress, name + ": pendente"
+			return FreshnessInProgress, name + ": pendente", ""
 		}
 		if check.HeadSHA != "" && currentHead != "" && !strings.EqualFold(check.HeadSHA, currentHead) {
-			return FreshnessStale, name + ": commit testado difere do head"
+			return FreshnessStale, name + ": commit testado difere do head", "stale_head"
 		}
 		switch state {
 		case "SUCCESS":
-			return FreshnessFresh, name + ": sucesso"
+			return FreshnessFresh, name + ": sucesso", ""
 		case "FAILURE":
-			return FreshnessRealFailure, name + ": falhou"
+			return FreshnessRealFailure, name + ": falhou", ""
 		case "ERROR":
-			return FreshnessTransient, name + ": erro transitório"
+			return FreshnessTransient, name + ": erro transitório", ""
 		default:
-			return FreshnessTransient, name + ": estado " + strings.ToLower(state)
+			return FreshnessTransient, name + ": estado " + strings.ToLower(state), ""
 		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(check.Status), "COMPLETED") {
-		return FreshnessInProgress, name + ": em andamento"
+		return FreshnessInProgress, name + ": em andamento", ""
 	}
 	if check.HeadSHA != "" && currentHead != "" && !strings.EqualFold(check.HeadSHA, currentHead) {
-		return FreshnessStale, name + ": resultado de outro head"
+		return FreshnessStale, name + ": resultado de outro head", "stale_head"
 	}
-	if currentBase != "" && branchBase != "" && !strings.EqualFold(currentBase, branchBase) {
-		return FreshnessStale, name + ": base avançou"
+	if baseAhead {
+		return FreshnessStale, name + ": base avançou", "stale_base"
 	}
 	switch strings.ToUpper(strings.TrimSpace(check.Conclusion)) {
 	case "SUCCESS", "SKIPPED", "NEUTRAL":
-		return FreshnessFresh, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+		return FreshnessFresh, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion)), ""
 	case "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE":
-		return FreshnessTransient, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+		return FreshnessTransient, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion)), ""
 	case "FAILURE", "STARTUP_FAILURE":
-		return FreshnessRealFailure, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+		return FreshnessRealFailure, name + ": " + strings.ToLower(strings.TrimSpace(check.Conclusion)), ""
 	default:
-		return FreshnessTransient, name + ": conclusão " + strings.ToLower(strings.TrimSpace(check.Conclusion))
+		return FreshnessTransient, name + ": conclusão " + strings.ToLower(strings.TrimSpace(check.Conclusion)), ""
 	}
 }
 

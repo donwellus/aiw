@@ -571,6 +571,9 @@ func (p *Pipeline) syncBaseIfNeeded(ctx context.Context, run *RunState, trace te
 }
 
 func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, postImplementation bool) error {
+	if postImplementation && p.baseUpdateBlocksLegacyBaseSync(run) {
+		return nil
+	}
 	if _, err := os.Stat(run.Worktree); err != nil {
 		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "worktree_missing"})
 		if postImplementation {
@@ -2311,6 +2314,17 @@ retry:
 		}
 		if err := p.pauseCancelledCIFix(run, status); err != nil {
 			return err
+		}
+		if resume {
+			changed, baseErr := p.evaluateBaseUpdate(ctx, run, status, trace, baseKindFor(run))
+			if baseErr != nil {
+				return baseErr
+			}
+			if changed {
+				wt.BaseCommit = run.BaseCommit
+				p.setDeliveryStatus(run, "waiting_ci")
+				continue
+			}
 		}
 		ready, pending, reason := p.evaluatePRStatus(status)
 		if reason != "" {

@@ -111,9 +111,31 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 	enqueued := 0
 	var firstErr error
 	enqueuedSync := map[string]bool{}
+	enqueuedUpdate := map[string]bool{}
 	recordErr := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
+		}
+	}
+	enqueueBaseUpdate := func(runID, baseKind string, info stackBehindInfo) {
+		if enqueuedUpdate[runID] {
+			return
+		}
+		enqueuedUpdate[runID] = true
+		_, ok, err := ops.EnqueueIfIdle(ActionBaseUpdate, runID, map[string]any{"base_kind": baseKind}, nil)
+		if err != nil {
+			recordErr(err)
+			return
+		}
+		if ok {
+			enqueued++
+			return
+		}
+		if err := pipeline.RecordBaseUpdateDeferredReason(cfg, runID, baseKind, info.head, info.target,
+			pipeline.BaseUpdateReasonOperationActive, pipeline.BaseUpdateNextOperationIdle); err != nil {
+			if !pipeline.IsRunBusyForStackMutation(err) {
+				recordErr(err)
+			}
 		}
 	}
 	enqueueSync := func(runID string, manualRetry bool) {
@@ -163,6 +185,21 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 		info := checkStackBehind(ctx, run)
 		if !info.valid || !info.behind || info.conflict {
 			continue
+		}
+		stackPolicy, stackedDefined := cfg.Delivery.BaseUpdatePolicy(pipeline.BaseUpdateKindStacked)
+		if stackedDefined {
+			switch stackPolicy {
+			case config.BaseUpdatePolicyWait:
+				if err := pipeline.RecordBaseUpdateDeferred(cfg, run.ID, pipeline.BaseUpdateKindStacked, info.head, info.target); err != nil {
+					if !pipeline.IsRunBusyForStackMutation(err) {
+						recordErr(err)
+					}
+				}
+				continue
+			default:
+				enqueueBaseUpdate(run.ID, pipeline.BaseUpdateKindStacked, info)
+				continue
+			}
 		}
 		allow, reason, terminalSkip := evaluateStackSyncGate(cfg, run, info, now)
 		if !allow {
