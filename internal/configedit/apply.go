@@ -1,7 +1,6 @@
 package configedit
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/state"
 )
 
@@ -204,11 +204,11 @@ func writeAudit(cfg *config.Config, preview *Preview, opts ApplyOptions, applied
 		FinishedAt: time.Now().UTC(),
 	}
 	path := filepath.Join(changesDir(cfg), time.Now().UTC().Format("20060102T150405Z")+"-"+preview.PreviewID+".json")
-	data, err := json.MarshalIndent(record, "", "  ")
+	data, err := jsonfile.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return "", err
 	}
 	return path, nil

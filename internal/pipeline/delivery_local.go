@@ -47,7 +47,8 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 		if err != nil {
 			return nil, err
 		}
-		round, err := p.beginDeliveryRound(ctx, run, wt, func() {}, "conflict-round-1.md")
+		seq := p.conflictRoundSeqForCurrentAttempt(run, 1)
+		round, err := p.beginDeliveryRound(ctx, run, wt, func() {}, fmt.Sprintf("conflict-round-%d.md", seq))
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +66,7 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 					return nil, p.failLocalConflict(ctx, run, err)
 				}
 			}
-			conflict := &ConflictState{Attempts: 1, BaseRef: mainRef, BaseCommit: mainSHA, Files: conflicts}
+			conflict := &ConflictState{Attempts: 1, RoundSeq: seq, BaseRef: mainRef, BaseCommit: mainSHA, Files: conflicts}
 			handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, mainRef, oldHead, conflicts, conflict, budget, func(err error) (bool, error) {
 				if rbErr := p.abortMergeAndReset(ctx, wt, oldHead); rbErr != nil {
 					err = errors.Join(err, rbErr)

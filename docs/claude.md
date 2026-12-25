@@ -40,6 +40,22 @@ O `.mcp.json` do projeto é o servidor MCP `aiw` do **coordenador**, instalado p
 gerados por engine a partir de `engines.<engine>.mcp.*` (ver “MCP para agentes”
 no README e ADR 066), usados apenas nas runs do pipeline via `--mcp-config`.
 
+## MCP por estágio nas runs
+
+Nas runs do pipeline, o Claude também aplica o filtro MCP por estágio: cada
+chamada recebe `--mcp-config` apontando para o arquivo da allowlist efetiva
+(`<engine>-claude.json` sem restrição ou `<engine>-claude-<hash>.json` quando
+restrito) e `--allowedTools` inclui `mcp__<server>` somente para os servidores
+autorizados e habilitados. Estágios de pesquisa sem `mcp` explícito não expõem
+nenhum MCP.
+
+Claude **não** recebe `--agent`: o perfil/agente efetivo resolvido do estágio
+continua registrado em `run.json` (`StageState`) e no evento `engine.call` sem
+segredos. O agente read-only `aiw-research` é específico do OpenCode nesta
+entrega; para Claude, o boundary de ferramentas continua vindo de
+`engines.claude.allowed_tools`/`permission_mode` e do filtro de MCP por
+chamada.
+
 No modo projeto, o instalador sugere commitar `.mcp.json`,
 `.claude/settings.json` e `.claude/skills/aiw-coordinator/SKILL.md`. O
 `--global` não emite hint de commit e ignora `--root`.
@@ -47,13 +63,15 @@ No modo projeto, o instalador sugere commitar `.mcp.json`,
 ## Permissões `allow` x `ask`
 
 `permissions.allow` recebe `Read`, `Grep`, `Glob` e as 20 tools read-only do
-AIW. `permissions.ask` recebe todas as 24 tools de write/flow. A skill também
+AIW. `permissions.ask` recebe todas as 25 tools de write/flow. A skill também
 lista as mesmas leituras em `allowed-tools`.
 
 **Nenhuma write é pré-aprovada.** `allowed-tools` é pré-aprovação, não
 restrição: ela evita prompts das leituras durante a skill. O gate real dos
 writes é `permissions.ask` do Claude Code (`deny` → `ask` → `allow`). Além do
-`ask`, a skill exige confirmação humana explícita na conversa.
+`ask`, a skill exige confirmação humana explícita na conversa, inclusive para
+`mcp__aiw__guide` (orientação humana que libera rodadas em run pausada por
+limite de review externo/conflito; nunca por comentário no PR/issue).
 
 Regras existentes do usuário em `allow`/`ask` são preservadas e mantêm a ordem;
 apenas o que falta é acrescentado. Se uma write já existir em `allow` por

@@ -1,7 +1,6 @@
 package control
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 // ErrInvalidRunID é retornado quando um run_id inseguro é usado para compor o
@@ -128,9 +128,9 @@ func (l *runLeases) acquireLocked(runID string, checkGlobal bool) (bool, error) 
 		return false, err
 	}
 	metadata := leaseMetadata{RunID: runID, PID: os.Getpid(), StartedAt: l.clock().UTC()}
-	data, err := json.Marshal(metadata)
+	data, err := jsonfile.Marshal(metadata)
 	if err == nil {
-		_, err = file.Write(append(data, '\n'))
+		_, err = file.Write(data)
 	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr

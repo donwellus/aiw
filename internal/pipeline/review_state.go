@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/worktree"
 )
 
@@ -77,6 +78,14 @@ func reviewStateInvalidatedWorkPath(run *RunState) string {
 	return filepath.Join(run.Worktree, ".aiw-run", ReviewStateInvalidatedFile)
 }
 
+func reviewStateParkedPath(run *RunState, runDir string) string {
+	return parkedArtifactPath(runDir, ReviewStateFile)
+}
+
+func reviewStateInvalidatedParkedPath(run *RunState, runDir string) string {
+	return parkedArtifactPath(runDir, ReviewStateInvalidatedFile)
+}
+
 func reviewStateMirrorPath(run *RunState, runDir string) string {
 	return filepath.Join(runDir, ReviewStateFile)
 }
@@ -115,7 +124,10 @@ func readFirstExisting(paths []string) ([]byte, bool, error) {
 func (p *Pipeline) loadReviewState(ctx context.Context, run *RunState) (*reviewState, string) {
 	paths := []string{reviewStateWorkPath(run)}
 	if runDir := p.reviewRunDir(run); runDir != "" {
-		paths = append(paths, reviewStateMirrorPath(run, runDir))
+		paths = append(paths,
+			reviewStateParkedPath(run, runDir),
+			reviewStateMirrorPath(run, runDir),
+		)
 	}
 	data, found, readErr := readFirstExisting(paths)
 	if !found {
@@ -167,7 +179,10 @@ func reviewContentHash(found bool, data []byte) string {
 func (p *Pipeline) reviewArtifactBytes(run *RunState, name string) ([]byte, bool) {
 	paths := []string{filepath.Join(run.Worktree, ".aiw-run", name)}
 	if runDir := p.reviewRunDir(run); runDir != "" {
-		paths = append(paths, filepath.Join(runDir, name))
+		paths = append(paths,
+			parkedArtifactPath(runDir, name),
+			filepath.Join(runDir, name),
+		)
 	}
 	data, found, _ := readFirstExisting(paths)
 	return data, found
@@ -182,7 +197,10 @@ func (p *Pipeline) specPlanHashes(run *RunState) (string, string) {
 func (p *Pipeline) reviewStateInvalidated(run *RunState) bool {
 	paths := []string{reviewStateInvalidatedWorkPath(run)}
 	if runDir := p.reviewRunDir(run); runDir != "" {
-		paths = append(paths, reviewStateInvalidatedMirrorPath(run, runDir))
+		paths = append(paths,
+			reviewStateInvalidatedParkedPath(run, runDir),
+			reviewStateInvalidatedMirrorPath(run, runDir),
+		)
 	}
 	for _, path := range paths {
 		if _, err := os.Stat(path); err == nil {
@@ -262,7 +280,7 @@ func uniqueSorted(values []string) []string {
 func (p *Pipeline) saveReviewState(run *RunState, state reviewState) error {
 	state.Version = reviewStateVersion
 	state.ReviewedFiles = uniqueSorted(state.ReviewedFiles)
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := jsonfile.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -303,6 +321,10 @@ func (p *Pipeline) previousReviewPath(run *RunState, round int) string {
 		return workPath
 	}
 	if runDir := p.reviewRunDir(run); runDir != "" {
+		parkedPath := parkedArtifactPath(runDir, name)
+		if _, err := os.Stat(parkedPath); err == nil {
+			return parkedPath
+		}
 		mirrorPath := filepath.Join(runDir, name)
 		if _, err := os.Stat(mirrorPath); err == nil {
 			return mirrorPath

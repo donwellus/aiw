@@ -66,6 +66,9 @@ func (p *Pipeline) ciFixCheckAllowed(name string) bool {
 	return false
 }
 
+// failedCIFixChecks retorna apenas as falhas reais acionáveis allowlisted,
+// preservando todos os candidatos na ordem do status. Checks CANCELLED,
+// SKIPPED, NEUTRAL e pendentes/em andamento não são falhas acionáveis.
 func (p *Pipeline) failedCIFixChecks(status prStatus) []prCheck {
 	if !p.Cfg.Delivery.CIFixEnabled() {
 		return nil
@@ -78,6 +81,114 @@ func (p *Pipeline) failedCIFixChecks(status prStatus) []prCheck {
 		}
 	}
 	return failed
+}
+
+// remediateCIFailures percorre todos os candidatos na ordem recebida. Um erro
+// transitório de captura de log não interrompe os demais candidatos; erros
+// definitivos (permanente, blocker, rede) são propagados.
+func (p *Pipeline) remediateCIFailures(
+	ctx context.Context, run *RunState, trace telemetry.Trace,
+	wt *worktree.Worktree, checks []prCheck, budget float64,
+) (fixed bool, transient *prCheck, err error) {
+	for i := range checks {
+		check := checks[i]
+		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, check, budget)
+		if err == nil {
+			if fixed {
+				return true, nil, nil
+			}
+			continue
+		}
+		if errors.Is(err, ErrCITransient) && !netcheck.IsNetwork(err) {
+			if transient == nil {
+				c := check
+				transient = &c
+			}
+			continue
+		}
+		return false, transient, err
+	}
+	return false, transient, nil
+}
+
+func (p *Pipeline) requiredCheckNames(status prStatus) []string {
+	required := p.Cfg.Delivery.RequiredChecks
+	if len(required) == 0 {
+		for _, check := range status.StatusChecks {
+			required = append(required, checkName(check))
+		}
+	}
+	return required
+}
+
+func (p *Pipeline) cancelledRequiredChecks(status prStatus) []string {
+	if !p.Cfg.Delivery.RequireCIEnabled() {
+		return nil
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, name := range p.requiredCheckNames(status) {
+		if seen[name] {
+			continue
+		}
+		for _, check := range status.StatusChecks {
+			if checkName(check) != name {
+				continue
+			}
+			if checkCancelled(check) {
+				seen[name] = true
+				names = append(names, name)
+				break
+			}
+		}
+	}
+	return names
+}
+
+func (p *Pipeline) requiredChecksInProgress(status prStatus) bool {
+	if !p.Cfg.Delivery.RequireCIEnabled() {
+		return false
+	}
+	for _, name := range p.requiredCheckNames(status) {
+		found := false
+		for _, check := range status.StatusChecks {
+			if checkName(check) != name {
+				continue
+			}
+			found = true
+			if checkInProgress(check) {
+				return true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
+}
+
+// pauseCancelledCIFix aciona o humano quando restam apenas checks CANCELLED
+// relevantes no conjunto obrigatório, sem falhas reais nem pendências.
+func (p *Pipeline) pauseCancelledCIFix(run *RunState, status prStatus) error {
+	if !p.Cfg.Delivery.RequireCIEnabled() {
+		return nil
+	}
+	names := p.cancelledRequiredChecks(status)
+	if len(names) == 0 {
+		return nil
+	}
+	if len(p.failedCIFixChecks(status)) > 0 {
+		return nil
+	}
+	if _, failed := p.requiredCheckFailed(status); failed {
+		return nil
+	}
+	if p.requiredChecksInProgress(status) {
+		return nil
+	}
+	label := strings.Join(names, ", ")
+	reason := fmt.Sprintf("checks de CI cancelled: %s. Resolva/rerode o check no provedor (ex.: GitHub Actions) e retome o fluxo do AIW.", label)
+	return p.pauseCIFixKind(run, label, "cancelled", reason, "")
 }
 
 func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, budget float64) (bool, error) {
@@ -233,6 +344,9 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		if _, err := p.snapshotDiff(run); err != nil {
 			return false, err
 		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+			return false, err
+		}
 		committed, err := wt.Commit(ctx, subject)
 		if err != nil {
 			return false, err
@@ -245,6 +359,9 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		}
 		if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
 			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI bloqueado: "+err.Error(), logText)
+		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+			return false, err
 		}
 		if err := wt.Push(ctx); err != nil {
 			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI falhou: "+err.Error(), logText)

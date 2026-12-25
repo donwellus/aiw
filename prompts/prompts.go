@@ -38,11 +38,13 @@ type Data struct {
 	CorrectionPath         string
 	DiffPath               string
 	TestLogPath            string
+	ResearchPath           string
 	TestLog                string
 	Diff                   string
 	PRPath                 string
 	Feedback               string
 	HumanFeedback          string
+	Guidance               string
 	ReviewRound            int
 	ExternalFeedback       string
 	ExternalPath           string
@@ -74,4 +76,7 @@ type Data struct {
 	TestLogTruncated       bool
 	TestLogShownBytes      int
 	TestLogTotalBytes      int
+	ScopeClass             string
+	ScopeReason            string
+	ScopeShortcut          bool
 }
