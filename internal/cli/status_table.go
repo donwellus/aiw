@@ -21,6 +21,7 @@ type statusRow struct {
 	Status                   string
 	Stage                    string
 	Delivery                 string
+	ReviewProgress           *pipeline.ReviewProgressState
 	DependsOn                string
 	RunID                    string
 	CostUSD                  float64
@@ -91,6 +92,11 @@ func statusRowsFromTasks(records []state.TaskRecord, runs map[string]*pipeline.R
 			row.StackParent = formatStatusStackParent(run.StackParent)
 			if run.Delivery != nil {
 				row.Delivery = run.Delivery.Status
+			}
+			if run.ReviewProgress != nil {
+				progress := *run.ReviewProgress
+				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
+				row.ReviewProgress = &progress
 			}
 			row.CostUSD = run.Usage.CostUSD
 			row.Source = run.Source
@@ -205,6 +211,9 @@ func formatStatusStage(row statusRow) string {
 	delivery := strings.TrimSpace(row.Delivery)
 	if stage == "" {
 		stage = "-"
+	}
+	if stage == "review" {
+		return pipeline.ReviewStageLabel(row.ReviewProgress)
 	}
 	if delivery == "" || delivery == "-" {
 		return stage
