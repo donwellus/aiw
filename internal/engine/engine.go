@@ -7,13 +7,17 @@ import (
 )
 
 type Request struct {
-	Stage     string
-	Prompt    string
-	Workdir   string
-	Model     string
-	SessionID string
-	Timeout   time.Duration
-	Env       []string
+	Stage         string
+	Prompt        string
+	Workdir       string
+	Model         string
+	SessionID     string
+	Timeout       time.Duration
+	Env           []string
+	Agent         string
+	Profile       string
+	MCPAllowlist  []string
+	MCPRestricted bool
 }
 
 type Usage struct {

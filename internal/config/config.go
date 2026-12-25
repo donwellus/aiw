@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -591,9 +592,46 @@ type IntakeConfig struct {
 }
 
 type StageConfig struct {
-	Engine string `yaml:"engine"`
-	Model  string `yaml:"model"`
+	Engine string   `yaml:"engine"`
+	Model  string   `yaml:"model"`
+	Agent  string   `yaml:"agent"`
+	MCP    []string `yaml:"mcp"`
+
+	// agentSet distingue agent ausente de agent explicitamente vazio/inválido.
+	// Não é serializado e não participa do walker de chaves desconhecidas.
+	agentSet bool
 }
+
+// UnmarshalYAML preserva a distinção entre agent ausente e agent presente
+// (inclusive vazio) e entre mcp ausente (nil) e mcp: [] (slice não-nil vazia).
+func (s *StageConfig) UnmarshalYAML(node *yaml.Node) error {
+	type rawStage struct {
+		Engine string   `yaml:"engine"`
+		Model  string   `yaml:"model"`
+		Agent  string   `yaml:"agent"`
+		MCP    []string `yaml:"mcp"`
+	}
+	var raw rawStage
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	*s = StageConfig{Engine: raw.Engine, Model: raw.Model, Agent: raw.Agent, MCP: raw.MCP}
+	if node != nil && node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value != "agent" {
+				continue
+			}
+			if node.Content[i+1].Tag != "!!null" {
+				s.agentSet = true
+			}
+		}
+	}
+	return nil
+}
+
+// IsStageAgentSet informa se o campo agent foi declarado explicitamente no
+// YAML, mesmo que vazio.
+func (s StageConfig) IsStageAgentSet() bool { return s.agentSet }
 
 type TelemetryConfig struct {
 	Provider      string `yaml:"provider"`
@@ -1107,13 +1145,43 @@ func (c *Config) Validate() error {
 	if _, ok := c.Engines[c.Defaults.Engine]; !ok {
 		return fmt.Errorf("engine padrão %q não está configurado", c.Defaults.Engine)
 	}
-	for stage, sc := range c.Stages {
-		if sc.Engine == "" {
-			continue
+	stageNames := make([]string, 0, len(c.Stages))
+	for stage := range c.Stages {
+		stageNames = append(stageNames, stage)
+	}
+	sort.Strings(stageNames)
+	for _, stage := range stageNames {
+		sc := c.Stages[stage]
+		if sc.Engine != "" {
+			if _, ok := c.Engines[sc.Engine]; !ok {
+				return fmt.Errorf("engine %q do estágio %q não está configurado", sc.Engine, stage)
+			}
 		}
-		if _, ok := c.Engines[sc.Engine]; !ok {
-			return fmt.Errorf("engine %q do estágio %q não está configurado", sc.Engine, stage)
+		if sc.Agent != "" || sc.agentSet {
+			agent, err := NormalizeStageAgent(sc.Agent)
+			if err != nil {
+				return fmt.Errorf("stages.%s.agent: %w", stage, err)
+			}
+			if agent != sc.Agent {
+				sc.Agent = agent
+			}
 		}
+		if sc.MCP != nil {
+			normalized, err := NormalizeStageMCP(sc.MCP)
+			if err != nil {
+				return fmt.Errorf("stages.%s.mcp: %w", stage, err)
+			}
+			sc.MCP = normalized
+			engineName := c.StageEngine(stage)
+			ec, err := c.EngineConfig(engineName)
+			if err != nil {
+				return fmt.Errorf("stages.%s.mcp: %w", stage, err)
+			}
+			if err := ValidateStageMCPList(stage, engineName, ec, normalized); err != nil {
+				return err
+			}
+		}
+		c.Stages[stage] = sc
 	}
 	for engineName, ec := range c.Engines {
 		for model, pricing := range ec.Pricing {
@@ -1354,6 +1422,119 @@ func (c *Config) EngineConfig(name string) (EngineConfig, error) {
 		return EngineConfig{}, fmt.Errorf("engine %q não configurado", name)
 	}
 	return ec, nil
+}
+
+// NormalizeStageAgent normaliza e valida o nome do agente de um estágio. O
+// erro nunca ecoa o valor bruto recebido.
+func NormalizeStageAgent(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", fmt.Errorf("agente não pode ser vazio")
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("nome de agente inválido (não use espaços nem caracteres de controle)")
+		}
+	}
+	return trimmed, nil
+}
+
+// NormalizeStageMCP normaliza a allowlist de MCPs de um estágio. nil permanece
+// nil (campo ausente); slice não-nil vazio permanece não-nil (restrição
+// explícita a nenhum MCP). Itens recebem trim; vazios e duplicatas falham.
+func NormalizeStageMCP(names []string) ([]string, error) {
+	if names == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
+	for _, raw := range names {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, fmt.Errorf("nome de servidor MCP vazio não é permitido")
+		}
+		if seen[trimmed] {
+			return nil, fmt.Errorf("servidor MCP %q duplicado", trimmed)
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out, nil
+}
+
+// IsResearchStage identifica os estágios de investigação que usam o perfil
+// research.
+func IsResearchStage(stage string) bool {
+	switch stage {
+	case "intake", "requirements", "architect":
+		return true
+	default:
+		return false
+	}
+}
+
+// StageProfile devolve o perfil efetivo do estágio.
+func StageProfile(stage string) string {
+	if IsResearchStage(stage) {
+		return "research"
+	}
+	return "default"
+}
+
+// EngineDriver devolve o driver efetivo do engine, com fallback para o nome.
+func (c *Config) EngineDriver(engineName string) string {
+	if ec, ok := c.Engines[engineName]; ok && strings.TrimSpace(ec.Driver) != "" {
+		return strings.TrimSpace(ec.Driver)
+	}
+	return engineName
+}
+
+// StageAgentForEngine devolve o agente efetivo do estágio para o engine
+// resolvido. Configuração explícita tem precedência; nos estágios de pesquisa
+// com driver opencode o default é aiw-research.
+func (c *Config) StageAgentForEngine(stage, engineName string) string {
+	if sc, ok := c.Stages[stage]; ok {
+		if agent := strings.TrimSpace(sc.Agent); agent != "" {
+			return agent
+		}
+	}
+	if IsResearchStage(stage) && c.EngineDriver(engineName) == "opencode" {
+		return "aiw-research"
+	}
+	return ""
+}
+
+// StageMCPAllowlist devolve a allowlist explícita do estágio e se há restrição.
+// Ausente em estágio normal devolve (nil, false) = todos os MCPs ativos;
+// ausente em estágio de pesquisa ou [] explícito devolve lista vazia restrita.
+func (c *Config) StageMCPAllowlist(stage string) ([]string, bool) {
+	if sc, ok := c.Stages[stage]; ok && sc.MCP != nil {
+		names := make([]string, 0, len(sc.MCP))
+		for _, name := range sc.MCP {
+			trimmed := strings.TrimSpace(name)
+			if trimmed != "" {
+				names = append(names, trimmed)
+			}
+		}
+		sort.Strings(names)
+		return names, true
+	}
+	if IsResearchStage(stage) {
+		return []string{}, true
+	}
+	return nil, false
+}
+
+// ValidateStageMCPList valida a allowlist normalizada contra os servidores
+// configurados no engine informado. Erros citam apenas path e nome do servidor,
+// nunca headers/environment/URL.
+func ValidateStageMCPList(stage, engineName string, ec EngineConfig, names []string) error {
+	for _, name := range names {
+		if _, ok := ec.MCP[name]; !ok {
+			return fmt.Errorf("stages.%s.mcp: servidor %q não configurado em engines.%s.mcp", stage, name, engineName)
+		}
+	}
+	return nil
 }
 
 func (c *Config) StageEngine(stage string) string {

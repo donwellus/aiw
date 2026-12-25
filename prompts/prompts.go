@@ -38,6 +38,7 @@ type Data struct {
 	CorrectionPath         string
 	DiffPath               string
 	TestLogPath            string
+	ResearchPath           string
 	TestLog                string
 	Diff                   string
 	PRPath                 string

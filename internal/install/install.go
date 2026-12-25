@@ -22,9 +22,10 @@ type Options struct {
 type FileKind string
 
 const (
-	FileAgent        FileKind = "agent"
-	FileInstructions FileKind = "instructions"
-	FileConfig       FileKind = "config"
+	FileAgent         FileKind = "agent"
+	FileResearchAgent FileKind = "research-agent"
+	FileInstructions  FileKind = "instructions"
+	FileConfig        FileKind = "config"
 )
 
 // FileResult descreve o resultado de um arquivo gerenciado.
@@ -56,6 +57,15 @@ func (r Result) File(kind FileKind) (FileResult, bool) {
 	return FileResult{}, false
 }
 
+// FileStatus descreve a inspeção de um arquivo gerenciado adicional.
+type FileStatus struct {
+	Path            string
+	Installed       bool
+	Version         string
+	ExpectedVersion string
+	Current         bool
+}
+
 // Status descreve a inspeção de um target, usada pelo doctor.
 type Status struct {
 	Path            string
@@ -63,6 +73,7 @@ type Status struct {
 	Version         string
 	ExpectedVersion string
 	Current         bool
+	Research        FileStatus
 }
 
 // Target é um client instalável do coordinator.

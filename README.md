@@ -467,9 +467,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - Workers continuam sendo runs do pipeline em worktrees isolados; o coordenador
   nunca trabalha nas tarefas.
 - Setup: `aiw install opencode` grava `.opencode/agents/aiw-coordinator.md`,
-  `.opencode/aiw-agents.md` (instruções de redirect/handoff) e o
-  `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
-  [docs/coordinator.md](docs/coordinator.md). Para o Claude Code,
+  `.opencode/agents/aiw-research.md` (agente de pesquisa read-only dos estágios
+  de investigação), `.opencode/aiw-agents.md` (instruções de redirect/handoff)
+  e o `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
+  [docs/coordinator.md](docs/coordinator.md) e
+  [ADR 067](docs/adr/067-perfil-pesquisa-por-estagio.md). Para o Claude Code,
   `aiw install claude` grava a skill `.claude/skills/aiw-coordinator/SKILL.md`,
   faz o merge de `.claude/settings.json` (read-only em `allow`, writes em `ask`)
   e de `.mcp.json`; detalhes em [docs/claude.md](docs/claude.md). Os dois
@@ -886,6 +888,10 @@ stages:
   implement:    {engine: opencode}
   review:       {engine: opencode}
   correct:      {engine: opencode}   # corretor do loop de revisão
+  # Campos opcionais por estágio:
+  # agent: aiw-research             # nome do agente/perfil de ferramentas
+  # mcp: [linear]                   # allowlist de nomes em engines.<engine>.mcp
+  # mcp: []                         # restrição explícita a nenhum MCP
 
 telemetry:
   provider: langfuse        # noop | langfuse
@@ -971,6 +977,27 @@ intake:
 
 Precedência de engine: `--engine` > `stages.<estágio>.engine` > `defaults.engine`.
 
+Campos `stages.<estágio>.agent` e `stages.<estágio>.mcp`:
+
+- `intake`, `requirements` e `architect` têm perfil `research`. Com engine de
+  driver `opencode`, o agente efetivo é `aiw-research` quando `agent` não é
+  definido; engines `claude`/`fake`/`exec` não recebem `--agent` fictício (o
+  agente configurado explicitamente continua validado e registrado nos
+  metadados). Nesses estágios, `mcp` ausente expõe **nenhum** MCP; uma lista
+  explícita expõe apenas os nomes autorizados e habilitados.
+- `implement`, `review`, `test`, `deliver`, `correct` e correlatos usam perfil
+  `default`, não recebem agente default e herdam todos os MCPs ativos do engine
+  quando `mcp` está ausente (ou apenas a lista explícita quando configurada).
+- `mcp` ausente e `mcp: []` são distintos: ausente herda o comportamento do
+  perfil; `[]` restringe explicitamente a nenhum MCP. Nomes vazios/duplicados ou
+  inexistentes em `engines.<engine-do-estágio>.mcp` falham no load citando
+  `stages.<estágio>.mcp`; servidor com `enabled: false` continua validado
+  estruturalmente mas não é exposto.
+- `agent` é normalizado (trim) e não pode ser vazio nem conter espaços ou
+  caracteres de controle; erro cita `stages.<estágio>.agent`.
+- A allowlist apenas restringe servidores já configurados e habilitados; nunca
+  cria nem habilita servidor MCP.
+
 ### Resiliência de rede (`waiting_network`)
 
 Falhas transitórias de conectividade (DNS, TLS, timeout de dial, `connection
@@ -1038,7 +1065,10 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` (o gate de processo `size` não é configurável em `workspace.gates`; decorre de `delivery.max_added_lines`) e
-  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`,
+  `stages.<estágio>.engine|model|agent|mcp` (o `agent` é normalizado/validado e
+  a lista `mcp` é normalizada e validada contra o engine efetivo do estágio,
+  inclusive quando o mesmo patch altera `stages.<estágio>.engine`; `mcp: []`
+  preserva a restrição explícita a nenhum MCP). `engines.*`, `telemetry.*`,
   `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
   `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
   `workspace.default_repo/max_test_concurrency/repo_map` e segredos são
@@ -1077,14 +1107,32 @@ engines:
 - `url`, `headers` e `enabled` configuram servidores remotos; `command` (array argv), `cwd` e `environment` configuram servidores locais. `enabled: false` ignora o servidor na renderização (a estrutura continua validada).
 - O `aiw` gera a configuração MCP por engine em `.aiw/mcp/` (diretório `0700`, arquivos `0600`, gitignored), apenas valida/renderiza servidores locais — não inicia o processo, isso fica com o cliente do engine. Headers e variáveis de `environment` não são logados, não entram em erros/eventos/prompts e são redigidos (`<redacted>`) no `configedit`/`config_get`; os valores ficam apenas no arquivo `.aiw/mcp/*.json` com `0600`.
 - Claude Code recebe `--mcp-config <arquivo>` e libera `mcp__<server>` via `allowed_tools`; remoto vira `type: http`, local vira `type: stdio` com `command`/`args`/`env`/`cwd`. opencode recebe `OPENCODE_CONFIG=<arquivo>`; remoto tem `oauth: false`, `codemode: false` e permissão `<server>_*`; local tem `type: local`, `command`, `cwd`, `environment` e a mesma permissão.
+- A renderização é **por chamada** conforme o estágio e a allowlist efetiva (`stages.<estágio>.mcp`). Chamadas sem restrição mantêm os nomes atuais `<engine>-opencode.json`/`<engine>-claude.json` (por exemplo `opencode-opencode.json` quando o engine se chama `opencode`); chamadas restritas usam sufixo hash determinístico da allowlist (`<engine>-opencode-<hash>.json`/`<engine>-claude-<hash>.json`), com escrita atômica, para não contaminar runs/estágios concorrentes. O arquivo apontado por `OPENCODE_CONFIG`/`--mcp-config` contém somente os servidores autorizados e habilitados; permissões `<server>_*`/`mcp__<server>` existem apenas para eles. Lista efetiva vazia gera arquivo próprio sem servidores nem permissões.
+- Estágios de pesquisa (`intake`, `requirements`, `architect`) usam o agente read-only `aiw-research` (quando o engine é opencode) e, por padrão, nenhum MCP. O `aiw-research` permite `read`/`glob`/`grep`/`webfetch`/`websearch` e `edit` apenas em `.aiw-run/**`; nega `edit` fora de `.aiw-run/**` (inclusive traversal com `..`), `subagent`, `bash`/`shell` e `aiw_*`. MCPs só ficam disponíveis pelos servidores autorizados na allowlist do estágio; nunca por curinga no agente.
+- opencode recebe `--agent <nome>` quando há agente efetivo (por exemplo `--agent aiw-research`) antes de `extra_args`/prompt; sem agente a flag não é emitida. Claude recebe o filtro de `--mcp-config`/`--allowedTools` por chamada, mas **não** recebe `--agent`; agente/perfil/allowlist continuam registrados em `run.json`/eventos `engine.call` sem segredos.
 - Sem `LINEAR_API_KEY`, o servidor remoto com `Authorization: Bearer ` é ignorado com aviso (não quebra a run); a validação de headers vazios não se aplica a servidores locais.
-- Prefira `/mcp/readonly`: o write-back oficial continua no source GraphQL, evitando que o agente mude o Linear por fora do pipeline.
+- Prefira `/mcp/readonly`: o write-back oficial continua no source GraphQL, evitando que o agente mude o Linear por fora do pipeline. Para agentes de pesquisa, use exclusivamente endpoints/credenciais read-only (ex.: `https://mcp.linear.app/mcp/readonly`) e nunca forneça credencial com poder de escrita a esses agentes. A allowlist de estágio não cria nem habilita servidores: apenas restringe os já configurados em `engines.<engine>.mcp`.
 - Nesta versão autenticamos por API key; OAuth interativo do MCP fica para depois.
+
+### Evidência de pesquisa (`research.md`)
+
+Os prompts de `intake`, `requirements` e `architect` trazem `ResearchPath`
+(`.aiw-run/research.md`) e instruem o agente a registrar fontes consultadas com
+URLs, consultas/pesquisas, comandos usados (quando houver), MCPs/ferramentas e
+conclusões verificáveis, ou declarar "Nenhuma fonte externa consultada". Cada
+estágio grave/atualize sua seção (`## intake`, `## requirements`,
+`## architect`) preservando as anteriores. O pipeline não inventa evidência:
+quando o agente grava `.aiw-run/research.md`, o espelhamento da run copia o
+arquivo para `.aiw/runs/<run-id>/research.md` e o registra em
+`run.artifacts`. `run.json` (`StageState`) e o evento `engine.call` registram
+`agent`, `profile`, lista ordenada de MCPs autorizados, restrição e nomes
+indisponíveis em override, sempre sem headers/tokens/environment/URLs com
+credenciais.
 
 ### Engines
 
-- `claude`: modo headless `claude -p --output-format json`; custo/tokens vêm do JSON.
-- `opencode`: `opencode run --format json` com o worktree como `cwd` do processo; parsing tolerante de eventos NDJSON.
+- `claude`: modo headless `claude -p --output-format json`; custo/tokens vêm do JSON. Recebe filtro MCP por estágio via `--mcp-config`/`--allowedTools`, mas não recebe `--agent` (agente/perfil ficam registrados nos metadados da run).
+- `opencode`: `opencode run --format json` com o worktree como `cwd` do processo; parsing tolerante de eventos NDJSON. Recebe `--agent <nome>` quando o estágio resolve um agente (por exemplo `aiw-research` nos estágios de pesquisa com driver opencode) e `OPENCODE_CONFIG` apontando para o arquivo MCP filtrado da chamada.
   - Custo e tokens são **somados** de todos os eventos `step_finish` emitidos (não é usado máximo nem um total final). Se o `step_finish` final não for emitido, o total fica parcial.
   - O provider/OpenCode pode reportar custo `0` (assinatura, promoção ou preço ausente); o AIW copia esse `0` fielmente.
   - `engines.opencode.pricing.<modelo>.input_per_mtok/output_per_mtok` é **opt-in** e só se aplica quando o custo reportado é exatamente `0`, com a fórmula `(input/1e6)*input_per_mtok + (output/1e6)*output_per_mtok`. Custo reportado `> 0` é preservado.

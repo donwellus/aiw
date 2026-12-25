@@ -15,8 +15,14 @@ import (
 
 const CoordinatorVersion = "17"
 
+// ResearchVersion é a versão do agente de pesquisa read-only aiw-research.
+const ResearchVersion = "1"
+
 //go:embed templates/agents/aiw-coordinator.md
 var coordinatorTemplate []byte
+
+//go:embed templates/agents/aiw-research.md
+var researchAgentTemplate []byte
 
 //go:embed templates/aiw-agents.md
 var agentsInstructionsTemplate []byte
@@ -53,26 +59,27 @@ func (Target) Install(ctx context.Context, root string, opts install.Options) (i
 		}
 	}
 	result := install.Result{}
-	agentPath := filepath.Join(baseDir, "agents", "aiw-coordinator.md")
-	agent := install.FileResult{Kind: install.FileAgent, Label: "agente", Path: agentPath}
-	result.Files = append(result.Files, agent)
-	if err := os.MkdirAll(filepath.Dir(agentPath), 0o755); err != nil {
+	if err := installManagedFile(
+		&result,
+		install.FileAgent,
+		"agente",
+		filepath.Join(baseDir, "agents", "aiw-coordinator.md"),
+		coordinatorTemplate,
+		"coordinator",
+		opts.Force,
+	); err != nil {
 		return result, err
 	}
-	existing, readErr := os.ReadFile(agentPath)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return result, readErr
-	}
-	if readErr == nil && !bytes.Equal(existing, coordinatorTemplate) {
-		if !opts.Force {
-			return result, fmt.Errorf("coordinator já existe em %s com conteúdo diferente; use --force para substituir", agentPath)
-		}
-	}
-	if readErr != nil || !bytes.Equal(existing, coordinatorTemplate) {
-		if err := os.WriteFile(agentPath, coordinatorTemplate, 0o644); err != nil {
-			return result, err
-		}
-		result.Files[0].Changed = true
+	if err := installManagedFile(
+		&result,
+		install.FileResearchAgent,
+		"agente de pesquisa",
+		filepath.Join(baseDir, "agents", "aiw-research.md"),
+		researchAgentTemplate,
+		"agente de pesquisa",
+		opts.Force,
+	); err != nil {
+		return result, err
 	}
 
 	instructionsPath := filepath.Join(baseDir, "aiw-agents.md")
@@ -91,7 +98,7 @@ func (Target) Install(ctx context.Context, root string, opts install.Options) (i
 		if err := os.WriteFile(instructionsPath, agentsInstructionsTemplate, 0o644); err != nil {
 			return result, err
 		}
-		result.Files[1].Changed = true
+		result.Files[len(result.Files)-1].Changed = true
 	}
 
 	config, err := renderConfig(binary, instructionsRef(configPath, instructionsPath))
@@ -112,23 +119,47 @@ func (Target) Install(ctx context.Context, root string, opts install.Options) (i
 		if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
 			return result, err
 		}
-		result.Files[2].Changed = true
+		result.Files[len(result.Files)-1].Changed = true
 	case bytes.Equal(existingConfig, []byte(config)):
 		result.AlreadyCurrent = true
 	default:
-		result.Files[2].Preserved = true
+		result.Files[len(result.Files)-1].Preserved = true
 		result.Message = "opencode.jsonc existente preservado; use --force para substituir"
 	}
 	if result.Message == "" {
 		result.Message = "coordinator instalado"
 	}
 	if !opts.Global {
-		result.Hint = "commite .opencode/agents/aiw-coordinator.md, .opencode/aiw-agents.md e opencode.jsonc no repositório"
+		result.Hint = "commite .opencode/agents/aiw-coordinator.md, .opencode/agents/aiw-research.md, .opencode/aiw-agents.md e opencode.jsonc no repositório"
 	}
 	return result, nil
 }
 
-// Inspect inspeciona o coordinator instalado.
+func installManagedFile(result *install.Result, kind install.FileKind, label, path string, content []byte, name string, force bool) error {
+	file := install.FileResult{Kind: kind, Label: label, Path: path}
+	result.Files = append(result.Files, file)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	existing, readErr := os.ReadFile(path)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return readErr
+	}
+	if readErr == nil && !bytes.Equal(existing, content) {
+		if !force {
+			return fmt.Errorf("%s já existe em %s com conteúdo diferente; use --force para substituir", name, path)
+		}
+	}
+	if readErr != nil || !bytes.Equal(existing, content) {
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			return err
+		}
+		result.Files[len(result.Files)-1].Changed = true
+	}
+	return nil
+}
+
+// Inspect inspeciona o coordinator e o agente de pesquisa instalados.
 func (Target) Inspect(ctx context.Context, root string, opts install.Options) (install.Status, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -140,9 +171,15 @@ func (Target) Inspect(ctx context.Context, root string, opts install.Options) (i
 		return install.Status{}, err
 	}
 	path := filepath.Join(baseDir, "agents", "aiw-coordinator.md")
+	researchPath := filepath.Join(baseDir, "agents", "aiw-research.md")
+	research := inspectManagedFile(researchPath, researchAgentTemplate, ResearchVersion, "<!-- aiw-research: v")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return install.Status{Path: path, ExpectedVersion: CoordinatorVersion}, nil
+		return install.Status{
+			Path:            path,
+			ExpectedVersion: CoordinatorVersion,
+			Research:        research,
+		}, nil
 	}
 	if err != nil {
 		return install.Status{}, err
@@ -154,7 +191,21 @@ func (Target) Inspect(ctx context.Context, root string, opts install.Options) (i
 		Version:         version,
 		ExpectedVersion: CoordinatorVersion,
 		Current:         bytes.Equal(data, coordinatorTemplate) && version == CoordinatorVersion,
+		Research:        research,
 	}, nil
+}
+
+func inspectManagedFile(path string, template []byte, expectedVersion, marker string) install.FileStatus {
+	status := install.FileStatus{Path: path, ExpectedVersion: expectedVersion}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return status
+	}
+	version := markerVersion(string(data), marker)
+	status.Installed = true
+	status.Version = version
+	status.Current = bytes.Equal(data, template) && version == expectedVersion
+	return status
 }
 
 func renderConfig(binary, instructionsRef string) (string, error) {
@@ -199,7 +250,10 @@ func paths(root string, global bool) (string, string, error) {
 }
 
 func commentVersion(content string) string {
-	marker := "<!-- aiw-coordinator: v"
+	return markerVersion(content, "<!-- aiw-coordinator: v")
+}
+
+func markerVersion(content, marker string) string {
 	index := strings.Index(content, marker)
 	if index < 0 {
 		return ""
