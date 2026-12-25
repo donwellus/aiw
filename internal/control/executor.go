@@ -584,14 +584,31 @@ func (e *Executor) runSyncBranch(ctx context.Context, operation *Operation) (map
 
 	trace := e.tel.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
 	stack, _ := operation.Args["stack"].(bool)
+	automatic, _ := operation.Args["automatic"].(bool)
+	manualRetry, _ := operation.Args["manual_retry"].(bool)
+	if manualRetry {
+		automatic = false
+	}
 	ctx = pipeline.WithPauseSources(ctx, pipeline.PauseSources{DrainFile: true})
 	res, runErr := e.newPipeline().SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
 		Strategy:         strategy,
 		Force:            force,
 		BudgetUSD:        operationBudget(operation.Args),
 		StackPropagation: stack,
+		Automatic:        automatic,
 	})
 	result := syncBranchResultMap(run.ID, res)
+	if res != nil && res.Action != "" {
+		result["branch_sync_action"] = res.Action
+	}
+	if current, loadErr := pipeline.LoadRun(e.cfg, run.ID); loadErr == nil && current.BranchSync != nil {
+		if action := pipeline.BranchSyncAction(current.BranchSync); action != "" {
+			result["branch_sync_action"] = action
+		}
+		if result["result"] == "skipped" && current.BranchSync.Stage != "" {
+			result["stage"] = current.BranchSync.Stage
+		}
+	}
 	if recErr := e.reconcileStackTaskRecords(run.ID); recErr != nil {
 		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", run.ID, "error", recErr)
 		if runErr == nil {

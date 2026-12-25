@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -68,17 +69,31 @@ func checkStackBehind(ctx context.Context, run *pipeline.RunState) stackBehindIn
 	if err != nil || changed {
 		return stackBehindInfo{}
 	}
+	head, err := wt.Head(ctx)
+	if err != nil {
+		return stackBehindInfo{}
+	}
 	baseRef := strings.TrimSpace(run.BaseBranch)
 	if baseRef == "" {
 		return stackBehindInfo{}
 	}
-	head, _ := wt.Head(ctx)
 	behind, target, err := wt.BaseBehind(ctx, baseRef)
 	if err != nil {
 		return stackBehindInfo{}
 	}
 	conflict := run.BaseSync != nil && run.BaseSync.Status == "conflict" && run.BaseSync.ToCommit == target
 	return stackBehindInfo{valid: true, behind: behind, head: strings.TrimSpace(head), target: target, conflict: conflict}
+}
+
+func evaluateStackSyncGate(cfg *config.Config, run *pipeline.RunState, info stackBehindInfo, now time.Time) (allow bool, reason string, terminalSkip bool) {
+	if info.conflict || (run != nil && run.BranchSync != nil && run.BranchSync.Status == "conflict") {
+		return false, "conflict", false
+	}
+	maxRetries := 0
+	if cfg != nil {
+		maxRetries = cfg.Network.MaxRetries
+	}
+	return pipeline.EvaluateBranchSyncGate(run, info.head, info.target, now, maxRetries)
 }
 
 // EnqueueStackPropagations faz o sweep de pilha: retargets pendentes,
@@ -123,16 +138,21 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 			}
 		}
 	}
-	enqueueSync := func(runID string) {
+	enqueueSync := func(runID string, manualRetry bool) {
 		if enqueuedSync[runID] {
 			return
 		}
 		enqueuedSync[runID] = true
-		_, ok, err := ops.EnqueueIfIdle(ActionSyncBranch, runID, map[string]any{
-			"strategy": "merge",
-			"force":    false,
-			"stack":    true,
-		}, nil)
+		args := map[string]any{
+			"strategy":  "merge",
+			"force":     false,
+			"stack":     true,
+			"automatic": !manualRetry,
+		}
+		if manualRetry {
+			args["manual_retry"] = true
+		}
+		_, ok, err := ops.EnqueueIfIdle(ActionSyncBranch, runID, args, nil)
 		if err != nil {
 			recordErr(err)
 			return
@@ -141,6 +161,15 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 			enqueued++
 		}
 	}
+	recordSkip := func(run *pipeline.RunState, info stackBehindInfo, reason string) {
+		if err := p.RecordStackSyncSkip(ctx, run.ID, info.head, info.target, reason); err != nil {
+			if pipeline.IsRunBusyForStackMutation(err) {
+				return
+			}
+			recordErr(err)
+		}
+	}
+	now := time.Now().UTC()
 
 	// 1) retry de retargets: quem ainda tem StackRetargetBase não sincroniza.
 	for _, run := range runs {
@@ -172,7 +201,15 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 				continue
 			}
 		}
-		enqueueSync(run.ID)
+		allow, reason, terminalSkip := evaluateStackSyncGate(cfg, run, info, now)
+		if !allow {
+			if terminalSkip {
+				recordSkip(run, info, reason)
+			}
+			continue
+		}
+		manualRetry := run.BranchSync != nil && run.BranchSync.ManualRetryRequested
+		enqueueSync(run.ID, manualRetry)
 	}
 
 	// 2) StackSyncPending: enfileira sync se atrás; conclui already_current.
@@ -194,7 +231,15 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 			if info.conflict {
 				continue
 			}
-			enqueueSync(run.ID)
+			allow, reason, terminalSkip := evaluateStackSyncGate(cfg, run, info, now)
+			if !allow {
+				if terminalSkip {
+					recordSkip(run, info, reason)
+				}
+				continue
+			}
+			manualRetry := run.BranchSync != nil && run.BranchSync.ManualRetryRequested
+			enqueueSync(run.ID, manualRetry)
 			continue
 		}
 		if err := p.CompleteStackPropagation(ctx, run.ID); err != nil {

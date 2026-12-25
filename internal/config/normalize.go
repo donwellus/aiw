@@ -20,8 +20,25 @@ func (c *Config) Normalize() error {
 	c.normalizeTestCommands()
 	c.normalizeDelivery()
 	c.applyDefaults()
+	c.normalizeStages()
 	c.mirrorTasks()
 	return nil
+}
+
+// normalizeStages aplica trim em agent e nos itens de mcp sem colapsar nil em
+// slice vazio, preservando a semântica ausente vs mcp: [].
+func (c *Config) normalizeStages() {
+	for stage, sc := range c.Stages {
+		sc.Agent = strings.TrimSpace(sc.Agent)
+		if sc.MCP != nil {
+			normalized := make([]string, len(sc.MCP))
+			for i, item := range sc.MCP {
+				normalized[i] = strings.TrimSpace(item)
+			}
+			sc.MCP = normalized
+		}
+		c.Stages[stage] = sc
+	}
 }
 
 func (c *Config) addWarning(message string) {

@@ -38,12 +38,21 @@ func pauseSourcesFrom(ctx context.Context) PauseSources {
 	return sources
 }
 
+// PauseRequestedError preserva errors.Is(err, ErrPauseRequested) e carrega o
+// request_id do drain que causou a pausa, quando houver.
+type PauseRequestedError struct {
+	DrainRequestID string
+}
+
+func (e *PauseRequestedError) Error() string { return ErrPauseRequested.Error() }
+func (e *PauseRequestedError) Unwrap() error { return ErrPauseRequested }
+
 // stopRequested informa por que a run deve parar agora: cancelamento, depois
 // pausa. Recebe o diretório, e não a run, para poder ser chamada em paralelo.
 func (p *Pipeline) stopRequested(ctx context.Context, runDir string) error {
 	// A pausa é lida antes: um cancelamento anterior a ela, mesmo que chegue no
 	// meio desta consulta, ainda é visto abaixo e vence.
-	paused := p.pauseRequested(ctx, runDir)
+	paused, drainRequestID := p.pauseRequested(ctx, runDir)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -51,22 +60,38 @@ func (p *Pipeline) stopRequested(ctx context.Context, runDir string) error {
 		return context.Canceled
 	}
 	if paused {
+		if drainRequestID != "" {
+			return &PauseRequestedError{DrainRequestID: drainRequestID}
+		}
 		return ErrPauseRequested
 	}
 	return nil
 }
 
-func (p *Pipeline) pauseRequested(ctx context.Context, runDir string) bool {
+func (p *Pipeline) pauseRequested(ctx context.Context, runDir string) (bool, string) {
 	sources := pauseSourcesFrom(ctx)
+	dataDir := p.Cfg.DataDir()
+	// Pausa explícita do usuário (global ou marcador da run) prevalece e não
+	// associa causa de drain.
+	if pause.Active(dataDir) || (sources.RunMarker && fileExists(filepath.Join(runDir, PauseMarker))) {
+		return true, ""
+	}
+	drainingActive := false
 	select {
 	case <-sources.Drain:
-		return true
+		drainingActive = true
 	default:
 	}
-	dataDir := p.Cfg.DataDir()
-	return pause.Active(dataDir) ||
-		(sources.DrainFile && draining.Active(dataDir)) ||
-		(sources.RunMarker && fileExists(filepath.Join(runDir, PauseMarker)))
+	if !drainingActive && sources.DrainFile && draining.Active(dataDir) {
+		drainingActive = true
+	}
+	if !drainingActive {
+		return false, ""
+	}
+	if state, ok := draining.Read(dataDir); ok && state.Reason == "restart" && state.RequestID != "" {
+		return true, state.RequestID
+	}
+	return true, ""
 }
 
 // acquireEngineSlot espera vaga para a engine e desiste se a pausa ou o

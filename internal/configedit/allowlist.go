@@ -24,6 +24,7 @@ var deliveryFields = map[string]fieldKind{
 	"ci_timeout":                   kindDuration,
 	"ci_poll_interval":             kindDuration,
 	"max_fix_rounds":               kindInt,
+	"guided_rounds":                kindInt,
 	"ci_fix":                       kindBool,
 	"ci_fix_checks":                kindStringList,
 	"max_ci_fix_rounds":            kindInt,
@@ -162,6 +163,10 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 		switch parts[2] {
 		case "engine", "model":
 			return fieldSpec{path: trimmed, kind: kindString}, nil
+		case "agent":
+			return fieldSpec{path: trimmed, kind: kindStageAgent}, nil
+		case "mcp":
+			return fieldSpec{path: trimmed, kind: kindStageMCPList}, nil
 		}
 	}
 	_ = cfg
@@ -173,6 +178,9 @@ func normalizePatch(cfg *config.Config, patch Patch) (Patch, error) {
 		return Patch{}, fmt.Errorf("patch vazio")
 	}
 	out := Patch{Set: make(map[string]any, len(patch.Set))}
+	// Fase 1: normaliza todos os campos e valida engines explicitamente
+	// alterados. A allowlist de MCP é validada na fase 2 contra o engine
+	// efetivo do estágio, considerando um engine alterado no mesmo patch.
 	for path, value := range patch.Set {
 		if value == nil {
 			return Patch{}, fmt.Errorf("valor nulo não permitido para %s", path)
@@ -197,6 +205,31 @@ func normalizePatch(cfg *config.Config, patch Patch) (Patch, error) {
 		}
 		out.Set[path] = normalized
 	}
+	// Fase 2: valida allowlist explícita de MCP contra o engine efetivo do
+	// estágio (patch de engine vence o config atual).
+	for path, value := range out.Set {
+		if !strings.HasPrefix(path, "stages.") || !strings.HasSuffix(path, ".mcp") {
+			continue
+		}
+		stage := strings.TrimSuffix(strings.TrimPrefix(path, "stages."), ".mcp")
+		engineName := cfg.StageEngine(stage)
+		if patched, ok := out.Set["stages."+stage+".engine"]; ok {
+			if name, ok := patched.(string); ok && name != "" {
+				engineName = name
+			}
+		}
+		ec, err := cfg.EngineConfig(engineName)
+		if err != nil {
+			return Patch{}, fmt.Errorf("%s: %w", path, err)
+		}
+		names, ok := value.([]string)
+		if !ok {
+			return Patch{}, fmt.Errorf("%s: esperado lista de textos", path)
+		}
+		if err := config.ValidateStageMCPList(stage, engineName, ec, names); err != nil {
+			return Patch{}, err
+		}
+	}
 	return out, nil
 }
 
@@ -208,6 +241,9 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		n, err := toInt64(value)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		if spec.path == "delivery.guided_rounds" && n < 0 {
+			return nil, fmt.Errorf("%s: não pode ser negativo", spec.path)
 		}
 		return n, nil
 	case kindNumber:
@@ -228,6 +264,26 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 			return config.NormalizeBaseUpdatePolicy(spec.path, s)
 		}
 		return s, nil
+	case kindStageAgent:
+		s, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: esperado texto", spec.path)
+		}
+		normalized, err := config.NormalizeStageAgent(s)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		return normalized, nil
+	case kindStageMCPList:
+		list, err := toStringList(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		normalized, err := config.NormalizeStageMCP(list)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		return normalized, nil
 	case kindDuration:
 		d, err := toDuration(value)
 		if err != nil {
@@ -420,7 +476,9 @@ func toDuration(value any) (time.Duration, error) {
 func toStringList(value any) ([]string, error) {
 	switch v := value.(type) {
 	case []string:
-		return append([]string(nil), v...), nil
+		out := make([]string, len(v))
+		copy(out, v)
+		return out, nil
 	case []any:
 		out := make([]string, 0, len(v))
 		for _, item := range v {

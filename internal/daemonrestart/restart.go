@@ -18,11 +18,35 @@ import (
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/prompts"
 )
 
 const DefaultTimeout = 15 * time.Minute
+
+const (
+	StatusRunning   = "running"
+	StatusSucceeded = "succeeded"
+	StatusFailed    = "failed"
+	StatusCanceled  = "canceled"
+)
+
+// ErrCanceled indica que um restart gracioso foi cancelado explicitamente.
+var ErrCanceled = errors.New("restart cancelado")
+
+// CanceledError descreve o encerramento do processo do restart cancelado,
+// preservando mensagem própria distinta do timeout.
+type CanceledError struct {
+	RequestID string
+	OldPID    int
+}
+
+func (e *CanceledError) Error() string {
+	return fmt.Sprintf("restart %s cancelado; daemon antigo pid=%d mantido vivo e novo daemon não foi iniciado", e.RequestID, e.OldPID)
+}
+
+func (e *CanceledError) Unwrap() error { return ErrCanceled }
 
 type State struct {
 	ID         string    `json:"id"`
@@ -83,16 +107,16 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 		id = NewID()
 	}
 	drainTimeout, drainOrigin, heartbeatTimeout := resolveTimeouts(cfg, opts.Timeout)
-	state := State{ID: id, Status: "running", StartedAt: time.Now().UTC()}
+	state := State{ID: id, Status: StatusRunning, StartedAt: time.Now().UTC()}
 	if err := writeState(cfg, state); err != nil {
 		return err
 	}
 	lock, err := draining.AcquireLock(cfg.DataDir())
 	if err != nil {
-		state.Status = "failed"
+		state.Status = StatusFailed
 		state.Message = err.Error()
 		state.FinishedAt = time.Now().UTC()
-		_ = writeState(cfg, state)
+		_ = failState(cfg, state, err)
 		return err
 	}
 	defer lock.Release()
@@ -144,23 +168,43 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 			return failState(cfg, state, err)
 		}
 		deadline := time.Now().Add(drainTimeout)
-		for process.Alive(info.PID) {
+		for {
+			if current, ok := LoadState(cfg, id); ok && current.Status == StatusCanceled {
+				return &CanceledError{RequestID: id, OldPID: info.PID}
+			}
+			if !process.Alive(info.PID) {
+				break
+			}
 			if time.Now().After(deadline) {
-				_ = draining.Clear(cfg.DataDir())
-				_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
-					Name:      daemonevents.EventDrainTimeout,
-					PID:       info.PID,
-					RequestID: id,
-					Meta:      map[string]any{"timeout": drainTimeout.String(), "timeout_origin": drainOrigin, "reason": "restart"},
-				})
-				return failState(cfg, state, fmt.Errorf("daemon %d não encerrou após %s; daemon mantido vivo e novo daemon não foi iniciado (use --force)", info.PID, drainTimeout))
+				return timeoutRestart(cfg, state, id, info.PID, drainTimeout, drainOrigin)
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
 
-	// Nunca herdar o estado de drain para o novo processo.
+	// Nunca herdar o estado de drain para o novo processo. A decisão de
+	// prosseguir é serializada com o cancelamento pelo lock de transição.
+	transitionLock, err := draining.AcquireTransitionLock(cfg.DataDir())
+	if err != nil {
+		return failState(cfg, state, err)
+	}
+	if current, ok := LoadState(cfg, id); ok && current.Status == StatusCanceled {
+		transitionLock.Release()
+		return &CanceledError{RequestID: id, OldPID: info.PID}
+	}
+	if drainState, ok := draining.Read(cfg.DataDir()); ok {
+		if drainState.RequestID != "" && drainState.RequestID != id {
+			transitionLock.Release()
+			return failState(cfg, state, fmt.Errorf("drenagem ativa pertence a outro pedido (%s)", drainState.RequestID))
+		}
+		if drainState.Reason != "" && drainState.Reason != "restart" {
+			transitionLock.Release()
+			return failState(cfg, state, fmt.Errorf("drenagem ativa é de %s; restart abortado", drainState.Reason))
+		}
+	}
 	_ = draining.Clear(cfg.DataDir())
+	transitionLock.Release()
+
 	logFile, err := os.OpenFile(logPath(cfg, plan.Spec), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return failState(cfg, state, err)
@@ -184,7 +228,7 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 	for time.Now().Before(deadline) {
 		next, nextActive := control.DaemonActive(cfg, 5*time.Second)
 		if nextActive && next.PID != info.PID {
-			state.Status = "succeeded"
+			state.Status = StatusSucceeded
 			state.Message = "daemon reiniciado"
 			state.FinishedAt = time.Now().UTC()
 			_ = writeState(cfg, state)
@@ -226,6 +270,22 @@ func waitGone(pid int, d time.Duration) bool {
 
 func Latest(cfg *config.Config) (State, bool) {
 	data, err := os.ReadFile(filepath.Join(restartsDir(cfg), "latest.json"))
+	if err != nil {
+		return State{}, false
+	}
+	var state State
+	if err := json.Unmarshal(data, &state); err != nil {
+		return State{}, false
+	}
+	return state, true
+}
+
+// LoadState lê o estado persistido de um restart pelo request_id.
+func LoadState(cfg *config.Config, id string) (State, bool) {
+	if cfg == nil || strings.TrimSpace(id) == "" {
+		return State{}, false
+	}
+	data, err := os.ReadFile(StatePath(cfg, id))
 	if err != nil {
 		return State{}, false
 	}
@@ -411,27 +471,104 @@ func appendAuditLog(cfg *config.Config, id string, plan RestartPlan) error {
 	return err
 }
 
-func writeState(cfg *config.Config, state State) error {
-	if err := os.MkdirAll(restartsDir(cfg), 0o755); err != nil {
+func writeStateAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	tmp, err := os.CreateTemp(dir, ".restart-*.tmp")
 	if err != nil {
 		return err
 	}
-	statePath := StatePath(cfg, state.ID)
-	if err := os.WriteFile(statePath, append(data, '\n'), 0o644); err != nil {
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return os.WriteFile(filepath.Join(restartsDir(cfg), "latest.json"), append(data, '\n'), 0o644)
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func writeStateRaw(cfg *config.Config, state State) error {
+	if err := os.MkdirAll(restartsDir(cfg), 0o755); err != nil {
+		return err
+	}
+	data, err := jsonfile.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload := data
+	if err := writeStateAtomic(StatePath(cfg, state.ID), payload); err != nil {
+		return err
+	}
+	return writeStateAtomic(filepath.Join(restartsDir(cfg), "latest.json"), payload)
+}
+
+// writeStateGuarded exige que o chamador detenha o lock de transição. Nunca
+// sobrescreve um estado canceled com outro status.
+func writeStateGuarded(cfg *config.Config, state State) error {
+	if current, ok := LoadState(cfg, state.ID); ok && current.Status == StatusCanceled && state.Status != StatusCanceled {
+		return nil
+	}
+	return writeStateRaw(cfg, state)
+}
+
+func writeState(cfg *config.Config, state State) error {
+	lock, err := draining.AcquireTransitionLock(cfg.DataDir())
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return writeStateGuarded(cfg, state)
 }
 
 func failState(cfg *config.Config, state State, err error) error {
-	state.Status = "failed"
+	state.Status = StatusFailed
 	state.Message = err.Error()
 	state.FinishedAt = time.Now().UTC()
-	_ = writeState(cfg, state)
+	lock, lockErr := draining.AcquireTransitionLock(cfg.DataDir())
+	if lockErr != nil {
+		if current, ok := LoadState(cfg, state.ID); ok && current.Status == StatusCanceled {
+			return err
+		}
+		_ = writeStateRaw(cfg, state)
+		return err
+	}
+	defer lock.Release()
+	if current, ok := LoadState(cfg, state.ID); ok && current.Status == StatusCanceled {
+		return err
+	}
+	_ = writeStateRaw(cfg, state)
 	return err
+}
+
+func timeoutRestart(cfg *config.Config, state State, id string, oldPID int, drainTimeout time.Duration, drainOrigin string) error {
+	lock, lockErr := draining.AcquireTransitionLock(cfg.DataDir())
+	if lockErr != nil {
+		return failState(cfg, state, lockErr)
+	}
+	if current, ok := LoadState(cfg, id); ok && current.Status == StatusCanceled {
+		lock.Release()
+		return &CanceledError{RequestID: id, OldPID: oldPID}
+	}
+	_ = draining.Clear(cfg.DataDir())
+	timeoutErr := fmt.Errorf("daemon %d não encerrou após %s; daemon mantido vivo e novo daemon não foi iniciado (use --force)", oldPID, drainTimeout)
+	failed := state
+	failed.Status = StatusFailed
+	failed.Message = timeoutErr.Error()
+	failed.FinishedAt = time.Now().UTC()
+	_ = writeStateRaw(cfg, failed)
+	lock.Release()
+	_ = daemonevents.RecordWithConfig(context.Background(), cfg, daemonevents.Event{
+		Name:      daemonevents.EventDrainTimeout,
+		PID:       oldPID,
+		RequestID: id,
+		Meta:      map[string]any{"timeout": drainTimeout.String(), "timeout_origin": drainOrigin, "reason": "restart"},
+	})
+	return timeoutErr
 }
 
 func restartsDir(cfg *config.Config) string {

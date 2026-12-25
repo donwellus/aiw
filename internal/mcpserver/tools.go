@@ -98,7 +98,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "run_show",
 			"title":       "Detalhar run",
-			"description": "Mostra run.json e os últimos eventos de uma execução.",
+			"description": "Mostra run.json e os últimos eventos de uma execução, incluindo branch_sync e branch_sync_action quando houver estado de sync de branch.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":       map[string]any{"type": "string", "description": "ID da run"},
 				"events_limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
@@ -156,9 +156,10 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_restart",
 			"title":       "Reiniciar daemon",
-			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até o fim da chamada de engine em andamento e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m.",
+			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até o fim da chamada de engine em andamento e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m. Use cancel=true (com confirm=true) para cancelar um restart gracioso em andamento mantendo o daemon atual vivo: remove o drain, não inicia novo daemon, não desfaz config apply e retoma apenas runs pausadas por essa drenagem. cancel=true não pode ser combinado com force, timeout_seconds ou overrides; recusa sem restart ativo, drain de daemon_stop e daemon antigo já encerrado/concluído.",
 			"inputSchema": objectSchema(map[string]any{
-				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
+				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart (ou do cancelamento)"},
+				"cancel":           map[string]any{"type": "boolean", "description": "Cancela um restart gracioso em andamento mantendo o daemon atual vivo; exige confirm=true e não pode ser combinado com force, timeout_seconds ou overrides"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
 				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Intervalo; default do config"},
 				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios (opcional)"},
@@ -301,7 +302,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "sync_branch",
 			"title":       "Sincronizar branch da run",
-			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run.",
+			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run. No sync de pilha, o sweep automático não repete a mesma falha para o mesmo par de commits (gate por from_head/to_commit), falhas transitórias usam backoff/limite de network.* e pedidos explícitos reaproveitam a resolução de conflito preservada sem chamar o engine de novo.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":     map[string]any{"type": "string", "description": "ID da run"},
 				"confirm":    map[string]any{"type": "boolean", "description": "Confirma a sincronização"},
@@ -461,6 +462,18 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
+			"name":        "guide",
+			"title":       "Orientar e liberar rodadas",
+			"description": "Registra orientação humana em uma run pausada em delivery, libera rodadas de review externo/conflito e enfileira o resume. Exige confirm=true e texto não vazio; rounds opcional > 0.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":   map[string]any{"type": "string", "description": "ID da run pausada em delivery"},
+				"feedback": map[string]any{"type": "string", "description": "Texto da orientação humana (não vazio)"},
+				"rounds":   map[string]any{"type": "integer", "minimum": 1, "description": "Rodadas liberadas (> 0); default delivery.guided_rounds"},
+				"confirm":  map[string]any{"type": "boolean", "description": "Confirmação explícita de liberar rodadas"},
+			}, "run_id", "feedback", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
 			"name":        "operation_cancel",
 			"title":       "Cancelar operação",
 			"description": "Cancela uma operação assíncrona pendente ou em execução.",
@@ -565,6 +578,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolCILog(ctx, params.Arguments)
 	case "ci_decision":
 		return s.toolCIDecision(params.Arguments)
+	case "guide":
+		return s.toolGuide(params.Arguments)
 	case "runs":
 		return s.toolRuns(ctx, params.Arguments)
 	case "run_show":
@@ -650,7 +665,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply":
 		return true
 	default:
 		return false
@@ -1091,6 +1106,7 @@ func (s *Server) toolUpdateStatus() (any, *rpcError) {
 
 type daemonRestartArgs struct {
 	Confirm         bool    `json:"confirm"`
+	Cancel          bool    `json:"cancel"`
 	Workers         int     `json:"workers"`
 	IntervalSeconds int     `json:"interval_seconds"`
 	Engine          string  `json:"engine"`
@@ -1136,6 +1152,32 @@ func buildDaemonRestartArgv(cfg *config.Config, id string, args daemonRestartArg
 	return argv
 }
 
+func daemonRestartCancelConflict(raw json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return ""
+	}
+	conflicts := []struct {
+		key  string
+		flag string
+	}{
+		{"force", "--force"},
+		{"timeout_seconds", "--timeout"},
+		{"workers", "--workers"},
+		{"interval_seconds", "--interval"},
+		{"source", "--source"},
+		{"engine", "--engine"},
+		{"budget_usd", "--budget"},
+		{"max_tasks", "--max-tasks"},
+	}
+	for _, conflict := range conflicts {
+		if _, ok := fields[conflict.key]; ok {
+			return conflict.flag
+		}
+	}
+	return ""
+}
+
 func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	var args daemonRestartArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -1143,6 +1185,31 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	}
 	if !args.Confirm {
 		return toolError("restart exige confirm=true"), nil
+	}
+	if args.Cancel {
+		if flag := daemonRestartCancelConflict(raw); flag != "" {
+			return toolError(fmt.Sprintf("--cancel não pode ser combinado com %s", flag)), nil
+		}
+		result, err := daemonrestart.Cancel(context.Background(), s.cfg, daemonrestart.CancelOptions{})
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		payload := map[string]any{
+			"request_id":   result.RequestID,
+			"restart_id":   result.RequestID,
+			"old_pid":      result.OldPID,
+			"status":       result.Status,
+			"message":      result.Message,
+			"resumed_runs": result.ResumedRuns,
+		}
+		if result.Warning != "" {
+			payload["warning"] = result.Warning
+		}
+		value, err := toolResult(payload)
+		if err != nil {
+			return nil, invalidParams(err)
+		}
+		return value, nil
 	}
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
@@ -2034,11 +2101,27 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 	if len(events) > limit {
 		events = events[len(events)-limit:]
 	}
-	result, err := toolResult(map[string]any{"run": run, "events": events})
+	view := runShowView{RunState: run, GuidanceSummary: pipeline.BuildGuidanceSummary(run)}
+	payload := map[string]any{"run": view, "events": events}
+	if run.BranchSync != nil {
+		payload["branch_sync"] = run.BranchSync
+		if action := pipeline.BranchSyncAction(run.BranchSync); action != "" {
+			payload["branch_sync_action"] = action
+		}
+	}
+	result, err := toolResult(payload)
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
 	return result, nil
+}
+
+// runShowView preserva todos os campos da run e acrescenta o resumo derivado
+// da orientação humana apenas na serialização de run_show, sem persistir no
+// run.json.
+type runShowView struct {
+	*pipeline.RunState
+	GuidanceSummary *pipeline.GuidanceSummary `json:"guidance_summary,omitempty"`
 }
 
 func (s *Server) toolEvents(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
@@ -2356,25 +2439,7 @@ func ciLogToolResult(resp ciLogResponse) (any, *rpcError) {
 }
 
 func (s *Server) readPersistedCILog(run *pipeline.RunState, check string, entry pipeline.CILogState) (string, string, bool) {
-	safe := pipeline.SanitizeCheckName(check)
-	candidates := []string{
-		entry.Path,
-		filepath.Join(s.cfg.RunsDir(), run.ID, "ci-failure-"+safe+".log"),
-		filepath.Join(run.Worktree, ".aiw-run", "ci-failure-"+safe+".log"),
-	}
-	seen := map[string]bool{}
-	for _, candidate := range candidates {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || seen[candidate] {
-			continue
-		}
-		seen[candidate] = true
-		data, err := os.ReadFile(candidate)
-		if err == nil {
-			return string(data), candidate, true
-		}
-	}
-	return "", "", false
+	return pipeline.ReadPersistedCILog(s.cfg, run, check, entry)
 }
 
 func (s *Server) ciRetryAfterSeconds() int {
@@ -2417,6 +2482,92 @@ func (s *Server) toolCIDecision(raw json.RawMessage) (any, *rpcError) {
 		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation, "feedback_path": feedbackPath})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolGuide(raw json.RawMessage) (any, *rpcError) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, invalidParams(err)
+	}
+	var args struct {
+		RunID    string `json:"run_id"`
+		Feedback string `json:"feedback"`
+		Confirm  bool   `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("guide exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Feedback) == "" {
+		return toolError("orientação vazia: informe um texto não vazio"), nil
+	}
+	var roundsPtr *int
+	if rawRounds, present := fields["rounds"]; present {
+		trimmed := strings.TrimSpace(string(rawRounds))
+		if trimmed == "" || trimmed == "null" {
+			return toolError("rounds inválido: esperado inteiro maior que zero"), nil
+		}
+		var n int64
+		if err := json.Unmarshal(rawRounds, &n); err != nil {
+			return toolError("rounds inválido: esperado inteiro maior que zero"), nil
+		}
+		if n <= 0 {
+			return toolError("rounds inválido: esperado inteiro maior que zero"), nil
+		}
+		value := int(n)
+		roundsPtr = &value
+	}
+	run, err := pipeline.LoadRun(s.cfg, args.RunID)
+	if err != nil {
+		return toolError("run não encontrada: " + err.Error()), nil
+	}
+	if run.Status != "paused" || run.Stage != "deliver" {
+		return toolError(fmt.Sprintf("run %s está %s no estágio %s; orientação exige run pausada em delivery (deliver)", args.RunID, run.Status, run.Stage)), nil
+	}
+	info, active := control.DaemonActive(s.cfg, 15*time.Second)
+	if !active {
+		return toolError("daemon não está ativo; inicie aiw daemon para processar operações assíncronas"), nil
+	}
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	var guideResult control.GuideResult
+	operation, ok, err := store.EnqueueIfIdle(control.ActionResume, args.RunID, map[string]any{}, func() error {
+		result, guideErr := control.Guide(s.cfg, args.RunID, args.Feedback, roundsPtr, pipeline.GuidanceChannelMCP)
+		if guideErr != nil {
+			return guideErr
+		}
+		guideResult = result
+		return nil
+	})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
+	}
+	message := fmt.Sprintf("orientação registrada: rounds=%d origem=%s", guideResult.Rounds, guideResult.Origin)
+	value, err := toolResult(map[string]any{
+		"run_id":    guideResult.RunID,
+		"rounds":    guideResult.Rounds,
+		"origin":    guideResult.Origin,
+		"actor":     guideResult.Actor,
+		"channel":   guideResult.Channel,
+		"at":        guideResult.At,
+		"operation": operation,
+		"daemon":    info,
+		"message":   message,
+	})
 	if err != nil {
 		return nil, invalidParams(err)
 	}

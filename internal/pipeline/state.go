@@ -11,19 +11,25 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/source"
 )
 
 type StageState struct {
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Engine    string    `json:"engine,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	CostUSD   float64   `json:"cost_usd,omitempty"`
-	Rounds    int       `json:"rounds,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-	EndedAt   time.Time `json:"ended_at,omitempty"`
+	Name           string    `json:"name"`
+	Status         string    `json:"status"`
+	Engine         string    `json:"engine,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Agent          string    `json:"agent,omitempty"`
+	Profile        string    `json:"profile,omitempty"`
+	MCP            []string  `json:"mcp,omitempty"`
+	MCPRestricted  bool      `json:"mcp_restricted,omitempty"`
+	MCPUnavailable []string  `json:"mcp_unavailable,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	CostUSD        float64   `json:"cost_usd,omitempty"`
+	Rounds         int       `json:"rounds,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	EndedAt        time.Time `json:"ended_at,omitempty"`
 }
 
 type ExternalReviewState struct {
@@ -33,12 +39,26 @@ type ExternalReviewState struct {
 	LastFeedbackAt time.Time `json:"last_feedback_at,omitempty"`
 	ConflictPath   string    `json:"conflict_path,omitempty"`
 
+	// AnalysisSeq numera toda análise do corretor externo (normal ou triagem)
+	// nos artefatos external-review(-feedback)-round-N.md e no ExternalRound.
+	// Rounds continua contando somente rodadas de correção (max_fix_rounds).
+	AnalysisSeq int `json:"analysis_seq,omitempty"`
+
+	// NoProgress conta, por ID de feedback, análises NO_ACTION sem desfecho
+	// reconhecido para aquele item. O teto efetivo é max_fix_rounds.
+	NoProgress map[string]int `json:"no_progress,omitempty"`
+
 	// PendingDecision lista os itens de feedback que aguardam decisão humana
-	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas ou rodada seguinte sem
-	// desfecho para eles). Enquanto só houver itens daqui na fila, a passagem
-	// periódica não os reanalisa e a entrega fica pendente. O que já foi tratado
-	// continua definido por Processed.
+	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas, rodada seguinte sem
+	// desfecho ou itens retidos pelo teto de NoProgress). Enquanto só houver
+	// itens daqui na fila, a passagem periódica não os reanalisa e a entrega
+	// fica pendente. O que já foi tratado continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
+
+	// PendingRetry libera uma passagem com saldo após orientação humana, mesmo
+	// que todos os itens já estejam em pending_decision. É limpo ao iniciar a
+	// análise (restaurado pelo rollback de pausa via keepState).
+	PendingRetry bool `json:"pending_retry,omitempty"`
 }
 
 type CILogState struct {
@@ -92,6 +112,18 @@ type ConflictState struct {
 	LastError    string    `json:"last_error,omitempty"`
 	ResolvedAt   time.Time `json:"resolved_at,omitempty"`
 	ConflictPath string    `json:"conflict_path,omitempty"`
+
+	// RoundSeq numera sequencialmente os artefatos conflict-round-N.md e o
+	// ConflictRound do prompt. Attempts continua sendo o contador acumulado que
+	// alimenta o limite efetivo.
+	RoundSeq int `json:"round_seq,omitempty"`
+
+	// PendingDecision indica veredito CONFLICT/NEEDS_CLARIFICATION após uma
+	// orientação humana. PendingHead/PendingBase registram a evidência observada
+	// para que uma mudança de head/base volte a permitir a chamada ao corretor.
+	PendingDecision bool   `json:"pending_decision,omitempty"`
+	PendingHead     string `json:"pending_head,omitempty"`
+	PendingBase     string `json:"pending_base,omitempty"`
 }
 
 type BaseSyncState struct {
@@ -116,6 +148,22 @@ type BranchSyncState struct {
 	ConflictFiles []string  `json:"conflict_files,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+
+	// Registro durável da última tentativa (gate por par de commits e retry).
+	Stage                string    `json:"stage,omitempty"`
+	FailureKind          string    `json:"failure_kind,omitempty"`
+	Attempts             int       `json:"attempts,omitempty"`
+	NextRetryAt          time.Time `json:"next_retry_at,omitempty"`
+	ExpectedAction       string    `json:"expected_action,omitempty"`
+	SkipNotified         bool      `json:"skip_notified,omitempty"`
+	ManualRetryRequested bool      `json:"manual_retry_requested,omitempty"`
+
+	// Resolução de merge preservada em ref git dedicada.
+	ResolutionCommit   string `json:"resolution_commit,omitempty"`
+	ResolutionFromHead string `json:"resolution_from_head,omitempty"`
+	ResolutionToCommit string `json:"resolution_to_commit,omitempty"`
+	ResolutionStrategy string `json:"resolution_strategy,omitempty"`
+	ResolutionBaseRef  string `json:"resolution_base_ref,omitempty"`
 }
 
 type BaseUpdateAttempt struct {
@@ -176,6 +224,43 @@ type StackParentState struct {
 }
 
 const (
+	ScopeBounded       = "BOUNDED"
+	ScopeArchitectural = "ARCHITECTURAL"
+
+	ScopeModeClassify = "classify"
+	ScopeModeShortcut = "shortcut"
+
+	ScopeOriginIntake        = "intake"
+	ScopeOriginFallback      = "fallback"
+	ScopeOriginLabel         = "label"
+	ScopeOriginPlan          = "plan"
+	ScopeOriginPlanValidator = "plan-validator"
+	ScopeOriginHuman         = "human"
+)
+
+// ScopeState registra a classificação de escopo da tarefa no intake e
+// eventual promoção única para ARCHITECTURAL. Todos os campos são opcionais
+// para manter run.json antigos carregáveis.
+type ScopeState struct {
+	Class     string `json:"class,omitempty" yaml:"class,omitempty"`
+	Reason    string `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Origin    string `json:"origin,omitempty" yaml:"origin,omitempty"`
+	Mode      string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Escalated bool   `json:"escalated,omitempty" yaml:"escalated,omitempty"`
+}
+
+// ScopeShortcutActive indica se o caminho curto da BOUNDED está ativo no
+// estado persistido. Runs legadas (Scope nil), ARCHITECTURAL, classify ou já
+// escaladas seguem o caminho completo.
+func ScopeShortcutActive(run *RunState) bool {
+	return run != nil &&
+		run.Scope != nil &&
+		run.Scope.Mode == ScopeModeShortcut &&
+		run.Scope.Class == ScopeBounded &&
+		!run.Scope.Escalated
+}
+
+const (
 	ReviewStepReview  = "review"
 	ReviewStepCorrect = "correct"
 	ReviewStepTests   = "tests"
@@ -192,50 +277,53 @@ type ReviewProgressState struct {
 }
 
 type RunState struct {
-	ID                 string               `json:"id"`
-	Task               source.Task          `json:"task"`
-	Source             string               `json:"source"`
-	Ref                source.Ref           `json:"ref"`
-	Repo               string               `json:"repo"`
-	Worktree           string               `json:"worktree"`
-	Branch             string               `json:"branch"`
-	BaseCommit         string               `json:"base_commit"`
-	BaseBranch         string               `json:"base_branch,omitempty"`
-	CodebaseRemote     string               `json:"codebase_remote,omitempty"`
-	CodebaseProvider   string               `json:"codebase_provider,omitempty"`
-	CodebaseWarnings   []string             `json:"codebase_warnings,omitempty"`
-	DeliveryMode       string               `json:"delivery_mode,omitempty"`
-	Status             string               `json:"status"`
-	Stage              string               `json:"stage"`
-	EngineOverride     string               `json:"engine_override,omitempty"`
-	CreatePR           bool                 `json:"create_pr,omitempty"`
-	Stages             []StageState         `json:"stages"`
-	Gates              map[string]string    `json:"gates"`
-	Usage              engine.Usage         `json:"usage"`
-	Artifacts          map[string]string    `json:"artifacts"`
-	PRURL              string               `json:"pr_url,omitempty"`
-	PRMerged           bool                 `json:"pr_merged,omitempty"`
-	MergedAt           time.Time            `json:"merged_at,omitempty"`
-	PRJSONRetry        *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
-	BaseSync           *BaseSyncState       `json:"base_sync,omitempty"`
-	BranchSync         *BranchSyncState     `json:"branch_sync,omitempty"`
-	BaseUpdate         *BaseUpdateState     `json:"base_update,omitempty"`
-	Delivery           *DeliveryState       `json:"delivery,omitempty"`
-	DeliverySize       *DeliverySizeState   `json:"delivery_size,omitempty"`
-	ExternalReview     *ExternalReviewState `json:"external_review,omitempty"`
-	CIFix              *CIFixState          `json:"ci_fix,omitempty"`
-	ReviewProgress     *ReviewProgressState `json:"review_progress,omitempty"`
-	Conflict           *ConflictState       `json:"conflict,omitempty"`
-	Network            *NetworkState        `json:"network,omitempty"`
-	StackParent        *StackParentState    `json:"stack_parent,omitempty"`
-	Stacked            bool                 `json:"stacked,omitempty"`
-	StackRetargetBase  string               `json:"stack_retarget_base,omitempty"`
-	StackSyncPending   bool                 `json:"stack_sync_pending,omitempty"`
-	StackResumePending bool                 `json:"stack_resume_pending,omitempty"`
-	StackMismerged     bool                 `json:"stack_mismerged,omitempty"`
-	Error              string               `json:"error,omitempty"`
-	CreatedAt          time.Time            `json:"created_at"`
-	UpdatedAt          time.Time            `json:"updated_at"`
+	ID                  string               `json:"id"`
+	Task                source.Task          `json:"task"`
+	Source              string               `json:"source"`
+	Ref                 source.Ref           `json:"ref"`
+	Repo                string               `json:"repo"`
+	Worktree            string               `json:"worktree"`
+	Branch              string               `json:"branch"`
+	BaseCommit          string               `json:"base_commit"`
+	BaseBranch          string               `json:"base_branch,omitempty"`
+	CodebaseRemote      string               `json:"codebase_remote,omitempty"`
+	CodebaseProvider    string               `json:"codebase_provider,omitempty"`
+	CodebaseWarnings    []string             `json:"codebase_warnings,omitempty"`
+	DeliveryMode        string               `json:"delivery_mode,omitempty"`
+	Status              string               `json:"status"`
+	Stage               string               `json:"stage"`
+	EngineOverride      string               `json:"engine_override,omitempty"`
+	CreatePR            bool                 `json:"create_pr,omitempty"`
+	Stages              []StageState         `json:"stages"`
+	Gates               map[string]string    `json:"gates"`
+	Usage               engine.Usage         `json:"usage"`
+	Artifacts           map[string]string    `json:"artifacts"`
+	PRURL               string               `json:"pr_url,omitempty"`
+	PRMerged            bool                 `json:"pr_merged,omitempty"`
+	MergedAt            time.Time            `json:"merged_at,omitempty"`
+	PRJSONRetry         *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
+	BaseSync            *BaseSyncState       `json:"base_sync,omitempty"`
+	BranchSync          *BranchSyncState     `json:"branch_sync,omitempty"`
+	BaseUpdate          *BaseUpdateState     `json:"base_update,omitempty"`
+	Delivery            *DeliveryState       `json:"delivery,omitempty"`
+	DeliverySize        *DeliverySizeState   `json:"delivery_size,omitempty"`
+	ExternalReview      *ExternalReviewState `json:"external_review,omitempty"`
+	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
+	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
+	Conflict            *ConflictState       `json:"conflict,omitempty"`
+	Guidance            *GuidanceState       `json:"guidance,omitempty"`
+	Network             *NetworkState        `json:"network,omitempty"`
+	Scope               *ScopeState          `json:"scope,omitempty"`
+	StackParent         *StackParentState    `json:"stack_parent,omitempty"`
+	Stacked             bool                 `json:"stacked,omitempty"`
+	StackRetargetBase   string               `json:"stack_retarget_base,omitempty"`
+	StackSyncPending    bool                 `json:"stack_sync_pending,omitempty"`
+	StackResumePending  bool                 `json:"stack_resume_pending,omitempty"`
+	StackMismerged      bool                 `json:"stack_mismerged,omitempty"`
+	DrainPauseRequestID string               `json:"drain_pause_request_id,omitempty"`
+	Error               string               `json:"error,omitempty"`
+	CreatedAt           time.Time            `json:"created_at"`
+	UpdatedAt           time.Time            `json:"updated_at"`
 }
 
 var stageOrder = []string{"intake", "requirements", "architect", "implement", "test", "review", "deliver"}
@@ -383,7 +471,7 @@ func saveRun(run *RunState, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(run, "", "  ")
+	data, err := jsonfile.MarshalIndent(run, "", "  ")
 	if err != nil {
 		return err
 	}

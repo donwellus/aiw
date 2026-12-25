@@ -11,16 +11,25 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 const (
-	FileName = "draining.json"
-	LockName = "drain.lock"
+	FileName            = "draining.json"
+	LockName            = "drain.lock"
+	TransitionLockName  = "drain-transition.lock"
+	transitionLockWait  = 2 * time.Second
+	transitionLockStale = 10 * time.Second
 )
 
 // ErrInProgress é retornado ao tentar adquirir o lock quando já há um
 // stop/restart em andamento.
 var ErrInProgress = errors.New("já existe stop/restart em andamento")
+
+// ErrDrainNotActive indica que não há estado de drain ativo para confirmar o
+// commit da drenagem.
+var ErrDrainNotActive = errors.New("draining não está ativo")
 
 // State é o conteúdo de draining.json.
 type State struct {
@@ -32,6 +41,7 @@ type State struct {
 	Reason        string    `json:"reason,omitempty"`
 	Timeout       string    `json:"timeout,omitempty"`
 	TimeoutOrigin string    `json:"timeout_origin,omitempty"`
+	CommittedAt   time.Time `json:"committed_at,omitempty"`
 }
 
 func controlDir(dataDir string) string {
@@ -48,6 +58,12 @@ func LockPath(dataDir string) string {
 	return filepath.Join(controlDir(dataDir), LockName)
 }
 
+// TransitionLockPath retorna o caminho do lock curto de transição de estado do
+// drain (separado do drain.lock, que pertence ao processo do restart).
+func TransitionLockPath(dataDir string) string {
+	return filepath.Join(controlDir(dataDir), TransitionLockName)
+}
+
 // Write grava o estado de forma atômica.
 func Write(dataDir string, state State) error {
 	if dataDir == "" {
@@ -59,7 +75,7 @@ func Write(dataDir string, state State) error {
 	if err := os.MkdirAll(controlDir(dataDir), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := jsonfile.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -72,7 +88,7 @@ func Write(dataDir string, state State) error {
 	defer func() {
 		_ = os.Remove(tmpName)
 	}()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -156,6 +172,59 @@ func AcquireLock(dataDir string) (*Lock, error) {
 	}
 	_, _ = fmt.Fprintf(file, "%d\n", os.Getpid())
 	return &Lock{file: file}, nil
+}
+
+// AcquireTransitionLock adquire o lock curto de transição do drain. Diferente
+// do drain.lock, espera por um pequeno timeout para serializar decisões curtas
+// entre restart, cancelamento e daemon. Locks órfãos com mtime antigo são
+// removidos para recuperação após crash.
+func AcquireTransitionLock(dataDir string) (*Lock, error) {
+	if dataDir == "" {
+		return nil, errors.New("data dir vazio")
+	}
+	if err := os.MkdirAll(controlDir(dataDir), 0o755); err != nil {
+		return nil, err
+	}
+	path := TransitionLockPath(dataDir)
+	deadline := time.Now().Add(transitionLockWait)
+	for {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, _ = fmt.Fprintf(file, "%d\n", os.Getpid())
+			return &Lock{file: file}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > transitionLockStale {
+			_ = os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timeout aguardando lock de transição do drain: %s", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// CommitActive marca atomicamente que a drenagem ativa foi concluída e o
+// daemon vai sair. Sob o lock de transição, relê o estado: se o drain foi
+// removido retorna ErrDrainNotActive; se já estava commitado é idempotente.
+func CommitActive(dataDir string) error {
+	lock, err := AcquireTransitionLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	state, ok := Read(dataDir)
+	if !ok {
+		return ErrDrainNotActive
+	}
+	if !state.CommittedAt.IsZero() {
+		return nil
+	}
+	state.CommittedAt = time.Now().UTC()
+	return Write(dataDir, state)
 }
 
 // Release libera o lock e remove o arquivo.

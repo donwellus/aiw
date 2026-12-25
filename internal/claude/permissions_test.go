@@ -37,7 +37,7 @@ func TestCanonicalToolLists(t *testing.T) {
 	if len(readOnlyTools) != 20 {
 		t.Fatalf("readOnlyTools = %d", len(readOnlyTools))
 	}
-	if len(writeTools) != 24 {
+	if len(writeTools) != 25 {
 		t.Fatalf("writeTools = %d", len(writeTools))
 	}
 	seen := map[string]bool{}
@@ -56,7 +56,7 @@ func TestCanonicalToolLists(t *testing.T) {
 	if len(allowRules()) != 23 {
 		t.Fatalf("allowRules = %d", len(allowRules()))
 	}
-	if len(askRules()) != 24 {
+	if len(askRules()) != 25 {
 		t.Fatalf("askRules = %d", len(askRules()))
 	}
 	for _, rule := range askRules() {
@@ -82,7 +82,7 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 	for _, trigger := range []string{
 		"criar", "fechar", "issue", "pausar", "retomar", "cancelar", "aprovar",
 		"refinar", "intake", "spec", "plan", "merge", "daemon", "config", "hold",
-		"depend", "answer", "needs_input", "ci_decision", "sync_branch",
+		"depend", "answer", "needs_input", "ci_decision", "guide", "sync_branch",
 	} {
 		if !strings.Contains(lowered, trigger) {
 			t.Fatalf("description sem gatilho %q: %s", trigger, description)
@@ -110,8 +110,8 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 	if strings.Contains(rendered, "{{") {
 		t.Fatal("placeholder não renderizado")
 	}
-	if !strings.Contains(rendered, "<!-- aiw-coordinator: v7 -->") {
-		t.Fatal("marcador v7 ausente")
+	if !strings.Contains(rendered, "<!-- aiw-coordinator: v8 -->") {
+		t.Fatal("marcador v8 ausente")
 	}
 
 	for _, required := range []string{
@@ -124,6 +124,7 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		"mcp__aiw__ci_status",
 		"mcp__aiw__ci_log",
 		"mcp__aiw__ci_decision",
+		"mcp__aiw__guide",
 		"mcp__aiw__questions",
 		"mcp__aiw__answer",
 		"mcp__aiw__refine_preview",

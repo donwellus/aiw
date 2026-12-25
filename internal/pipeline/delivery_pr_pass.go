@@ -205,14 +205,9 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if failures := p.failedCIFixChecks(status); len(failures) > 0 {
 		previous := deliveryStatusOf(run)
 		p.setDeliveryStatus(run, "remediating")
-		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
+		fixed, transient, err := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
 		if err != nil {
 			p.restoreStatusIfPaused(run, previous, err)
-			if errors.Is(err, ErrCITransient) {
-				out.Result = DeliveryPollChecksPending
-				out.Reason = "CI transitório; nova passagem necessária"
-				return out, nil
-			}
 			return out, out.pendingError(err)
 		}
 		if fixed {
@@ -231,6 +226,16 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Reason = "CI corrigido; nova passagem necessária"
 			return out, nil
 		}
+		if transient != nil {
+			out.Result = DeliveryPollChecksPending
+			out.Reason = "CI transitório; nova passagem necessária"
+			return out, nil
+		}
+	}
+	if cancelErr := p.pauseCancelledCIFix(run, status); cancelErr != nil {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = strings.TrimSpace(cancelErr.Error())
+		return out, cancelErr
 	}
 
 	if resume {
