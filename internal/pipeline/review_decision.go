@@ -367,14 +367,6 @@ func decisionRecordIndex(state *ExternalReviewState, itemID string) int {
 	return -1
 }
 
-func decisionRecord(state *ExternalReviewState, itemID string) (*ExternalReviewDecision, bool) {
-	index := decisionRecordIndex(state, itemID)
-	if index < 0 {
-		return nil, false
-	}
-	return &state.Decisions[index], true
-}
-
 func removePendingDecisionIDs(state *ExternalReviewState, ids map[string]bool) bool {
 	if state == nil || len(state.PendingDecision) == 0 || len(ids) == 0 {
 		return false

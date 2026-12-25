@@ -753,7 +753,7 @@ func (p *Pipeline) publishReviewDecisionReplies(ctx context.Context, run *RunSta
 	targets := make([]int, 0)
 	for i := range state.Decisions {
 		decision := &state.Decisions[i]
-		if decision.PreviewID != previewID || decision.ReplyPublishedAt.IsZero() == false {
+		if decision.PreviewID != previewID || !decision.ReplyPublishedAt.IsZero() {
 			continue
 		}
 		if decision.Action != ReviewDecisionReject && decision.Action != ReviewDecisionDefer {

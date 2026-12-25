@@ -104,15 +104,6 @@ func (f *holdFixture) calls(t *testing.T) int {
 	return n
 }
 
-func (f *holdFixture) prompt(t *testing.T, n int) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, "prompt-"+strconv.Itoa(n)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func (f *holdFixture) seedPending(t *testing.T, rounds int, ids ...string) {
 	t.Helper()
 	run := f.reload(t)
