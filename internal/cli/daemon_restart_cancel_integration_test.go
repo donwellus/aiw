@@ -563,13 +563,23 @@ func TestDaemonRestartCancelResumesOnlyDrainPausedRuns(t *testing.T) {
 	}
 	for _, want := range []string{
 		"restart " + requestID + " cancelado",
-		"1 run(s) retomada(s)",
-		"run " + runA + ": retomada",
 		"run run-user-pause: skipped_user_pause",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stdout sem %q:\n%s", want, out)
 		}
+	}
+	// A retomada seletiva é chamada tanto pelo cancelamento quanto pelo daemon
+	// ao abortar o drain (plan.md, passos 5 e 6.2), de forma idempotente via
+	// EnqueueIfIdle. Cada chamada pode enfileirar a run ou encontrá-la "busy"
+	// porque a outra já enfileirou; o desfecho observável (run retomada e
+	// pausa do usuário preservada) é validado abaixo.
+	cliEnqueued := strings.Contains(out, "1 run(s) retomada(s)") &&
+		strings.Contains(out, "run "+runA+": retomada")
+	cliBusy := strings.Contains(out, "0 run(s) retomada(s)") &&
+		strings.Contains(out, "run "+runA+": busy (operação ativa para a run)")
+	if !cliEnqueued && !cliBusy {
+		t.Fatalf("stdout sem retomada ou busy esperado para a run %s:\n%s", runA, out)
 	}
 	waitRestartCanceled(t, restartDone)
 	assertRestartStateCanceled(t, cfg, requestID, oldPID)
