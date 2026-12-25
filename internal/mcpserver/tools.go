@@ -98,7 +98,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "run_show",
 			"title":       "Detalhar run",
-			"description": "Mostra run.json e os últimos eventos de uma execução.",
+			"description": "Mostra run.json e os últimos eventos de uma execução, incluindo branch_sync e branch_sync_action quando houver estado de sync de branch.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":       map[string]any{"type": "string", "description": "ID da run"},
 				"events_limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
@@ -302,7 +302,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "sync_branch",
 			"title":       "Sincronizar branch da run",
-			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run.",
+			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run. No sync de pilha, o sweep automático não repete a mesma falha para o mesmo par de commits (gate por from_head/to_commit), falhas transitórias usam backoff/limite de network.* e pedidos explícitos reaproveitam a resolução de conflito preservada sem chamar o engine de novo.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":     map[string]any{"type": "string", "description": "ID da run"},
 				"confirm":    map[string]any{"type": "boolean", "description": "Confirma a sincronização"},
@@ -2102,7 +2102,14 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 		events = events[len(events)-limit:]
 	}
 	view := runShowView{RunState: run, GuidanceSummary: pipeline.BuildGuidanceSummary(run)}
-	result, err := toolResult(map[string]any{"run": view, "events": events})
+	payload := map[string]any{"run": view, "events": events}
+	if run.BranchSync != nil {
+		payload["branch_sync"] = run.BranchSync
+		if action := pipeline.BranchSyncAction(run.BranchSync); action != "" {
+			payload["branch_sync_action"] = action
+		}
+	}
+	result, err := toolResult(payload)
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
