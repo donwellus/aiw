@@ -71,3 +71,10 @@ delivery por PR (`manual`, `delegated`, `auto`) e retarget/sync de branch.
   ou mais pais, pilha cross-source/codebase, override por tarefa,
   desempilhamento após perda de aprovação e tabela nova de estado (o estado
   fica no `run.json`).
+
+## Atualizações
+
+- [ADR 066](066-gate-por-par-de-commits-no-sync-de-pilha.md) complementa a
+  propagação de pilha com gate por par de commits, preservação/reuso da
+  resolução de conflito, retry limitado de falhas transitórias e evento de pulo
+  único (`branch.sync.skipped`), mantendo a máquina de estados no `run.json`.

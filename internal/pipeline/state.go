@@ -148,6 +148,22 @@ type BranchSyncState struct {
 	ConflictFiles []string  `json:"conflict_files,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+
+	// Registro durável da última tentativa (gate por par de commits e retry).
+	Stage                string    `json:"stage,omitempty"`
+	FailureKind          string    `json:"failure_kind,omitempty"`
+	Attempts             int       `json:"attempts,omitempty"`
+	NextRetryAt          time.Time `json:"next_retry_at,omitempty"`
+	ExpectedAction       string    `json:"expected_action,omitempty"`
+	SkipNotified         bool      `json:"skip_notified,omitempty"`
+	ManualRetryRequested bool      `json:"manual_retry_requested,omitempty"`
+
+	// Resolução de merge preservada em ref git dedicada.
+	ResolutionCommit   string `json:"resolution_commit,omitempty"`
+	ResolutionFromHead string `json:"resolution_from_head,omitempty"`
+	ResolutionToCommit string `json:"resolution_to_commit,omitempty"`
+	ResolutionStrategy string `json:"resolution_strategy,omitempty"`
+	ResolutionBaseRef  string `json:"resolution_base_ref,omitempty"`
 }
 
 type DeliveryState struct {
