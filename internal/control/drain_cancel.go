@@ -10,10 +10,13 @@ import (
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/runner"
+	"github.com/donwellus/aiw/internal/state"
 )
 
 const (
 	DrainResumeEnqueued           = "enqueued"
+	DrainResumeBlocked            = "blocked"
 	DrainResumeBusy               = "busy"
 	DrainResumeSkippedUserPause   = "skipped_user_pause"
 	DrainResumeSkippedGlobalPause = "skipped_global_pause"
@@ -22,10 +25,11 @@ const (
 
 // DrainResumeEntry descreve o desfecho da retomada seletiva para uma run.
 type DrainResumeEntry struct {
-	RunID       string `json:"run_id"`
-	OperationID string `json:"operation_id,omitempty"`
-	Status      string `json:"status"`
-	Reason      string `json:"reason,omitempty"`
+	RunID       string   `json:"run_id"`
+	OperationID string   `json:"operation_id,omitempty"`
+	Status      string   `json:"status"`
+	Reason      string   `json:"reason,omitempty"`
+	BlockedBy   []string `json:"blocked_by,omitempty"`
 }
 
 // DrainResumeResult agrega as runs observadas na retomada seletiva.
@@ -51,6 +55,7 @@ func ResumeDrainPaused(ctx context.Context, cfg *config.Config, requestID string
 	}
 	globalPaused := pause.Active(cfg.DataDir())
 	var ops *OperationStore
+	var store *state.Store
 	var errs []error
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -80,6 +85,30 @@ func ResumeDrainPaused(ctx context.Context, cfg *config.Config, requestID string
 				RunID:  runID,
 				Status: DrainResumeSkippedGlobalPause,
 				Reason: "pausa global .aiw/PAUSE ativa",
+			})
+			continue
+		}
+		if store == nil {
+			opened, err := state.Open(cfg.StateDir())
+			if err != nil {
+				errs = append(errs, err)
+				result.Runs = append(result.Runs, DrainResumeEntry{
+					RunID:  runID,
+					Status: DrainResumeError,
+					Reason: err.Error(),
+				})
+				continue
+			}
+			store = opened
+		}
+		gate := runner.EvaluateDependencies(ctx, cfg, store, run)
+		if gate.Blocked {
+			outcome := runner.RecordBlockedResume(cfg, store, run, gate)
+			result.Runs = append(result.Runs, DrainResumeEntry{
+				RunID:     runID,
+				Status:    DrainResumeBlocked,
+				Reason:    outcome.Reason,
+				BlockedBy: append([]string{}, outcome.BlockedBy...),
 			})
 			continue
 		}
