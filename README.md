@@ -1086,7 +1086,7 @@ tasks:
   repo_path: ../app          # checkout local correspondente
   state: open
   labels: [aiw]
-  exclude_labels: [aiw:running, aiw:done, aiw:failed]
+  exclude_labels: [aiw:running, aiw:done, aiw:failed, aiw:hold]
   comment: true
   webhook_secret_env: GITHUB_WEBHOOK_SECRET
   # Política de coleta por autor (opcional; sem o bloco coleta tudo que
@@ -1107,6 +1107,7 @@ aiw daemon --source github --interval 60s
 ```
 
 - Lê issues via `gh` (precisa estar autenticado): título, corpo, labels, assignee e comentários entram no contexto.
+- `aiw:hold` é ignorada nativamente pela coleta em **qualquer** fonte (inclusive com `force`), então listá-la em `exclude_labels` é opcional/redundante; `hold`/`unhold` funcionam em GitHub e Linear, e a label também bloqueia a passagem periódica de delivery.
 - Itens `- [ ]`/`- [x]` do corpo viram critérios de aceite.
 - Write-back: `aiw:running` no claim; `aiw:done`/`aiw:failed` ao final, com comentário de run/branch/PR/custo; ao concluir, a issue é fechada.
 - O modo resolvido decide a entrega: `pr` inclui `Closes #N` no PR (a issue só fecha no merge); `local` conclui após integração e push verificado no remote configurado (inclusive GitLab ou outro host não-GitHub); `none` não entrega nem abre PR.
@@ -1180,6 +1181,15 @@ aiw daemon --source linear --interval 60s
   e-mail ou nome para resolver o assignee.
 - `Caps.Create`: a fonte cria issues pelo fluxo `aiw_prepare_issue` →
   `aiw_create_issue` do coordinator/MCP (`source.TaskCreator`).
+- `hold`/`unhold` (`aiw_hold`/`aiw_unhold`) funcionam também no Linear e
+  `approve_issue` também passa a funcionar, adicionando/removendo `aiw:hold` ou
+  labels de aprovação via atualização parcial (`addedLabelIds`/`removedLabelIds`)
+  sem substituir as demais labels. Labels existentes do time ou do workspace são
+  reaproveitadas; labels ausentes são criadas no time ao adicionar e nunca ao
+  remover.
+- `aiw:hold` impede a coleta da issue em qualquer fonte (inclusive com `force`;
+  use `unhold` para voltar a coletar) e bloqueia a passagem periódica de
+  delivery; removida a label, a issue volta a ser candidata.
 - Resolução na criação: `team` é a **key** obrigatória; `project` é opcional e
   resolvido pelo nome dentro do time (match exato e, só se não houver, fallback
   case-insensitive); labels são nomes (ausentes são criados no time via
