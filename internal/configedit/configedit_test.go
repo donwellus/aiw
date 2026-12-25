@@ -88,6 +88,15 @@ func TestGetRedactsSecrets(t *testing.T) {
         url: https://example.test/mcp
         headers:
           Authorization: Bearer token-secret
+      local:
+        command: ["helper"]
+        cwd: .
+        environment:
+          API_KEY: env-secret
+      onlyenv:
+        command: ["helper2"]
+        environment:
+          ONLY: onlyenv-secret
 defaults:
   engine: fake
 telemetry:
@@ -109,7 +118,7 @@ default_source: folder
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, secret := range []string{"pk-secret", "sk-secret", "token-secret"} {
+	for _, secret := range []string{"pk-secret", "sk-secret", "token-secret", "env-secret", "onlyenv-secret"} {
 		if strings.Contains(text, secret) {
 			t.Fatalf("segredo %q não foi redigido: %s", secret, text)
 		}
@@ -127,6 +136,14 @@ default_source: folder
 	headers := claude["mcp"].(map[string]any)["linear"].(map[string]any)["headers"].(map[string]any)
 	if headers["Authorization"] != RedactedMarker {
 		t.Fatalf("headers = %+v", headers)
+	}
+	environment := claude["mcp"].(map[string]any)["local"].(map[string]any)["environment"].(map[string]any)
+	if environment["API_KEY"] != RedactedMarker {
+		t.Fatalf("environment = %+v", environment)
+	}
+	onlyEnv := claude["mcp"].(map[string]any)["onlyenv"].(map[string]any)["environment"].(map[string]any)
+	if onlyEnv["ONLY"] != RedactedMarker {
+		t.Fatalf("environment sem headers = %+v", onlyEnv)
 	}
 	sources := raw["sources"].(map[string]any)
 	folder := sources["folder"].(map[string]any)

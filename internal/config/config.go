@@ -42,9 +42,83 @@ func (d Duration) Std() time.Duration {
 }
 
 type MCPServerConfig struct {
-	URL     string            `yaml:"url"`
-	Headers map[string]string `yaml:"headers"`
-	Enabled *bool             `yaml:"enabled"`
+	Type        string            `yaml:"type"`
+	URL         string            `yaml:"url"`
+	Headers     map[string]string `yaml:"headers"`
+	Command     []string          `yaml:"command"`
+	Cwd         string            `yaml:"cwd"`
+	Environment map[string]string `yaml:"environment"`
+	Enabled     *bool             `yaml:"enabled"`
+}
+
+// ResolveType determina o tipo efetivo do servidor MCP ("remote" ou "local"),
+// inferindo quando type é omitido. Erros nunca incluem valores de configuração.
+func (s MCPServerConfig) ResolveType() (string, error) {
+	resolved, _, err := s.resolveType()
+	return resolved, err
+}
+
+func (s MCPServerConfig) resolveType() (string, string, error) {
+	explicit := strings.ToLower(strings.TrimSpace(s.Type))
+	if explicit != "" {
+		switch explicit {
+		case "remote", "local":
+			return explicit, "type", nil
+		default:
+			return "", "type", fmt.Errorf("type inválido (use remote ou local)")
+		}
+	}
+	hasURL := strings.TrimSpace(s.URL) != ""
+	hasCommand := len(s.Command) > 0
+	switch {
+	case hasURL && hasCommand:
+		return "", "type", fmt.Errorf("config ambígua: url e command definidos; use type remote ou local")
+	case hasURL:
+		return "remote", "type", nil
+	case hasCommand:
+		return "local", "type", nil
+	default:
+		return "", "type", fmt.Errorf("informe url (remote) ou command (local)")
+	}
+}
+
+// ValidateMCPServer valida estruturalmente um servidor MCP. As mensagens citam
+// apenas engine, servidor, campo e motivo estrutural, nunca valores sensíveis.
+func ValidateMCPServer(engineName, serverName string, s MCPServerConfig) error {
+	prefix := fmt.Sprintf("engines.%s.mcp.%s", engineName, serverName)
+	typ, field, err := s.resolveType()
+	if err != nil {
+		return fmt.Errorf("%s.%s: %w", prefix, field, err)
+	}
+	switch typ {
+	case "remote":
+		if strings.TrimSpace(s.URL) == "" {
+			return fmt.Errorf("%s.url: servidor remoto exige url não vazia", prefix)
+		}
+		if len(s.Command) > 0 {
+			return fmt.Errorf("%s.command: não permitido em servidor remoto", prefix)
+		}
+		if strings.TrimSpace(s.Cwd) != "" {
+			return fmt.Errorf("%s.cwd: não permitido em servidor remoto", prefix)
+		}
+		if len(s.Environment) > 0 {
+			return fmt.Errorf("%s.environment: não permitido em servidor remoto", prefix)
+		}
+	case "local":
+		if len(s.Command) == 0 {
+			return fmt.Errorf("%s.command: servidor local exige command não vazio", prefix)
+		}
+		if strings.TrimSpace(s.Command[0]) == "" {
+			return fmt.Errorf("%s.command: command[0] não pode ser vazio", prefix)
+		}
+		if strings.TrimSpace(s.URL) != "" {
+			return fmt.Errorf("%s.url: não permitido em servidor local", prefix)
+		}
+		if len(s.Headers) > 0 {
+			return fmt.Errorf("%s.headers: não permitido em servidor local", prefix)
+		}
+	}
+	return nil
 }
 
 type ModelPricing struct {
@@ -1058,6 +1132,24 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	engineNames := make([]string, 0, len(c.Engines))
+	for engineName := range c.Engines {
+		engineNames = append(engineNames, engineName)
+	}
+	sort.Strings(engineNames)
+	for _, engineName := range engineNames {
+		ec := c.Engines[engineName]
+		serverNames := make([]string, 0, len(ec.MCP))
+		for serverName := range ec.MCP {
+			serverNames = append(serverNames, serverName)
+		}
+		sort.Strings(serverNames)
+		for _, serverName := range serverNames {
+			if err := ValidateMCPServer(engineName, serverName, ec.MCP[serverName]); err != nil {
+				return err
+			}
+		}
+	}
 	if c.Defaults.DrainTimeout != nil {
 		value := c.Defaults.DrainTimeout.Std()
 		if value <= 0 {
@@ -1365,6 +1457,12 @@ const DefaultConfigYAML = `engines:
     #     url: https://mcp.linear.app/mcp/readonly
     #     headers:
     #       Authorization: Bearer ${LINEAR_API_KEY}
+    #   fs:
+    #     type: local
+    #     command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    #     cwd: .
+    #     environment:
+    #       API_KEY: ${API_KEY}
     permission_mode: acceptEdits
     allowed_tools:
       - Read
@@ -1383,6 +1481,12 @@ const DefaultConfigYAML = `engines:
     #     url: https://mcp.linear.app/mcp/readonly
     #     headers:
     #       Authorization: Bearer ${LINEAR_API_KEY}
+    #   fs:
+    #     type: local
+    #     command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    #     cwd: .
+    #     environment:
+    #       API_KEY: ${API_KEY}
     # auto_approve: true   # apenas em worktree isolado
     # pricing:             # opt-in; usado só quando o custo reportado é 0
     #   opencode-go/deepseek-v4.1-flash:

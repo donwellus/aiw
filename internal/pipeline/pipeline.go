@@ -260,6 +260,7 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	}
 	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, baseRef, branch)
 	if err != nil {
+		run.DrainPauseRequestID = ""
 		run.Status = "failed"
 		run.Error = err.Error()
 		if saveErr := saveRun(run, dir); saveErr != nil {
@@ -298,6 +299,7 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if err != nil {
 		return nil, fmt.Errorf("carregando run %s: %w", runID, err)
 	}
+	run.DrainPauseRequestID = ""
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
@@ -376,6 +378,7 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 		if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 			return nil, err
 		}
+		run.DrainPauseRequestID = ""
 		run.Status = "running"
 		run.Error = ""
 		p.save(run, dir)
@@ -462,13 +465,23 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			return p.result(run, summary), netErr
 		}
 		if errors.Is(runErr, ErrPauseRequested) {
+			run.DrainPauseRequestID = ""
+			var pauseErr *PauseRequestedError
+			if errors.As(runErr, &pauseErr) {
+				run.DrainPauseRequestID = pauseErr.DrainRequestID
+			}
 			run.Status = "paused"
 			run.Error = ""
 			p.save(run, dir)
-			appendEvent(dir, "run.pause_requested", map[string]any{"stage": run.Stage})
+			meta := map[string]any{"stage": run.Stage}
+			if run.DrainPauseRequestID != "" {
+				meta["drain_request_id"] = run.DrainPauseRequestID
+			}
+			appendEvent(dir, "run.pause_requested", meta)
 			return p.result(run, "pausada"), runErr
 		}
 		if errors.Is(runErr, ErrPaused) || errors.Is(runErr, ErrDeliveryPending) {
+			run.DrainPauseRequestID = ""
 			run.Status = "paused"
 			run.Error = ""
 			if errors.Is(runErr, ErrDeliveryPending) {
@@ -485,6 +498,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		}
 		if errors.Is(runErr, ErrNeedsInput) {
 			alreadyNeedsInput := run.Status == "needs_input"
+			run.DrainPauseRequestID = ""
 			run.Status = "needs_input"
 			if !alreadyNeedsInput || strings.TrimSpace(run.Error) == "" {
 				run.Error = runErr.Error()
@@ -496,12 +510,14 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			return p.result(run, "aguardando input"), runErr
 		}
 		if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			run.DrainPauseRequestID = ""
 			run.Status = "canceled"
 			run.Error = runErr.Error()
 			p.save(run, dir)
 			appendEvent(dir, "run.canceled", map[string]any{"stage": run.Stage})
 			return p.result(run, "cancelada"), runErr
 		}
+		run.DrainPauseRequestID = ""
 		run.Status = "failed"
 		run.Error = runErr.Error()
 		if err := saveRun(run, dir); err != nil {
@@ -512,6 +528,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		return p.result(run, "falhou"), runErr
 	}
 
+	run.DrainPauseRequestID = ""
 	run.Stage = "done"
 	if run.Delivery != nil {
 		run.Delivery.NextPollAt = time.Time{}
@@ -1752,16 +1769,24 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	files := sortDiffFiles(parseDiffFiles(diff))
 	engineName, model := p.engineFor(run, "review")
 
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	currentTree, err := wt.ContentTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	decision := p.decideReviewMode(ctx, run, round, currentTree)
+	p.emitReviewModeEvent(run, round, decision)
+	previousReview := p.previousReviewPath(run, round)
+
 	baseData := func() prompts.Data {
-		data := p.promptData(run)
-		applyReviewTestLog(&data, testLog)
-		data.ReviewRound = round
-		if round > 0 {
-			data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
-		}
-		data.DiffTotalBytes = len(diff)
-		data.DiffLimitBytes = limit
-		return data
+		return p.reviewBaseData(run, testLog, round, len(diff), limit, decision, previousReview)
+	}
+	persistReview := func() {
+		p.persistReviewState(run, p.reviewStateFor(run, round, currentTree, decision, files))
+	}
+
+	if decision.Mode == ReviewModeDifference {
+		return p.runReviewDifference(ctx, run, trace, round, limit, diff, files, currentTree, decision, previousReview, testLog, engineName, model, budget)
 	}
 
 	if len(diff) <= limit {
@@ -1815,6 +1840,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 			"result":   result,
 			"blockers": blockers,
 		})
+		persistReview()
 		return final, nil
 	}
 
@@ -1830,7 +1856,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	for _, part := range parts {
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
-		hash := reviewPartDigest(rawByPath, filesSorted)
+		hash := reviewPartDigest(rawByPath, filesSorted, ReviewModeComplete, "")
 		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
 			p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
 			appendEvent(p.runDir(run), "review.part.started", map[string]any{
@@ -1924,6 +1950,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	p.writeWork(run, "review.md", final)
 	p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 	p.mirror(run)
+	persistReview()
 	return final, nil
 }
 
