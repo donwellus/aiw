@@ -40,13 +40,19 @@ func ParseSetArg(cfg *config.Config, raw string) (string, any, error) {
 	}
 	var value any = text
 	switch spec.kind {
-	case kindStringList, kindLoginList:
+	case kindStringList, kindLoginList, kindStageMCPList:
 		var list []string
 		if err := json.Unmarshal([]byte(text), &list); err == nil {
+			if list == nil {
+				list = []string{}
+			}
 			value = list
 		} else if err := yaml.Unmarshal([]byte(text), &list); err != nil {
 			return "", nil, fmt.Errorf("%s: esperado lista de textos", path)
 		} else {
+			if list == nil {
+				list = []string{}
+			}
 			value = list
 		}
 	case kindDuration:
@@ -108,7 +114,7 @@ func canonicalToNode(spec fieldSpec, value any) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
 		}
 		return scalarNode("!!float", strconv.FormatFloat(f, 'g', -1, 64)), nil
-	case kindString:
+	case kindString, kindStageAgent:
 		s, ok := value.(string)
 		if !ok {
 			return nil, fmt.Errorf("%s: esperado texto", spec.path)
@@ -120,7 +126,7 @@ func canonicalToNode(spec fieldSpec, value any) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
 		}
 		return scalarNode("!!str", time.Duration(n).String()), nil
-	case kindStringList, kindLoginList:
+	case kindStringList, kindLoginList, kindStageMCPList:
 		list, err := toStringList(value)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)

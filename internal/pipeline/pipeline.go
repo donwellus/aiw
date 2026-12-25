@@ -21,6 +21,7 @@ import (
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
@@ -298,6 +299,13 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	run, err := loadRun(filepath.Join(dir, "run.json"))
 	if err != nil {
 		return nil, fmt.Errorf("carregando run %s: %w", runID, err)
+	}
+	if strings.TrimSpace(run.Worktree) != "" {
+		if _, statErr := os.Stat(run.Worktree); statErr == nil {
+			if err := RestoreParkedArtifacts(dir, run.Worktree); err != nil {
+				return nil, fmt.Errorf("restaurando artefatos estacionados da run %s: %w", runID, err)
+			}
+		}
 	}
 	run.DrainPauseRequestID = ""
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
@@ -613,6 +621,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		}
 		conflict := &ConflictState{
 			Attempts:     base.Attempts,
+			RoundSeq:     p.conflictRoundSeqForCurrentAttempt(run, base.Attempts),
 			BaseRef:      baseRef,
 			BaseCommit:   result.NewBase,
 			BaseMergeSHA: result.NewBase,
@@ -1480,7 +1489,8 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
 	var buf bytes.Buffer
 	ok := true
-	if len(p.Cfg.TestCommands()) == 0 {
+	commands := p.Cfg.TestCommands()
+	if len(commands) == 0 {
 		buf.WriteString("nenhum comando de teste configurado em codebase.test_commands\n")
 	} else {
 		release, err := p.Limiter.Acquire(ctx, "test:"+filepath.Clean(run.Repo), p.Cfg.Workspace.MaxTestConcurrency)
@@ -1489,38 +1499,44 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 			return false, "", err
 		}
 		defer release()
-		for _, command := range p.Cfg.TestCommands() {
-			fmt.Fprintf(&buf, "$ %s\n", command)
-			timeout := p.Cfg.Defaults.Timeout.Std()
-			cctx := ctx
-			var cancel context.CancelFunc
-			if timeout > 0 {
-				cctx, cancel = context.WithTimeout(ctx, timeout)
-			}
-			cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
-			cmd.Dir = run.Worktree
-			cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
-			out, err := cmd.CombinedOutput()
-			cleanup()
-			timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-			if cancel != nil {
-				cancel()
-			}
-			buf.Write(out)
-			if err != nil {
-				ok = false
-				if timedOut {
-					fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
-				} else {
-					fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+		parkErr := p.withWorkArtifactsParked(run, func() error {
+			for _, command := range commands {
+				fmt.Fprintf(&buf, "$ %s\n", command)
+				timeout := p.Cfg.Defaults.Timeout.Std()
+				cctx := ctx
+				var cancel context.CancelFunc
+				if timeout > 0 {
+					cctx, cancel = context.WithTimeout(ctx, timeout)
 				}
-			} else {
-				buf.WriteString("\n[ok]\n")
+				cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
+				cmd.Dir = run.Worktree
+				cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
+				out, err := cmd.CombinedOutput()
+				cleanup()
+				timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+				if cancel != nil {
+					cancel()
+				}
+				buf.Write(out)
+				if err != nil {
+					ok = false
+					if timedOut {
+						fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
+					} else {
+						fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+					}
+				} else {
+					buf.WriteString("\n[ok]\n")
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
-			if ctx.Err() != nil {
-				span.End(nil, ctx.Err())
-				return false, buf.String(), ctx.Err()
-			}
+			return nil
+		})
+		if parkErr != nil {
+			span.End(nil, parkErr)
+			return false, buf.String(), parkErr
 		}
 	}
 	log := buf.String()
@@ -2821,6 +2837,57 @@ func (p *Pipeline) callEngine(ctx context.Context, run *RunState, trace telemetr
 	return p.callEngineNamed(ctx, run, trace, stage, stage, engineName, model, prompt, budget)
 }
 
+type stageExecution struct {
+	Agent       string
+	Profile     string
+	MCP         []string
+	Restricted  bool
+	Unavailable []string
+}
+
+// resolveStageExecution resolve agente, perfil e allowlist efetiva de MCP para
+// o estágio/engine informado. Nomes ausentes ou desabilitados no engine
+// efetivo viram Unavailable sem falhar a run (ex.: override --engine).
+func (p *Pipeline) resolveStageExecution(stage, engineName string) (stageExecution, error) {
+	exec := stageExecution{
+		Agent:      p.Cfg.StageAgentForEngine(stage, engineName),
+		Profile:    config.StageProfile(stage),
+		Restricted: false,
+	}
+	allow, restricted := p.Cfg.StageMCPAllowlist(stage)
+	exec.Restricted = restricted
+	ec, err := p.Cfg.EngineConfig(engineName)
+	if err != nil {
+		return exec, err
+	}
+	activeNames, err := engine.ActiveMCPNames(engineName, ec)
+	if err != nil {
+		return exec, err
+	}
+	if !restricted {
+		exec.MCP = append([]string{}, activeNames...)
+		return exec, nil
+	}
+	active := make(map[string]bool, len(activeNames))
+	for _, name := range activeNames {
+		active[name] = true
+	}
+	effective := make([]string, 0, len(allow))
+	unavailable := make([]string, 0)
+	for _, name := range allow {
+		if active[name] {
+			effective = append(effective, name)
+		} else {
+			unavailable = append(unavailable, name)
+		}
+	}
+	exec.MCP = effective
+	if len(unavailable) > 0 {
+		exec.Unavailable = unavailable
+	}
+	return exec, nil
+}
+
 func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace telemetry.Trace, billingStage, displayName, engineName, model, prompt string, budget float64) (engine.Result, error) {
 	if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 		return engine.Result{}, err
@@ -2838,18 +2905,30 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	}
 	defer release()
 
+	exec, err := p.resolveStageExecution(billingStage, engineName)
+	if err != nil {
+		return engine.Result{}, err
+	}
 	eng, err := p.Engines.Get(engineName)
 	if err != nil {
 		return engine.Result{}, err
 	}
 	span := trace.Span("stage."+displayName, prompt)
 	start := time.Now()
+	var allowlist []string
+	if exec.Restricted {
+		allowlist = append([]string{}, exec.MCP...)
+	}
 	res, err := eng.Run(ctx, engine.Request{
-		Stage:   displayName,
-		Prompt:  prompt,
-		Workdir: run.Worktree,
-		Model:   model,
-		Timeout: p.Cfg.Defaults.Timeout.Std(),
+		Stage:         displayName,
+		Prompt:        prompt,
+		Workdir:       run.Worktree,
+		Model:         model,
+		Timeout:       p.Cfg.Defaults.Timeout.Std(),
+		Agent:         exec.Agent,
+		Profile:       exec.Profile,
+		MCPAllowlist:  allowlist,
+		MCPRestricted: exec.Restricted,
 	})
 	end := time.Now()
 	effectiveModel := res.Model
@@ -2864,6 +2943,24 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if err != nil {
 		level = "ERROR"
 	}
+	generationMetadata := map[string]any{
+		"engine":      engineName,
+		"command":     res.Command,
+		"duration_ms": res.Duration.Milliseconds(),
+		"profile":     exec.Profile,
+	}
+	if exec.Agent != "" {
+		generationMetadata["agent"] = exec.Agent
+	}
+	if exec.Restricted || len(exec.MCP) > 0 {
+		generationMetadata["mcp"] = append([]string{}, exec.MCP...)
+	}
+	if exec.Restricted {
+		generationMetadata["mcp_restricted"] = true
+	}
+	if len(exec.Unavailable) > 0 {
+		generationMetadata["mcp_unavailable"] = append([]string{}, exec.Unavailable...)
+	}
 	span.Generation(telemetry.Generation{
 		Name:   displayName,
 		Model:  effectiveModel,
@@ -2874,20 +2971,29 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 			OutputTokens: res.Usage.OutputTokens,
 			CostUSD:      res.Usage.CostUSD,
 		},
-		Metadata: map[string]any{
-			"engine":      engineName,
-			"command":     res.Command,
-			"duration_ms": res.Duration.Milliseconds(),
-		},
-		Level: level,
-		Start: start,
-		End:   end,
+		Metadata: generationMetadata,
+		Level:    level,
+		Start:    start,
+		End:      end,
 	})
 	span.End(res.Output, err)
 	run.Usage = run.Usage.Add(res.Usage)
 	if st := run.stage(billingStage); st != nil {
 		st.Engine = engineName
 		st.Model = effectiveModel
+		st.Agent = exec.Agent
+		st.Profile = exec.Profile
+		if len(exec.MCP) > 0 {
+			st.MCP = append([]string{}, exec.MCP...)
+		} else {
+			st.MCP = nil
+		}
+		st.MCPRestricted = exec.Restricted
+		if len(exec.Unavailable) > 0 {
+			st.MCPUnavailable = append([]string{}, exec.Unavailable...)
+		} else {
+			st.MCPUnavailable = nil
+		}
 		st.CostUSD += res.Usage.CostUSD
 	}
 	p.save(run, p.runDir(run))
@@ -2900,11 +3006,33 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		"input_tokens":  res.Usage.InputTokens,
 		"output_tokens": res.Usage.OutputTokens,
 		"duration_ms":   res.Duration.Milliseconds(),
+		"profile":       exec.Profile,
+	}
+	if exec.Agent != "" {
+		meta["agent"] = exec.Agent
+	}
+	if exec.Restricted || len(exec.MCP) > 0 {
+		meta["mcp"] = append([]string{}, exec.MCP...)
+		if meta["mcp"] == nil || len(exec.MCP) == 0 {
+			meta["mcp"] = []string{}
+		}
+	}
+	if exec.Restricted {
+		meta["mcp_restricted"] = true
+	}
+	if len(exec.Unavailable) > 0 {
+		meta["mcp_unavailable"] = append([]string{}, exec.Unavailable...)
 	}
 	if effectiveVariant != "" {
 		meta["model_variant"] = effectiveVariant
 	}
+	if res.SessionID != "" {
+		meta["session_id"] = res.SessionID
+	}
 	appendEvent(p.runDir(run), "engine.call", meta)
+	if err != nil {
+		p.recordEngineError(run, billingStage, displayName, engineName, effectiveModel, effectiveVariant, prompt, res, err)
+	}
 	return res, err
 }
 
@@ -2942,6 +3070,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
 		PRPath:         p.workArtifact(run, "pr.md"),
+		ResearchPath:   p.workArtifact(run, "research.md"),
 		TestCommands:   p.Cfg.TestCommands(),
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
@@ -3047,6 +3176,11 @@ func (p *Pipeline) mirror(run *RunState) {
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
+		}
+		if rel == ParkedArtifactsDirName || rel == ParkedArtifactsMarkerName ||
+			strings.HasPrefix(rel, ParkedArtifactsDirName+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, ParkedArtifactsMarkerName+string(os.PathSeparator)) {
+			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -3256,7 +3390,7 @@ func writeFile(path, content string) error {
 }
 
 func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonfile.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}

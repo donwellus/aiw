@@ -3,7 +3,6 @@ package eval
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/runner"
@@ -130,11 +130,11 @@ func Run(ctx context.Context, suite *Suite, options Options) ([]Result, Summary,
 		Results:     results,
 		Summary:     summary,
 	}
-	data, err := json.MarshalIndent(report, "", "  ")
+	data, err := jsonfile.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return results, summary, err
 	}
-	if err := os.WriteFile(filepath.Join(absOut, "results.json"), append(data, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(absOut, "results.json"), data, 0o644); err != nil {
 		return results, summary, err
 	}
 	return results, summary, nil

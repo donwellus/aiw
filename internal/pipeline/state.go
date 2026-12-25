@@ -11,19 +11,25 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/source"
 )
 
 type StageState struct {
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Engine    string    `json:"engine,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	CostUSD   float64   `json:"cost_usd,omitempty"`
-	Rounds    int       `json:"rounds,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-	EndedAt   time.Time `json:"ended_at,omitempty"`
+	Name           string    `json:"name"`
+	Status         string    `json:"status"`
+	Engine         string    `json:"engine,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Agent          string    `json:"agent,omitempty"`
+	Profile        string    `json:"profile,omitempty"`
+	MCP            []string  `json:"mcp,omitempty"`
+	MCPRestricted  bool      `json:"mcp_restricted,omitempty"`
+	MCPUnavailable []string  `json:"mcp_unavailable,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	CostUSD        float64   `json:"cost_usd,omitempty"`
+	Rounds         int       `json:"rounds,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	EndedAt        time.Time `json:"ended_at,omitempty"`
 }
 
 type ExternalReviewState struct {
@@ -33,12 +39,26 @@ type ExternalReviewState struct {
 	LastFeedbackAt time.Time `json:"last_feedback_at,omitempty"`
 	ConflictPath   string    `json:"conflict_path,omitempty"`
 
+	// AnalysisSeq numera toda análise do corretor externo (normal ou triagem)
+	// nos artefatos external-review(-feedback)-round-N.md e no ExternalRound.
+	// Rounds continua contando somente rodadas de correção (max_fix_rounds).
+	AnalysisSeq int `json:"analysis_seq,omitempty"`
+
+	// NoProgress conta, por ID de feedback, análises NO_ACTION sem desfecho
+	// reconhecido para aquele item. O teto efetivo é max_fix_rounds.
+	NoProgress map[string]int `json:"no_progress,omitempty"`
+
 	// PendingDecision lista os itens de feedback que aguardam decisão humana
-	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas ou rodada seguinte sem
-	// desfecho para eles). Enquanto só houver itens daqui na fila, a passagem
-	// periódica não os reanalisa e a entrega fica pendente. O que já foi tratado
-	// continua definido por Processed.
+	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas, rodada seguinte sem
+	// desfecho ou itens retidos pelo teto de NoProgress). Enquanto só houver
+	// itens daqui na fila, a passagem periódica não os reanalisa e a entrega
+	// fica pendente. O que já foi tratado continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
+
+	// PendingRetry libera uma passagem com saldo após orientação humana, mesmo
+	// que todos os itens já estejam em pending_decision. É limpo ao iniciar a
+	// análise (restaurado pelo rollback de pausa via keepState).
+	PendingRetry bool `json:"pending_retry,omitempty"`
 }
 
 type CILogState struct {
@@ -108,6 +128,18 @@ type ConflictState struct {
 	LastError    string    `json:"last_error,omitempty"`
 	ResolvedAt   time.Time `json:"resolved_at,omitempty"`
 	ConflictPath string    `json:"conflict_path,omitempty"`
+
+	// RoundSeq numera sequencialmente os artefatos conflict-round-N.md e o
+	// ConflictRound do prompt. Attempts continua sendo o contador acumulado que
+	// alimenta o limite efetivo.
+	RoundSeq int `json:"round_seq,omitempty"`
+
+	// PendingDecision indica veredito CONFLICT/NEEDS_CLARIFICATION após uma
+	// orientação humana. PendingHead/PendingBase registram a evidência observada
+	// para que uma mudança de head/base volte a permitir a chamada ao corretor.
+	PendingDecision bool   `json:"pending_decision,omitempty"`
+	PendingHead     string `json:"pending_head,omitempty"`
+	PendingBase     string `json:"pending_base,omitempty"`
 }
 
 type BaseSyncState struct {
@@ -222,6 +254,7 @@ type RunState struct {
 	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
 	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
 	Conflict            *ConflictState       `json:"conflict,omitempty"`
+	Guidance            *GuidanceState       `json:"guidance,omitempty"`
 	Network             *NetworkState        `json:"network,omitempty"`
 	StackParent         *StackParentState    `json:"stack_parent,omitempty"`
 	Stacked             bool                 `json:"stacked,omitempty"`
@@ -380,7 +413,7 @@ func saveRun(run *RunState, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(run, "", "  ")
+	data, err := jsonfile.MarshalIndent(run, "", "  ")
 	if err != nil {
 		return err
 	}

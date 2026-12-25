@@ -88,11 +88,13 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.CorrectionPath |
 | prompts.Data.DiffPath |
 | prompts.Data.TestLogPath |
+| prompts.Data.ResearchPath |
 | prompts.Data.TestLog |
 | prompts.Data.Diff |
 | prompts.Data.PRPath |
 | prompts.Data.Feedback |
 | prompts.Data.HumanFeedback |
+| prompts.Data.Guidance |
 | prompts.Data.ReviewRound |
 | prompts.Data.ExternalFeedback |
 | prompts.Data.ExternalPath |
@@ -153,6 +155,20 @@ strings/slices com valor zero; prompts customizados que não os usem continuam
 válidos com missingkey=zero. Em modo diferenca, .Diff carrega a diferença quando
 cabe no limite; prompts customizados que esperem .Diff como diff completo devem
 consultar .DiffPath.
+
+## Evidência de pesquisa e research.md
+
+Os estágios de investigação (intake, requirements e architect) recebem
+{{.ResearchPath}}, que aponta para .aiw-run/research.md. Os prompts
+instruem o agente a consultar apenas MCPs/ferramentas autorizados, citar URLs,
+consultas/pesquisas e comandos usados (ou declarar "Nenhuma fonte externa
+consultada"), registrar os MCPs/ferramentas usados e as conclusões com
+evidência, e gravar/atualizar uma seção do estágio preservando as seções dos
+estágios anteriores. O pipeline não fabrica evidência: se o agente não gravar o
+arquivo, ele apenas não existirá. Quando presente, .aiw-run/research.md é
+espelhado em .aiw/runs/<run-id>/research.md e registrado em run.artifacts.
+Prompts customizados antigos continuam válidos com missingkey=zero (o campo
+ausente renderiza vazio).
 
 ## Campos de prompts.JudgeData
 

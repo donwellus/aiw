@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 const (
@@ -474,11 +475,11 @@ func (s *OperationStore) CancelRequested(id string) bool {
 }
 
 func (s *OperationStore) write(operation *Operation) error {
-	data, err := json.MarshalIndent(operation, "", "  ")
+	data, err := jsonfile.MarshalIndent(operation, "", "  ")
 	if err != nil {
 		return err
 	}
-	return atomicWrite(s.path(operation.ID), append(data, '\n'))
+	return atomicWrite(s.path(operation.ID), data)
 }
 
 func (s *OperationStore) writeCancelMarker(id string) error {

@@ -76,5 +76,13 @@ Regras do assunto do commit (`COMMIT:`):
 - Não comece com `aiw:` e não inclua o ID da run.
 - Siga a convenção de commits do repositório (por exemplo, Conventional Commits quando adotado).
 
+{{if .Guidance}}
+## Orientação humana vigente (prioridade)
+
+A orientação humana abaixo tem prioridade sobre o comentário do revisor externo em caso de divergência. Siga-a sem alterar `intake.md`, `spec.md` ou `plan.md`; se a orientação exigir mudança de requisitos/spec/plano, use `DECISION: CONFLICT` ou `DECISION: NEEDS_CLARIFICATION` em vez de alterar esses artefatos.
+
+{{.Guidance}}
+
+{{end}}
 Feedback externo:
 {{.ExternalFeedback}}

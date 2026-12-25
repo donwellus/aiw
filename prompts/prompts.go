@@ -38,11 +38,13 @@ type Data struct {
 	CorrectionPath         string
 	DiffPath               string
 	TestLogPath            string
+	ResearchPath           string
 	TestLog                string
 	Diff                   string
 	PRPath                 string
 	Feedback               string
 	HumanFeedback          string
+	Guidance               string
 	ReviewRound            int
 	ExternalFeedback       string
 	ExternalPath           string

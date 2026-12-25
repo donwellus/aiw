@@ -112,12 +112,14 @@ func redactSecrets(raw map[string]any) {
 			if !ok {
 				continue
 			}
-			headers, ok := serverMap["headers"].(map[string]any)
-			if !ok {
-				continue
-			}
-			for key := range headers {
-				headers[key] = RedactedMarker
+			for _, field := range []string{"headers", "environment"} {
+				values, ok := serverMap[field].(map[string]any)
+				if !ok {
+					continue
+				}
+				for key := range values {
+					values[key] = RedactedMarker
+				}
 			}
 		}
 	}
