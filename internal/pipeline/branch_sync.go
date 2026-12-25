@@ -611,12 +611,16 @@ func (p *Pipeline) mergeBaseFlow(ctx context.Context, run *RunState, wt *worktre
 	}
 	newHead = strings.TrimSpace(newHead)
 	if newHead != oldHead {
-		ok, log, testErr := p.runTests(ctx, run, trace)
+		ok, log, failure, testErr := p.runValidation(ctx, run, trace)
 		if testErr != nil {
 			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, testErr)
 		}
 		if !ok {
-			err := fmt.Errorf("testes falharam após sincronizar a branch\n%s", truncateForPrompt(log, 20000))
+			message := "testes falharam após sincronizar a branch"
+			if failure == "lint" {
+				message = "lint local falhou após sincronizar a branch"
+			}
+			err := fmt.Errorf("%s\n%s", message, truncateForPrompt(log, 20000))
 			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, err)
 		}
 	}
@@ -810,12 +814,16 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 		return p.failSyncAfterReset(ctx, wt, run, result, oldHead, "", baseCommit, baseRef, "head", err, false)
 	}
 	if newHead != oldHead {
-		ok, log, testErr := p.runTests(ctx, run, trace)
+		ok, log, failure, testErr := p.runValidation(ctx, run, trace)
 		if testErr != nil {
 			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, newHead, baseCommit, baseRef, "tests", testErr, false)
 		}
 		if !ok {
-			err := fmt.Errorf("testes falharam após sincronizar a branch\n%s", truncateForPrompt(log, 20000))
+			message := "testes falharam após sincronizar a branch"
+			if failure == "lint" {
+				message = "lint local falhou após sincronizar a branch"
+			}
+			err := fmt.Errorf("%s\n%s", message, truncateForPrompt(log, 20000))
 			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, newHead, baseCommit, baseRef, "tests", err, false)
 		}
 	}

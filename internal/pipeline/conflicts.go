@@ -236,11 +236,15 @@ func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, tra
 		}
 	}
 
-	ok, log, err := p.runTests(ctx, run, trace)
+	ok, log, failure, err := p.runValidation(ctx, run, trace)
 	if err != nil {
 		return p.failConflictNoAbort(run, state, err)
 	}
 	if !ok {
+		if failure == "lint" {
+			p.writeWork(run, "conflict-blocked.md", "# Conflito de merge bloqueado\n\nO lint local falhou após a resolução.\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+			return p.failConflictNoAbort(run, state, errors.New("lint local falhou após resolver conflito de merge"))
+		}
 		p.writeWork(run, "conflict-blocked.md", "# Conflito de merge bloqueado\n\nOs testes falharam após a resolução.\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
 		return p.failConflictNoAbort(run, state, errors.New("testes falharam após resolver conflito de merge"))
 	}

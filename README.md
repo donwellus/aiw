@@ -92,13 +92,13 @@ flowchart TB
 1. **requirements** → `spec.md` + validador automático (`spec-review.md`) + gate (no atalho `BOUNDED` de `intake.scope_mode: shortcut`, `spec.md` é derivado do intake sem engine/validador de spec)
 2. **architect** → `plan.md` + validador automático (`plan-review.md`) + gate
 3. **implement** → alterações no worktree isolado
-4. **test** → `test.log` com os comandos reais do projeto
+4. **test** → lint local opcional (`codebase.lint_commands` → `lint.log`) e `test.log` com os comandos reais do projeto, antes de commit/push/PR
 5. **review** → `review.md` com loop de correção (máx. 2)
 6. **deliver** → commit na branch da run (`aiw/<run-id>` ou `<tipo>/<run-id>` com `delivery.branch_prefix: type`); a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega). Commit e título do PR vêm de `.aiw-run/pr.md` (quando tem precedência) ou `.aiw-run/pr.json`, seguindo a convenção do repositório e sem prefixo `aiw:`; sem metadado válido a entrega bloqueia.
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
-Durante `codebase.test_commands` em qualquer estágio, o diretório `.aiw-run/` é movido temporariamente para fora da worktree (para `<runs-dir>/<run-id>/.aiw-run.parked`, com marcador estável `.aiw-run.parked.json`) e restaurado ao fim, inclusive em falha, timeout, cancelamento ou queda (a restauração também ocorre no início de `resume` e `refine`). Os caminhos de artefatos usados pelos engines continuam sendo `<worktree>/.aiw-run/...`; nada muda no `.gitignore` ou na configuração de lint do projeto. Todos os arquivos JSON gravados pelo aiw terminam com quebra de linha `\n`.
+Durante `codebase.test_commands` e `codebase.lint_commands` em qualquer estágio, o diretório `.aiw-run/` é movido temporariamente para fora da worktree (para `<runs-dir>/<run-id>/.aiw-run.parked`, com marcador estável `.aiw-run.parked.json`) e restaurado ao fim, inclusive em falha, timeout, cancelamento ou queda (a restauração também ocorre no início de `resume` e `refine`). Os caminhos de artefatos usados pelos engines continuam sendo `<worktree>/.aiw-run/...`; nada muda no `.gitignore` ou na configuração de lint do projeto. Todos os arquivos JSON gravados pelo aiw terminam com quebra de linha `\n`.
 
 ## Prompts customizados por repositório
 
@@ -780,7 +780,8 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 Arquivo `.aiw/config.yaml`. Variáveis `${VAR}` são expandidas do ambiente.
 
 Um root tem **um único tasks** (`tasks.driver` define o nome da fonte) e **um
-codebase** (`codebase.path`/`remote`/`branch`, com `codebase.test_commands`).
+codebase** (`codebase.path`/`remote`/`branch`, com `codebase.test_commands` e
+`codebase.lint_commands`).
 O gate de entrega é o **modo resolvido** (`auto|pr|local|none`) a partir do
 codebase; o resultado é persistido como `delivery_mode` na run e não muda por
 config posterior. `auto` resolve para `pr` com remote GitHub, para `local` sem
@@ -798,8 +799,9 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 ### Variáveis de ambiente para testes e engines (`env_file`)
 
 `env_file` é um campo opcional de topo do `.aiw/config.yaml` que fixa por
-projeto as variáveis repassadas aos comandos de `codebase.test_commands` e às
-engines (em runs novas, retomadas e operações de controle). O caminho é relativo
+projeto as variáveis repassadas aos comandos de `codebase.test_commands`,
+`codebase.lint_commands` e às engines (em runs novas, retomadas e operações de
+controle). O caminho é relativo
 à raiz do projeto (`cfg.Root`); caminho absoluto ou que escape da raiz (ex.:
 `../fora`) é erro de config. `${VAR}` no valor continua sendo expandido pelo
 carregamento do YAML antes da resolução contra a raiz. Sem `env_file` o
@@ -920,6 +922,23 @@ adicionando `.aiw/env` ao `.gitignore`. Sem `env_file`, o check não imprime nad
   via PR, configure `codebase.remote: origin` (ou outro remote GitHub) e
   `delivery.mode: pr` (ou `auto`). Runs antigas são backfilladas pelo codebase
   atual antes de inferir o modo; o modo persistido vence mudanças de config.
+- `codebase.lint_commands` (lista de strings, default vazio) define comandos
+  genéricos de lint/pré-PR executados no worktree com `/bin/sh -c`, no mesmo
+  ambiente (`env_file`), timeout (`defaults.timeout`), concorrência
+  (`workspace.max_test_concurrency`) e isolamento de `.aiw-run` de
+  `codebase.test_commands`. Os comandos rodam em ordem, **antes dos testes** e
+  antes de qualquer commit/push/abertura/atualização de PR; também são
+  reexecutados após correções que alterem o diff. Se qualquer comando sair
+  diferente de 0, a entrega fica bloqueada e o ciclo de correção local recebe
+  o log truncado (respeitando `defaults.max_test_retries`); em sucesso, o
+  fluxo normal de PR segue. A evidência fica em `.aiw-run/lint.log` (espelhado
+  na run) e no evento `lint.result` (`{"ok": bool}`), com span `stage.lint` e
+  eventos de retry `lint.retry`. Com a lista vazia, nada de lint é executado e
+  nenhum artefato/evento/span novo é criado; o comportamento de
+  `codebase.test_commands` permanece inalterado. Exemplos por stack:
+  `golangci-lint run ./...` (Go), `npm run lint` ou `npx biome check .` (JS),
+  `ruff check .` (Python), `shellcheck script.sh` (shell) e `tflint`
+  (Terraform).
 
 ### Metadados de PR e branch (`delivery.pr_meta`/`delivery.branch_prefix`)
 
@@ -1047,6 +1066,7 @@ codebase:
   # remote: origin             # vazio/none = local; github.com detecta provider github
   # branch: main               # base de criação da worktree e da entrega
   test_commands: ["go test ./..."]
+  lint_commands: ["golangci-lint run ./..."]   # pré-PR local; default []
 
 delivery:
   mode: local                  # auto | pr | local | none; auto = pr com remote GitHub, senão local
@@ -1202,16 +1222,20 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `delivery.external_review_bot_commands` (mapa login→comando),
   `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
+  `codebase.lint_commands` (lista de strings; `config_get` mostra o valor
+  efetivo, `preview` mostra o diff e `apply` com confirmação persiste),
   `workspace.gates.<intake|spec|plan|review>` (o gate de processo `size` não é configurável em `workspace.gates`; decorre de `delivery.max_added_lines`) e
   `stages.<estágio>.engine|model|agent|mcp` (o `agent` é normalizado/validado e
   a lista `mcp` é normalizada e validada contra o engine efetivo do estágio,
   inclusive quando o mesmo patch altera `stages.<estágio>.engine`; `mcp: []`
   preserva a restrição explícita a nenhum MCP). `engines.*`, `telemetry.*`,
-  `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
+  `tasks.driver/path/states` e demais campos de `tasks`, demais campos de
+  `codebase` (`path/remote/branch/test_commands`),
   `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
   `workspace.default_repo/max_test_concurrency/repo_map` e segredos são
-  rejeitados. `codebase.*` e `delivery.mode` ainda **não** são editáveis pelo
-  `configedit`; estender a allowlist é follow-up.
+  rejeitados. Apenas `codebase.lint_commands` é editável em `codebase`;
+  `delivery.mode` e os demais campos de `codebase` ainda **não** são editáveis
+  pelo `configedit`; estender a allowlist é follow-up.
 - No MCP, use `aiw_config_get`, `aiw_config_preview` e `aiw_config_apply`.
   Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
 

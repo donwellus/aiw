@@ -858,6 +858,8 @@ func TestAllowlistRejectsNewConfigFields(t *testing.T) {
 		"tasks.path",
 		"tasks.states",
 		"codebase.path",
+		"codebase.remote",
+		"codebase.branch",
 		"codebase.test_commands",
 		"delivery.mode",
 		"workspace.test_commands",
@@ -868,6 +870,71 @@ func TestAllowlistRejectsNewConfigFields(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "fora da allowlist") {
 			t.Fatalf("%s: erro = %v", path, err)
 		}
+	}
+}
+
+func TestPreviewAndApplyCodebaseLintCommands(t *testing.T) {
+	root := t.TempDir()
+	cfg := writeConfigContent(t, root, baseConfig+`codebase:
+  path: .
+  # comentário preservado
+  test_commands: ["go test ./..."]
+`)
+	store := newTestStore(t, cfg)
+	patch := Patch{Set: map[string]any{
+		"codebase.lint_commands": []string{"golangci-lint run ./...", "ruff check ."},
+	}}
+	preview, err := BuildPreview(cfg, store, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(preview.Diff, "lint_commands") {
+		t.Fatalf("diff sem lint_commands:\n%s", preview.Diff)
+	}
+	if _, err := Apply(cfg, store, ApplyOptions{PreviewID: preview.PreviewID, Confirm: true, Reason: "lint", Origin: OriginCLI}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := loaded.LintCommands(), []string{"golangci-lint run ./...", "ruff check ."}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("LintCommands = %v, esperado %v", got, want)
+	}
+	if got := loaded.TestCommands(); len(got) != 1 || got[0] != "go test ./..." {
+		t.Fatalf("test_commands alterado: %v", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, ".aiw", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "# comentário preservado") {
+		t.Fatalf("comentário perdido no apply:\n%s", raw)
+	}
+
+	clearPreview, err := BuildPreview(loaded, store, Patch{Set: map[string]any{"codebase.lint_commands": []string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(loaded, store, ApplyOptions{PreviewID: clearPreview.PreviewID, Confirm: true, Reason: "limpar", Origin: OriginCLI}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := config.Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.LintCommands()) != 0 {
+		t.Fatalf("LintCommands deveria estar vazio: %v", cleared.LintCommands())
+	}
+}
+
+func TestPreviewRejectsInvalidCodebaseLintCommands(t *testing.T) {
+	cfg := newTestConfig(t, "")
+	if _, err := BuildPreview(cfg, nil, Patch{Set: map[string]any{"codebase.lint_commands": 42}}); err == nil || !strings.Contains(err.Error(), "esperado lista de textos") {
+		t.Fatalf("erro = %v", err)
+	}
+	if _, err := BuildPreview(cfg, nil, Patch{Set: map[string]any{"codebase.lint_commands": nil}}); err == nil || !strings.Contains(err.Error(), "valor nulo não permitido") {
+		t.Fatalf("erro = %v", err)
 	}
 }
 

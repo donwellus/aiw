@@ -922,11 +922,14 @@ func (p *Pipeline) ensureFreshTestsAfterAbsorption(ctx context.Context, run *Run
 		return nil
 	}
 	trace = ensureNonNilTrace(trace, run)
-	ok, _, err := p.runTests(ctx, run, trace)
+	ok, _, failure, err := p.runValidation(ctx, run, trace)
 	st := p.externalSyncState(run)
 	now := time.Now().UTC()
 	if err != nil {
 		reason := "erro ao executar testes após absorção de commits externos: " + err.Error()
+		if failure == "lint" {
+			reason = "erro ao executar lint após absorção de commits externos: " + err.Error()
+		}
 		st.Status = externalSyncStatusFailed
 		st.ReasonCode = externalSyncReasonTestsFailed
 		st.Reason = reason
@@ -942,6 +945,9 @@ func (p *Pipeline) ensureFreshTestsAfterAbsorption(ctx context.Context, run *Run
 	}
 	if !ok {
 		reason := "testes falharam após absorção de commits externos"
+		if failure == "lint" {
+			reason = "lint local falhou após absorção de commits externos"
+		}
 		st.Status = externalSyncStatusFailed
 		st.ReasonCode = externalSyncReasonTestsFailed
 		st.Reason = reason

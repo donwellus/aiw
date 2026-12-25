@@ -334,11 +334,14 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		if verdict.Decision == "FIX_TEST" && len(allowlisted) > 0 {
 			appendCIFixTestAllowlistEvent(p.runDir(run), allowlisted, state.Rounds, checkLabel)
 		}
-		ok, localLog, err := p.runTests(ctx, run, trace)
+		ok, localLog, failureKind, err := p.runValidation(ctx, run, trace)
 		if err != nil {
 			return false, err
 		}
 		if !ok {
+			if failureKind == "lint" {
+				return false, p.pauseCIFix(run, checkLabel, "lint local falhou após a correção:\n"+truncateForPrompt(localLog, 12000), logText)
+			}
 			return false, p.pauseCIFix(run, checkLabel, "testes locais falharam após a correção:\n"+truncateForPrompt(localLog, 12000), logText)
 		}
 		if _, err := p.snapshotDiff(run); err != nil {

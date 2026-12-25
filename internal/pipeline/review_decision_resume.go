@@ -432,12 +432,12 @@ func (p *Pipeline) runDecisionProportionalValidation(ctx context.Context, run *R
 		err error
 	)
 	if allowCorrectionRetry {
-		ok, log, err = p.runTestsWithRetry(ctx, run, trace, "deliver", dr.CorrectionAttempts, func(failedLog string) error {
-			retryFeedback := feedback + "\n\n" + testFailureFeedback(failedLog)
+		ok, log, _, err = p.runValidationWithRetry(ctx, run, trace, "deliver", dr.CorrectionAttempts, func(kind, failedLog string) error {
+			retryFeedback := feedback + "\n\n" + validationFailureFeedback(kind, failedLog)
 			return p.runExternalCorrectionRound(ctx, run, trace, dr.CorrectionAttempts, artifactName, retryFeedback, humanDecisions, budget)
 		})
 	} else {
-		ok, log, err = p.runTests(ctx, run, trace)
+		ok, log, _, err = p.runValidation(ctx, run, trace)
 	}
 	if err != nil {
 		return err

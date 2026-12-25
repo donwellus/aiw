@@ -879,6 +879,7 @@ type CodebaseConfig struct {
 	Remote       string   `yaml:"remote"`
 	Branch       string   `yaml:"branch"`
 	TestCommands []string `yaml:"test_commands"`
+	LintCommands []string `yaml:"lint_commands"`
 }
 
 // CleanupConfig controla a limpeza automática de worktrees/branches locais
@@ -996,6 +997,9 @@ func ParseBytes(root string, data []byte) (*Config, error) {
 	}
 	cfg := &Config{Root: absRoot}
 	expanded := os.ExpandEnv(string(data))
+	if err := validateLintCommandsYAML(expanded); err != nil {
+		return nil, fmt.Errorf("config inválida: %w", err)
+	}
 	if err := yaml.Unmarshal([]byte(expanded), cfg); err != nil {
 		return nil, fmt.Errorf("config inválida: %w", err)
 	}
@@ -1007,6 +1011,48 @@ func ParseBytes(root string, data []byte) (*Config, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// validateLintCommandsYAML garante que codebase.lint_commands, quando
+// presente, seja uma sequência de textos sem coerção de números/booleanos.
+func validateLintCommandsYAML(data string) error {
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(data), &root); err != nil {
+		return err
+	}
+	if root.Kind == 0 || len(root.Content) == 0 {
+		return nil
+	}
+	doc := root.Content[0]
+	codebase := yamlMappingValue(doc, "codebase")
+	if codebase == nil || codebase.Kind != yaml.MappingNode {
+		return nil
+	}
+	lint := yamlMappingValue(codebase, "lint_commands")
+	if lint == nil {
+		return nil
+	}
+	if lint.Kind != yaml.SequenceNode {
+		return fmt.Errorf("codebase.lint_commands: esperado lista de textos")
+	}
+	for i, item := range lint.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+			return fmt.Errorf("codebase.lint_commands[%d]: esperado texto", i)
+		}
+	}
+	return nil
+}
+
+func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Kind == yaml.ScalarNode && node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
 }
 
 func (c *Config) applyDefaults() {
@@ -1539,6 +1585,14 @@ func (c *Config) TestCommands() []string {
 	return c.Codebase.TestCommands
 }
 
+// LintCommands retorna os comandos de lint/pré-PR locais do codebase.
+func (c *Config) LintCommands() []string {
+	if c == nil {
+		return nil
+	}
+	return c.Codebase.LintCommands
+}
+
 func (c *Config) EngineConfig(name string) (EngineConfig, error) {
 	if name == "" {
 		name = c.Defaults.Engine
@@ -1901,6 +1955,7 @@ codebase:
   # remote: origin
   # branch: main
   test_commands: []
+  lint_commands: []
 
 workspace:
   default_repo: .
