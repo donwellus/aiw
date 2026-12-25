@@ -27,8 +27,13 @@ Sua função é fazer o intake: validar se a tarefa está pronta para implementa
 
 Regras:
 - Explore o repositório apenas para leitura.
-- Não altere nenhum arquivo do repositório.
+- Não altere código-fonte nem arquivos fora de `.aiw-run/**`.
 - Grave o intake em: {{.IntakePath}}
+- Evidências de pesquisa:
+  - Consulte fontes externas apenas por MCPs/ferramentas autorizados para este estágio; não invente fontes.
+  - Registre as fontes consultadas citando explicitamente URLs, consultas/pesquisas e comandos usados; se não houver fonte externa, declare "Nenhuma fonte externa consultada".
+  - Registre os servidores/ferramentas MCP usados e as conclusões com evidência verificável.
+  - Grave/atualize o artefato de evidência em {{.ResearchPath}} (`research.md`) em uma seção `## intake`, preservando seções anteriores de `requirements`/`architect`; inclua fontes/URLs, consultas/comandos, MCPs/ferramentas e conclusões.
 - Use `DECISION: NEEDS_INPUT` somente quando uma resposta humana for indispensável para começar.
 - Se puder decidir com o contexto do repositório, registre a escolha em "Decisões assumidas" e use `DECISION: READY`.
 - Perguntas que realmente bloqueiam devem ficar em "Perguntas bloqueantes" e ser gravadas uma por linha em: {{.QuestionsPath}}

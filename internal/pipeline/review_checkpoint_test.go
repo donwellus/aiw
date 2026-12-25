@@ -139,6 +139,24 @@ func TestRunStateReviewProgressCompatibility(t *testing.T) {
 	if strings.Contains(string(data), "review_progress") {
 		t.Fatalf("run sem progresso não deveria conter review_progress: %s", data)
 	}
+	withParts := &RunState{ID: "run-parts", Status: "paused", ReviewProgress: &ReviewProgressState{Round: 1, Step: ReviewStepReview, Part: 2, Total: 5}}
+	data, err = json.Marshal(withParts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"review_progress":{"round":1,"step":"review","part":2,"total":5}`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("run com parte/total sem %s: %s", want, data)
+		}
+	}
+	withoutParts := &RunState{ID: "run-no-parts", Status: "paused", ReviewProgress: &ReviewProgressState{Round: 1, Step: ReviewStepReview}}
+	data, err = json.Marshal(withoutParts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"part"`) || strings.Contains(string(data), `"total"`) {
+		t.Fatalf("part/total zerados deveriam ser omitidos: %s", data)
+	}
 
 	var legacy RunState
 	if err := json.Unmarshal([]byte(`{"id":"run-legacy","status":"paused"}`), &legacy); err != nil {
@@ -159,6 +177,21 @@ func TestRunStateReviewProgressCompatibility(t *testing.T) {
 	}
 	if loaded.ReviewProgress != nil {
 		t.Fatalf("run legado deveria carregar sem progresso: %+v", loaded.ReviewProgress)
+	}
+	legacyProgressDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyProgressDir, "run.json"), []byte(`{"id":"run-legacy-progress","status":"paused","review_progress":{"round":1,"step":"review"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyProgress, err := loadRun(filepath.Join(legacyProgressDir, "run.json"))
+	if err != nil {
+		t.Fatalf("loadRun legado com progresso: %v", err)
+	}
+	if legacyProgress.ReviewProgress == nil || legacyProgress.ReviewProgress.Round != 1 ||
+		legacyProgress.ReviewProgress.Step != ReviewStepReview || legacyProgress.ReviewProgress.Part != 0 || legacyProgress.ReviewProgress.Total != 0 {
+		t.Fatalf("progresso legado carregado = %+v", legacyProgress.ReviewProgress)
+	}
+	if got := ReviewStageLabel(legacyProgress.ReviewProgress); got != "review#2" {
+		t.Fatalf("label legado = %q; esperado review#2", got)
 	}
 
 	for _, tc := range []struct {
@@ -190,6 +223,31 @@ func TestRunStateReviewProgressCompatibility(t *testing.T) {
 			name:     "blockers copiados",
 			progress: &ReviewProgressState{Round: 1, Step: ReviewStepCorrect, Blockers: []string{"BLOCKING: a"}},
 			want:     ReviewProgressState{Round: 1, Step: ReviewStepCorrect, Blockers: []string{"BLOCKING: a"}},
+		},
+		{
+			name:     "parte e total válidos",
+			progress: &ReviewProgressState{Round: 1, Step: ReviewStepReview, Part: 2, Total: 5},
+			want:     ReviewProgressState{Round: 1, Step: ReviewStepReview, Part: 2, Total: 5},
+		},
+		{
+			name:     "parte sem total zera ambos",
+			progress: &ReviewProgressState{Round: 0, Step: ReviewStepReview, Part: 3},
+			want:     ReviewProgressState{Round: 0, Step: ReviewStepReview},
+		},
+		{
+			name:     "total sem parte zera ambos",
+			progress: &ReviewProgressState{Round: 0, Step: ReviewStepReview, Total: 7},
+			want:     ReviewProgressState{Round: 0, Step: ReviewStepReview},
+		},
+		{
+			name:     "parte e total zerados em correct",
+			progress: &ReviewProgressState{Round: 1, Step: ReviewStepCorrect, Part: 2, Total: 5},
+			want:     ReviewProgressState{Round: 1, Step: ReviewStepCorrect},
+		},
+		{
+			name:     "rodada negativa",
+			progress: &ReviewProgressState{Round: -1, Step: ReviewStepReview, Part: 2, Total: 5},
+			want:     ReviewProgressState{Round: 0, Step: ReviewStepReview, Part: 2, Total: 5},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

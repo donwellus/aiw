@@ -260,3 +260,97 @@ ficava em `pending_decision`, mas a lista era só observabilidade. Com isso:
   cobre.
 - `delivery.merge: auto` não usa as threads nem o novo retorno de `NO_ACTION`.
 - Auto-merge já armado no host não é desarmado quando surge um conflito.
+
+## Atualização #196 — rodada de correção versus análise
+
+### Contexto
+
+O contador `external_review.rounds` era usado ao mesmo tempo para comparar com
+`max_fix_rounds` e para numerar os artefatos
+`external-review-feedback-round-N.md` e `external-review-round-N.md`. Ele era
+incrementado antes de chamar o corretor, então uma análise que terminava em
+`NO_ACTION`, `CONFLICT` ou `NEEDS_CLARIFICATION` consumia uma rodada sem tentar
+corrigir. Itens sem `ITEM_REPLY` reconhecido também reapareciam em toda
+passagem periódica, e só o limite de rodadas interrompia o ciclo. Por fim, uma
+correção já completa terminava testes, commit e push antes de observar a pausa.
+
+### Decisão
+
+1. **Rodada de correção x análise.** `rounds` continua sendo o contador
+   comparado com `delivery.max_fix_rounds` (default inalterado em 3) e passa a
+   contar somente uma tentativa real de correção: `FIXED` no modo normal ou uma
+   tentativa de correção que falha em engine/testes/commit/push. `NO_ACTION`,
+   `CONFLICT`/`NEEDS_CLARIFICATION` e a triagem no limite não incrementam
+   `rounds`. `ExternalReviewState` ganha `analysis_seq` (aditivo,
+   `omitempty`), que numera **toda** análise nos artefatos
+   `external-review-feedback-round-N.md`/`external-review-round-N.md`, no
+   `ExternalRound` do prompt e no campo `round` dos eventos de análise. Runs
+   antigas sem `analysis_seq` derivam o próximo número de
+   `max(rounds, maior sufixo de artefato encontrado no worktree/runDir) + 1`,
+   sem migração manual; `rounds` já gravado continua limitando as correções.
+2. **Modo normal.** Com `rounds < max_fix_rounds`, a análise grava o feedback e
+   chama o corretor; erro não-pausa do engine ou veredito `FIXED` consomem
+   exatamente uma rodada (retry de `COMMIT:` e retry de testes não incrementam
+   de novo). `FIXED` valida `COMMIT:`, roda testes, faz commit e push; só
+   bloqueios efetivos (testes vermelhos ou retry da tentativa 2 inválido/mudando
+   a decisão) gravam `external-review-blocked.md`. `NO_ACTION` publica respostas
+   e marca em `processed` apenas itens com `ITEM_REPLY` reconhecido;
+   `CONFLICT`/`NEEDS_CLARIFICATION` preservam alterações do worktree para
+   decisão humana e preenchem `pending_decision`.
+3. **Freio de `NO_ACTION` sem desfecho.** `ExternalReviewState.no_progress`
+   (aditivo, `omitempty`) conta por ID de item quantas análises `NO_ACTION`
+   terminaram sem desfecho reconhecido, com teto no `max_fix_rounds` efetivo
+   (sem configuração nova). Item com desfecho reconhecido sai de `no_progress`;
+   ao atingir o teto o item é incluído em `pending_decision`. O teto controla
+   somente a passagem periódica e a entrada em `pending_decision`: uma passagem
+   forçada por `resume`/`aiw merge` com `rounds < max_fix_rounds` reanalisa
+   itens ainda não `processed`, inclusive os retidos pelo freio, e não
+   incrementa `rounds` só por isso. Feedback novo de item distinto continua
+   reabrindo a análise.
+4. **Triagem no limite.** Com `rounds >= max_fix_rounds` e feedback novo (item
+   não registrado em `pending_decision`), a passagem executa uma análise de
+   triagem no mesmo engine da fase `correct`, com o prompt `external-correct`
+   acrescido ao final da instrução normativa `externalTriageInstruction`: não
+   editar código/testes, não rodar testes, não commitar e não fazer push. A
+   triagem avança `analysis_seq`, grava o par `round-N` e nunca incrementa
+   `rounds`: `NO_ACTION` e `CONFLICT`/`NEEDS_CLARIFICATION` seguem o tratamento
+   normal sem correção; `FIXED` indica que uma correção seria necessária, grava
+   `external-review-limit.md`, preenche `pending_decision` e pausa a entrega.
+   Sem feedback novo (`allRegistered`), a passagem periódica continua
+   curto-circuitada pela #179 e `resume`/`aiw merge` mantém o caminho de limite
+   sem engine (`external-review-limit.md` e mensagem de limite).
+5. **Eventos `counted`.** Todo evento `external_review.*` de análise recebe o
+   campo booleano `counted`, `true` somente quando aquela análise incrementou
+   `rounds` (`FIXED` consumado ou tentativa de correção que falha) e `false` em
+   `NO_ACTION`, conflito, limite/triagem e `rereview` sem rodada; `round` passa a
+   ser o `analysis_seq` da análise. No caminho de limite sem análise
+   `external_review.limit` mantém `round = rounds` e recebe `counted=false`.
+6. **Pausa com checkpoints seguros.** A análise (normal ou triagem) é envolvida
+   por `beginDeliveryRound` com restauração de estado, worktree e artefatos
+   (`round-N`, `test.log`, `external-review-conflict.md`,
+   `external-review-limit.md`, `external-review-blocked.md`) e os eventos
+   `external_review.*` são bufferizados e só gravados quando a análise não é
+   desfeita por pausa. Nas correções de review externo e de CI a pausa é
+   consultada antes do commit e antes do push, além da checagem da próxima
+   chamada de engine; **não há checagem nem rollback depois de `wt.Push`
+   retornar sucesso**. Assim uma pausa antes do commit/push desfaz a análise
+   inteira (inclusive commit local ainda não publicado) e a repetição refaz a
+   mesma análise com o mesmo número; uma pausa ativada durante/depois do push
+   deixa a análise concluir respostas, estado, eventos, mirror e nova revisão, e
+   vale no próximo checkpoint/engine.
+
+### Consequências
+
+- `NO_ACTION`/conflito não gastam `max_fix_rounds` e não bloqueiam uma correção
+  posterior; a numeração dos artefatos aumenta a cada análise sem sobrescrever
+  o histórico.
+- O freio `no_progress` impede repetição ilimitada de `NO_ACTION` sem desfecho
+  na passagem periódica, sem transformar `max_fix_rounds` em limite de análises
+  e sem bloquear feedback novo ou `resume`/`aiw merge` abaixo do limite.
+- No limite, feedback novo ainda é triado e respondido sem corrigir nem gastar
+  rodada; se a triagem indicar correção (`FIXED`), a run para em
+  `pending_decision`.
+- Runs antigas continuam válidas sem migração (`analysis_seq`/`no_progress`
+  ausentes derivam/começam vazios).
+- Pausas não deixam contador, artefato ou evento de análise pela metade, e um
+  push já publicado nunca é desfeito.

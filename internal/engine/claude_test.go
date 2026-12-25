@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -240,6 +242,84 @@ func TestClaudeRunWithoutAllowedTools(t *testing.T) {
 	}
 	if want := displayCommand(fake.bin, expected); res.Command != want {
 		t.Fatalf("Command = %q, esperado %q", res.Command, want)
+	}
+}
+
+func TestClaudeRunMCPSecretsNotLeakedToArgvStdinResultOrLogs(t *testing.T) {
+	fake := newClaudeFake(t)
+	dataDir := filepath.Join(t.TempDir(), ".aiw")
+	const headerSecret = "header-sentinel-claude-1"
+	const envSecret = "env-sentinel-claude-2"
+
+	var logs bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(original)
+
+	cfg := config.EngineConfig{
+		Driver: "claude",
+		Bin:    fake.bin,
+		MCP: map[string]config.MCPServerConfig{
+			"remote": {
+				URL:     "https://mcp.example.test/mcp",
+				Headers: map[string]string{"Authorization": "Bearer " + headerSecret},
+			},
+			"local": {
+				Command:     []string{"helper", "--serve"},
+				Environment: map[string]string{"API_KEY": envSecret},
+			},
+		},
+	}
+	c, err := NewClaude("claude", cfg, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := "prompt-claude-mcp-sentinels"
+	res, err := c.Run(context.Background(), Request{
+		Stage:   "implement",
+		Prompt:  prompt,
+		Workdir: t.TempDir(),
+		Env:     fake.env(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Os segredos devem existir apenas no arquivo MCP gerado, com 0600.
+	mcpPath := filepath.Join(dataDir, "mcp", "claude-claude.json")
+	assertMCPPermissions(t, mcpPath)
+	mcpData, err := os.ReadFile(mcpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{headerSecret, envSecret} {
+		if !strings.Contains(string(mcpData), secret) {
+			t.Fatalf("segredo MCP ausente do arquivo %s: %s", mcpPath, mcpData)
+		}
+	}
+
+	args := fake.readArgs(t)
+	joinedArgs := strings.Join(args, "\n")
+	checks := []struct {
+		label string
+		value string
+	}{
+		{"argv", joinedArgs},
+		{"stdin", fake.readStdin(t)},
+		{"Result.Command", res.Command},
+		{"Result.Output", res.Output},
+		{"Result.Raw/eventos", string(res.Raw)},
+		{"Result.SessionID", res.SessionID},
+		{"Result.Model", res.Model},
+		{"Result.ModelVariant", res.ModelVariant},
+		{"logs", logs.String()},
+	}
+	for _, check := range checks {
+		assertMCPSecretAbsent(t, check.label, check.value, headerSecret, envSecret)
+	}
+	if !containsArg(args, "--mcp-config") || !containsArg(args, "mcp__remote") || !containsArg(args, "mcp__local") {
+		t.Fatalf("argv deveria referenciar o arquivo MCP e as ferramentas: %#v", args)
 	}
 }
 
