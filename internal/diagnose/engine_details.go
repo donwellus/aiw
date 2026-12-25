@@ -375,16 +375,20 @@ func finalizeEngineDetails(detail *EngineDetails) {
 }
 
 func resolveEngineErrorsPath(cfg *config.Config, run *pipeline.RunState) (string, bool) {
-	candidates := make([]string, 0, 3)
+	candidates := make([]string, 0, 4)
 	if run.Artifacts != nil {
 		if path := strings.TrimSpace(run.Artifacts["engine-errors.jsonl"]); path != "" {
 			candidates = append(candidates, path)
 		}
 	}
+	runDir := filepath.Join(cfg.RunsDir(), run.ID)
 	if strings.TrimSpace(run.Worktree) != "" {
-		candidates = append(candidates, filepath.Join(run.Worktree, ".aiw-run", "engine-errors.jsonl"))
+		candidates = append(candidates,
+			filepath.Join(run.Worktree, ".aiw-run", "engine-errors.jsonl"),
+			filepath.Join(runDir, pipeline.ParkedArtifactsDirName, "engine-errors.jsonl"),
+		)
 	}
-	candidates = append(candidates, filepath.Join(cfg.RunsDir(), run.ID, "engine-errors.jsonl"))
+	candidates = append(candidates, filepath.Join(runDir, "engine-errors.jsonl"))
 	seen := map[string]bool{}
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)

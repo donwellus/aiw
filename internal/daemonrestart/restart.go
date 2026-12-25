@@ -18,6 +18,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/prompts"
 )
@@ -495,11 +496,11 @@ func writeStateRaw(cfg *config.Config, state State) error {
 	if err := os.MkdirAll(restartsDir(cfg), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := jsonfile.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	payload := append(data, '\n')
+	payload := data
 	if err := writeStateAtomic(StatePath(cfg, state.ID), payload); err != nil {
 		return err
 	}
