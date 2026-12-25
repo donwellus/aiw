@@ -425,7 +425,13 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 	}()
 
 	ctx = WithPauseSources(ctx, PauseSources{RunMarker: true, Drain: opts.Drain, DrainFile: opts.DrainFile, cancelMarker: true})
-	runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncResume, nil); absorbErr != nil {
+		runErr = absorbErr
+	} else if outcome.Deferred && run.Stage != "deliver" {
+		runErr = p.pendingForExternalOutcome(outcome, nil)
+	} else {
+		runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	}
 	if runErr == nil {
 		runErr = p.execute(ctx, run, trace, opts, budget)
 	}
@@ -589,10 +595,11 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 			}
 		}
 		conflict := &ConflictState{
-			Attempts:   base.Attempts,
-			BaseRef:    baseRef,
-			BaseCommit: result.NewBase,
-			Files:      append([]string(nil), result.Conflicts...),
+			Attempts:     base.Attempts,
+			BaseRef:      baseRef,
+			BaseCommit:   result.NewBase,
+			BaseMergeSHA: result.NewBase,
+			Files:        append([]string(nil), result.Conflicts...),
 		}
 		handled, conflictErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, result.Conflicts, conflict, budget, func(err error) (bool, error) {
 			return p.failBaseSync(ctx, run, wt, base, oldHead, err)
@@ -1903,6 +1910,11 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	span := trace.Span("stage.deliver", map[string]any{"branch": run.Branch})
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 
+	if _, err := p.absorbExternalHead(ctx, run, trace, externalSyncDeliver, wt); err != nil {
+		span.End(nil, err)
+		return err
+	}
+
 	diff, err := p.snapshotDiff(run)
 	if err != nil {
 		span.End(nil, err)
@@ -1965,6 +1977,16 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 			err := errors.New("commit não criado: nenhuma alteração")
 			span.End(nil, err)
 			return err
+		}
+		outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncDeliver, wt)
+		if absorbErr != nil {
+			span.End(nil, absorbErr)
+			return absorbErr
+		}
+		if outcome.Deferred {
+			pendingErr := p.pendingForExternalOutcome(outcome, nil)
+			span.End(nil, pendingErr)
+			return pendingErr
 		}
 	}
 
@@ -2067,19 +2089,29 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	if err != nil {
 		return err
 	}
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+		return absorbErr
+	} else if outcome.Deferred {
+		return p.pendingForExternalOutcome(outcome, nil)
+	}
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),
 		URL:        run.PRURL,
 		Branch:     run.Branch,
 		TaskID:     run.Task.ExternalID,
 	}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	provider := p.checkProvider()
 	seenHeads := map[string]bool{}
 	p.setDeliveryStatus(run, "waiting_ci")
 
 retry:
 	for {
+		if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+			return absorbErr
+		} else if outcome.Deferred {
+			return p.pendingForExternalOutcome(outcome, nil)
+		}
 		status, err := provider.Checks(ctx, run)
 		if err != nil {
 			return err
@@ -2155,7 +2187,7 @@ retry:
 		if run.CIFix != nil {
 			currentHead = strings.TrimSpace(run.CIFix.LastHead)
 		}
-		if staleHead(status, currentHead) {
+		if staleHead(status, currentHead) || p.statusChecksStaleForHead(status, currentHead) {
 			status.Mergeable = "UNKNOWN"
 			p.setDeliveryStatus(run, "waiting_ci")
 			if time.Now().After(deadline) {
@@ -2261,6 +2293,13 @@ retry:
 	if err != nil {
 		return err
 	}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+		release()
+		return absorbErr
+	} else if outcome.Deferred {
+		release()
+		return p.pendingForExternalOutcome(outcome, nil)
+	}
 	status, err := provider.Checks(ctx, run)
 	if err != nil {
 		release()
@@ -2289,11 +2328,11 @@ retry:
 	if run.CIFix != nil {
 		currentHead = strings.TrimSpace(run.CIFix.LastHead)
 	}
-	if staleHead(status, currentHead) {
+	if staleHead(status, currentHead) || p.statusChecksStaleForHead(status, currentHead) {
 		status.Mergeable = "UNKNOWN"
 	}
 	ready, _, reason := p.evaluatePRStatus(status)
-	if reason != "" || !ready {
+	if reason != "" || !ready || p.ensurePublishedHeadForMerge(ctx, run, status) != nil {
 		release()
 		p.setDeliveryStatus(run, "waiting_ci")
 		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
@@ -2302,6 +2341,27 @@ retry:
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timeout aguardando PR %s", ErrDeliveryPending, run.PRURL)
+		}
+		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+			return err
+		}
+		goto retry
+	}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncAwaitMerge, wt); absorbErr != nil {
+		release()
+		return absorbErr
+	} else if outcome.Deferred {
+		release()
+		return p.pendingForExternalOutcome(outcome, nil)
+	} else if outcome.Changed {
+		release()
+		goto retry
+	}
+	if err := p.ensurePublishedHeadForMerge(ctx, run, status); err != nil {
+		release()
+		p.setDeliveryStatus(run, "waiting_ci")
+		if time.Now().After(deadline) {
+			return err
 		}
 		if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
 			return err
@@ -2351,6 +2411,12 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	}
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.merge"})
 	defer trace.End(map[string]any{"run_id": run.ID, "pr_url": run.PRURL}, nil)
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncMergePR, wt); absorbErr != nil {
+		return absorbErr
+	} else if outcome.Deferred {
+		return p.pendingForExternalOutcome(outcome, nil)
+	}
 
 	switch p.mergeMode() {
 	case MergeModeAuto:
