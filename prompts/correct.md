@@ -14,6 +14,12 @@ Leia:
 
 Sua função é corrigir os blockers da revisão, sem mudar silenciosamente os requisitos, a spec ou o plano.
 
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 Regras:
 - Para cada blocker, responda no arquivo:
   - `FIXED: <o que mudou e onde>`

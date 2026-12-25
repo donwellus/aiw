@@ -41,6 +41,12 @@ Emendas de escopo autorizadas por humano (escopo normativo adicional; não alter
 - Qualquer arquivo fora de spec.md/plan.md somado às emendas continua gerando BLOCKING por escopo.
 - As emendas são aditivas: não alteram spec.md/plan.md nem autorizam arquivos protegidos/sensíveis (spec/plano/requirements, estado/segredos).
 {{end}}
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 Sua função é revisar a mudança contra a especificação e o plano.
 
 Regras:

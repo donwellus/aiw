@@ -26,8 +26,34 @@ type externalSyncFixture struct {
 	extDir string
 }
 
+func installExternalSyncDefaultGH(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+  "api user")
+    echo "aiw-bot"
+    ;;
+  "api repos/"*"/commits/"*)
+    echo "external"
+    ;;
+  "api repos/"*"/collaborators/"*"/permission")
+    echo "push"
+    ;;
+  *)
+    echo "{}"
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func newExternalSyncFixture(t *testing.T, runID, mergeMode string) *externalSyncFixture {
 	t.Helper()
+	installExternalSyncDefaultGH(t)
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	repo := filepath.Join(root, "demo")
 	bare := addBareRemote(t, repo, "origin")
@@ -123,8 +149,29 @@ func TestExternalSyncFastForwardWithoutEngine(t *testing.T) {
 	if names["ci.head.external"] != 0 {
 		t.Fatalf("não deveria emitir ci.head.external: %+v", names)
 	}
-	if got := extEngineCalls(events); got != 0 {
-		t.Fatalf("fast-forward não pode chamar engine/modelo: %d chamadas", got)
+	if got := extEngineCalls(events); got != 1 {
+		t.Fatalf("fast-forward comum deve chamar o modelo de análise uma vez, chamadas=%d", got)
+	}
+	analysisCalls := extEventsNamed(events, "engine.call")
+	for _, event := range analysisCalls {
+		if event["step"] == "external-sync" {
+			extRequireFields(t, event, map[string]any{"stage": "external-sync", "step": "external-sync"})
+		}
+	}
+	if loaded.ExternalSync.Decision != externalSyncDecisionAbsorb || loaded.ExternalSync.AnalysisMode != externalSyncAnalysisModeModel || loaded.ExternalSync.Summary == "" {
+		t.Fatalf("análise em external_sync = %+v", loaded.ExternalSync)
+	}
+	if len(loaded.ExternalSync.Commits) != 1 || loaded.ExternalSync.Commits[0].SHA != ext || loaded.ExternalSync.Commits[0].Login != "external" {
+		t.Fatalf("commits da análise = %+v", loaded.ExternalSync.Commits)
+	}
+	if _, err := os.Stat(filepath.Join(f.wt.Path, ".aiw-run", "external-sync.md")); err != nil {
+		t.Fatalf("artefato external-sync.md ausente: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.cfg.RunsDir(), f.run.ID, "external-sync.md")); err != nil {
+		t.Fatalf("espelho external-sync.md ausente: %v", err)
+	}
+	if loaded.Artifacts["external-sync.md"] == "" {
+		t.Fatalf("run.Artifacts sem external-sync.md: %+v", loaded.Artifacts)
 	}
 	detected := extEventsNamed(events, "external.sync.detected")
 	extRequireFields(t, detected[0], map[string]any{
