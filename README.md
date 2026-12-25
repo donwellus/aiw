@@ -1045,10 +1045,16 @@ O source do Linear continua sendo GraphQL (determinístico). Opcionalmente, os a
 engines:
   claude:
     mcp:
-      linear:
+      linear:                          # remoto: type inferido quando url está presente
         url: https://mcp.linear.app/mcp/readonly
         headers:
           Authorization: Bearer ${LINEAR_API_KEY}
+      fs:                              # local (stdio): type inferido quando command está presente
+        type: local
+        command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+        cwd: .
+        environment:
+          API_KEY: ${API_KEY}
   opencode:
     mcp:
       linear:
@@ -1057,9 +1063,11 @@ engines:
           Authorization: Bearer ${LINEAR_API_KEY}
 ```
 
-- O `aiw` gera a configuração MCP por engine em `.aiw/mcp/` (0600, gitignored) e não loga headers/chaves.
-- Claude Code recebe `--mcp-config <arquivo>` e libera `mcp__linear` via `allowed_tools`; opencode recebe `OPENCODE_CONFIG=<arquivo>` com `oauth: false` e permissão `linear_*`.
-- Sem `LINEAR_API_KEY`, o servidor MCP é ignorado com aviso (não quebra a run).
+- `type` aceita `remote` ou `local` (trim/minúsculas); omitido, é inferido por `url` (remote) ou `command` (local). Config ambígua (`url` + `command`) ou com campos do outro tipo (ex.: `command` em remote, `url`/`headers` em local) falha no carregamento com erro citando `engines.<engine>.mcp.<server>.<campo>`, sem imprimir valores de `headers`/`environment`.
+- `url`, `headers` e `enabled` configuram servidores remotos; `command` (array argv), `cwd` e `environment` configuram servidores locais. `enabled: false` ignora o servidor na renderização (a estrutura continua validada).
+- O `aiw` gera a configuração MCP por engine em `.aiw/mcp/` (diretório `0700`, arquivos `0600`, gitignored), apenas valida/renderiza servidores locais — não inicia o processo, isso fica com o cliente do engine. Headers e variáveis de `environment` não são logados, não entram em erros/eventos/prompts e são redigidos (`<redacted>`) no `configedit`/`config_get`; os valores ficam apenas no arquivo `.aiw/mcp/*.json` com `0600`.
+- Claude Code recebe `--mcp-config <arquivo>` e libera `mcp__<server>` via `allowed_tools`; remoto vira `type: http`, local vira `type: stdio` com `command`/`args`/`env`/`cwd`. opencode recebe `OPENCODE_CONFIG=<arquivo>`; remoto tem `oauth: false`, `codemode: false` e permissão `<server>_*`; local tem `type: local`, `command`, `cwd`, `environment` e a mesma permissão.
+- Sem `LINEAR_API_KEY`, o servidor remoto com `Authorization: Bearer ` é ignorado com aviso (não quebra a run); a validação de headers vazios não se aplica a servidores locais.
 - Prefira `/mcp/readonly`: o write-back oficial continua no source GraphQL, evitando que o agente mude o Linear por fora do pipeline.
 - Nesta versão autenticamos por API key; OAuth interativo do MCP fica para depois.
 
