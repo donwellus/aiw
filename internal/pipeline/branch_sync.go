@@ -214,7 +214,7 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 	if remote := remoteEfetivo(run); remote != "" {
 		if err := wt.Fetch(ctx, remote, baseRef); err != nil {
 			p.prepareBranchSyncAttempt(ctx, run, wt.Path, oldHead, preBaseTarget, baseRef, opts.Automatic)
-			failureErr, kind := classifySyncFailure("fetch", err)
+			kind, failureErr := classifySyncFailure("fetch", err)
 			result.Result = "failed"
 			result.Error = failureErr.Error()
 			result.BaseCommit = preBaseTarget
@@ -228,7 +228,7 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 	baseCommit, err := wt.RevParse(ctx, remoteRef(run, baseRef))
 	if err != nil {
 		p.prepareBranchSyncAttempt(ctx, run, wt.Path, oldHead, preBaseTarget, baseRef, opts.Automatic)
-		failureErr, kind := classifySyncFailure("rev-parse", err)
+		kind, failureErr := classifySyncFailure("rev-parse", err)
 		result.Result = "failed"
 		result.Error = failureErr.Error()
 		result.BaseCommit = preBaseTarget
@@ -253,7 +253,7 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 
 	current, err := wt.Contains(ctx, baseCommit)
 	if err != nil {
-		failureErr, kind := classifySyncFailure("contains", err)
+		kind, failureErr := classifySyncFailure("contains", err)
 		result.Result = "failed"
 		result.Error = failureErr.Error()
 		result.FailureKind = kind
@@ -553,7 +553,7 @@ func (p *Pipeline) failSyncAfterReset(ctx context.Context, wt *worktree.Worktree
 	if wt != nil {
 		_ = wt.ResetHard(ctx, oldHead)
 	}
-	failureErr, kind := classifySyncFailure(stage, err)
+	kind, failureErr := classifySyncFailure(stage, err)
 	result.Result = "failed"
 	result.Error = failureErr.Error()
 	result.FailureKind = kind
@@ -570,20 +570,20 @@ func (p *Pipeline) failSyncAfterReset(ctx context.Context, wt *worktree.Worktree
 	return result, failureErr
 }
 
-func classifySyncFailure(stage string, err error) (error, string) {
+func classifySyncFailure(stage string, err error) (string, error) {
 	if err == nil {
 		err = errors.New("falha desconhecida no sync")
 	}
 	if stage == "tests" {
-		return err, BranchSyncFailureTest
+		return BranchSyncFailureTest, err
 	}
 	if stage == "resolution" {
-		return err, BranchSyncFailurePermanent
+		return BranchSyncFailurePermanent, err
 	}
 	if netErr := netcheck.WrapNetwork("stack."+stage, err); netErr != nil {
-		return netErr, BranchSyncFailureTransient
+		return BranchSyncFailureTransient, netErr
 	}
-	return err, BranchSyncFailurePermanent
+	return BranchSyncFailurePermanent, err
 }
 
 func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace) (*SyncBranchResult, error) {
