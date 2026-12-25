@@ -33,7 +33,14 @@ Arquivos de apoio (não alterados; leia no worktree apenas se necessário para c
 {{range .ReviewSupportFiles}}- {{.}}
 {{end}}
 {{end}}
-
+{{if .ScopeAmendments}}
+Emendas de escopo autorizadas por humano (escopo normativo adicional; não alteram spec.md/plan.md):
+{{range .ScopeAmendments}}- Rodada {{.Round}}: {{range $i, $p := .Paths}}{{if $i}}, {{end}}{{$p}}{{end}}{{if .Feedback}} — justificativa: {{.Feedback}}{{end}}
+{{end}}Regras das emendas:
+- Os arquivos/paths/globs autorizados acima deixam de gerar BLOCKING apenas por estarem fora de spec.md/plan.md, mas continuam sujeitos a corretude, cobertura de testes, segurança e demais critérios.
+- Qualquer arquivo fora de spec.md/plan.md somado às emendas continua gerando BLOCKING por escopo.
+- As emendas são aditivas: não alteram spec.md/plan.md nem autorizam arquivos protegidos/sensíveis (spec/plano/requirements, estado/segredos).
+{{end}}
 Sua função é revisar a mudança contra a especificação e o plano.
 
 Regras:

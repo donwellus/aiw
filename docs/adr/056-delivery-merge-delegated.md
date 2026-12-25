@@ -270,3 +270,73 @@ enfileiramento (`EnqueueDeliveryPolls`) aceitavam apenas `delegated` e os status
 - Sem daemon ou com `delivery.poll_interval: 0`, runs manuais dependem de
   `resume` (force-pass de review/CI) ou de `aiw merge` após o merge no host
   (reconciliação), como antes.
+
+## Atualização #230 — reconciliação de PR já mergeado em runs pausadas
+
+### Contexto
+
+A passagem periódica existente só seleciona runs `paused` em
+`manual_review` (modo `manual`), `pr_review`/`auto_merge_enabled` (modo
+`delegated`) ou `merged` + `PRMerged` (recuperação de crash). Runs pausadas em
+`deliver` em outros estados de `delivery.status` (`paused`, `waiting_ci`,
+`conflict`, `resolving_conflict`, `remediating`, `merging`, `open`, vazio ou
+status de modo incompatível) nunca eram consultadas novamente; se o PR fosse
+mergeado no host nesse intervalo, a run ficava pausada até um `aiw_resume`
+humano. `needs_input` é um estado de `run.Status`, não de `delivery.status`, e
+não deve ser concluído nem alterado por essa varredura.
+
+### Decisão
+
+1. Adicionar uma varredura leve e idempotente de reconciliação de PR mergeado,
+   executada pelo mesmo loop de delivery do daemon
+   (`runDeliveryPollLoop` → `EnqueueDeliveryPolls`), no tick imediato de
+   startup/restart e a cada `delivery.poll_interval` (default `5m`). Ela pode
+   reutilizar a operação de controle `ActionDeliveryPoll` com o argumento
+   `reconcile: "merged_pr"` no worker de controle, sem criar ação nova nem
+   chamar engine.
+2. Elegibilidade (`DeliveryReconcileEligible`): `run.Status == "paused"` (e
+   `TaskRecord.Status == "paused"` no enqueue), entrega PR conhecida
+   (`DeliveryMode == "pr"` ou legado `pull_request`, `PRURL` preenchido,
+   `Delivery != nil`), `delivery.merge` normalizado em `manual`/`delegated` e
+   `DeliveryPollEligible == false` (não compete com os estados da passagem
+   periódica existente). `ExternalReview.PendingDecision` e
+   `Conflict.PendingDecision` não excluem a run; não existe status
+   `needs_decision`. Runs já terminais e `needs_input` são ignoradas sem
+   consultar o provider; `StackMismerged`/`validateCompletion` continuam
+   sendo as recusas do caminho terminal.
+3. A única leitura externa é `CIProvider.Checks`/`prStatus`. Somente
+   `state == MERGED` executa o caminho terminal já centralizado
+   `recordPRMerged` → `finishDeliverySuccess` (reason `delivery_reconcile`),
+   com `delivery.merged`, `pr.merged`, `run.succeeded`, write-back/`MarkDone`,
+   limpeza de `delivery.next_poll_at` e atualização do `TaskRecord` para
+   `succeeded` no executor de controle. A varredura não chama engine,
+   `prReviewPass`/`delegatedPRPass`, remediação de CI, merge/push nem altera o
+   worktree, e não grava `delivery.next_poll_at`.
+4. `OPEN`, `CLOSED` sem merge e outros estados são no-op: não alteram
+   `run.json`, não emitem eventos de conclusão e não chamam `recordPRClosed`.
+   Erro transitório mantém a run pausada e o estado intocado, com erro
+   observável na operação e no evento aditivo `delivery.reconcile`
+   (`result` `merged`/`open`/`closed`/`other`/`error`); o próximo ciclo tenta
+   de novo. Recuperação de crash `PRMerged=true` + `delivery.status=merged`
+   continua pela passagem periódica existente sem nova consulta ao provider.
+5. Os gates são preservados e revalidados no enqueue, no prepare sob lease e
+   na execução: pausa global (`PAUSE`), drain, `PAUSE` da run e `aiw:hold`
+   (cache e fonte viva best-effort). A deduplicação/lease por run
+   (`EnqueueIfIdle`) impede concorrência com `resume`/`merge`/`delivery_poll`.
+6. `delivery.poll_interval: 0` e `--once` não iniciam o loop de delivery e,
+   portanto, desligam também a reconciliação (0 operações/0 consultas), sem
+   chave de configuração nova. `delivery_next_poll_at` continua sendo o hint
+   da passagem periódica existente.
+
+### Consequências
+
+- PR já mergeado no host em run pausada em `deliver` conclui automaticamente
+  com write-back e sem `aiw_resume`, inclusive após restart do daemon, sem
+  duplicar eventos/conclusão em ciclos repetidos.
+- `aiw_situation`/`aiw_status`/relatório refletem `status=succeeded`,
+  `delivery=merged` e `delivery_next_poll_at` limpo após a reconciliação, sem
+  consultar o GitHub na leitura e sem mudança de schema público.
+- `delivery.reconcile` documenta a consulta/resultado da varredura; eventos
+  existentes de entrega e conclusão mantêm o contrato anterior.
+- Novo evento auditável e argumento `reconcile` da operação
+  `delivery_poll`; nenhuma configuração nova é introduzida.

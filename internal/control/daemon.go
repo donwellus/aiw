@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 type DaemonInfo struct {
@@ -49,11 +50,11 @@ func DaemonPath(cfg *config.Config) string {
 
 func WriteDaemonInfo(cfg *config.Config, info DaemonInfo) error {
 	info.HeartbeatAt = time.Now().UTC()
-	data, err := json.MarshalIndent(info, "", "  ")
+	data, err := jsonfile.MarshalIndent(info, "", "  ")
 	if err != nil {
 		return err
 	}
-	return atomicWrite(DaemonPath(cfg), append(data, '\n'))
+	return atomicWrite(DaemonPath(cfg), data)
 }
 
 func ReadDaemonInfo(cfg *config.Config) (DaemonInfo, bool) {

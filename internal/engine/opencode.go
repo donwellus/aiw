@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -73,11 +72,11 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 
 	cmd := exec.CommandContext(cctx, o.cfg.Bin, args...)
 	cmd.Dir = req.Workdir
-	env := append([]string{}, req.Env...)
+	reserved := []string{}
 	if mcpPath != "" {
-		env = append(env, "OPENCODE_CONFIG="+mcpPath)
+		reserved = append(reserved, "OPENCODE_CONFIG="+mcpPath)
 	}
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = commandEnv(req.Env, reserved...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

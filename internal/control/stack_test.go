@@ -579,3 +579,46 @@ func runTestGitControl(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
 }
+
+func TestStackBaseUpdateSweepPolicies(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		policy     string
+		wantCount  int
+		wantReason string
+	}{
+		{policy: "wait", wantCount: 0, wantReason: pipeline.BaseUpdateReasonWaitPolicy},
+		{policy: "on_advance", wantCount: 1},
+		{policy: "when_approved", wantCount: 1},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			f := newControlBaseUpdateFixture(t, tc.policy)
+			f.advanceParentBranch(t)
+			count, err := EnqueueStackPropagations(ctx, f.cfg, f.store, f.ops)
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			if count != tc.wantCount {
+				t.Fatalf("count = %d, esperado %d", count, tc.wantCount)
+			}
+			updates := f.operationsFor(ActionBaseUpdate, f.child.ID)
+			if tc.wantCount == 1 {
+				if len(updates) != 1 || updates[0].Status != StatusQueued {
+					t.Fatalf("ActionBaseUpdate = %+v", updates)
+				}
+				if kind, _ := updates[0].Args["base_kind"].(string); kind != pipeline.BaseUpdateKindStacked {
+					t.Fatalf("args = %+v", updates[0].Args)
+				}
+			} else if len(updates) != 0 {
+				t.Fatalf("não deveria enfileirar: %+v", updates)
+			}
+			loaded := f.loadChild(t)
+			if tc.wantReason != "" {
+				if loaded.BaseUpdate == nil || loaded.BaseUpdate.Reason != tc.wantReason ||
+					loaded.BaseUpdate.NextCondition != pipeline.BaseUpdateNextPolicyChange {
+					t.Fatalf("estado = %+v", loaded.BaseUpdate)
+				}
+			}
+		})
+	}
+}

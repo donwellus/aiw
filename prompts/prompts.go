@@ -35,6 +35,14 @@ type EvidenceItem struct {
 	OmittedBytes    int
 }
 
+// ScopeAmendment é uma emenda de escopo autorizada por humano, exibida no
+// prompt de review como escopo normativo adicional.
+type ScopeAmendment struct {
+	Paths    []string
+	Feedback string
+	Round    int
+}
+
 type Data struct {
 	Task                       source.Task
 	Repo                       string
@@ -98,4 +106,8 @@ type Data struct {
 	ReviewEvidenceTotalBytes   int
 	ReviewEvidenceTruncated    bool
 	ReviewEvidenceOmittedBytes int
+	ScopeClass                 string
+	ScopeReason                string
+	ScopeShortcut              bool
+	ScopeAmendments            []ScopeAmendment
 }

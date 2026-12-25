@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,10 @@ type Executor struct {
 	// deliveryPoller é uma seam de teste do PollDelivery; em produção permanece
 	// nil e usa o pipeline do executor (newPipeline).PollDelivery.
 	deliveryPoller func(context.Context, string) (*pipeline.DeliveryPollResult, error)
+
+	// deliveryReconciler é uma seam de teste da varredura de reconciliação;
+	// em produção permanece nil e usa (newPipeline).ReconcileMergedPR.
+	deliveryReconciler func(context.Context, string) (*pipeline.DeliveryPollResult, error)
 
 	// cleanupHook recebe os run IDs que terminaram succeeded. O daemon liga a
 	// fila serializada de cleanup; nil desliga o gatilho de controle.
@@ -339,10 +344,14 @@ func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[
 		return e.runRerun(ctx, operation)
 	case ActionRefine:
 		return e.runRefine(ctx, operation)
+	case ActionScopeAmend:
+		return e.runScopeAmend(ctx, operation)
 	case ActionMerge:
 		return e.runMerge(ctx, operation)
 	case ActionSyncBranch:
 		return e.runSyncBranch(ctx, operation)
+	case ActionBaseUpdate:
+		return e.runBaseUpdate(ctx, operation)
 	case ActionDeliveryPoll:
 		return e.runDeliveryPoll(ctx, operation)
 	default:
@@ -366,7 +375,7 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -374,6 +383,7 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 
 const (
 	resumeAllStatusEnqueued = "enqueued"
+	resumeAllStatusBlocked  = "blocked"
 	resumeAllStatusBusy     = "busy"
 	resumeAllStatusIgnored  = "ignored"
 )
@@ -410,6 +420,20 @@ func (e *Executor) runResumeAll(ctx context.Context, operation *Operation) (map[
 			entry["error"] = err.Error()
 			results = append(results, entry)
 			continue
+		}
+
+		if run, loadErr := pipeline.LoadRun(e.cfg, runID); loadErr == nil && run != nil {
+			gate := runner.EvaluateDependencies(ctx, e.cfg, e.store, run)
+			if gate.Blocked {
+				outcome := runner.RecordBlockedResume(e.cfg, e.store, run, gate)
+				results = append(results, map[string]any{
+					"run_id":     runID,
+					"status":     resumeAllStatusBlocked,
+					"blocked_by": append([]string{}, outcome.BlockedBy...),
+					"reason":     outcome.Reason,
+				})
+				continue
+			}
 		}
 
 		child, ok, err := e.ops.enqueueResumeAllChild(runID, childArgs)
@@ -451,6 +475,56 @@ func (e *Executor) runRefine(ctx context.Context, operation *Operation) (map[str
 	result := outcomeResult(outcome, runErr)
 	result["target"] = prepared.Target
 	result["feedback_file"] = prepared.FeedbackFile
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
+		return result, runErr
+	}
+	return result, nil
+}
+
+// stringSliceArg lê uma lista de strings dos args, aceitando []string ou []any
+// de strings após round-trip JSON.
+func stringSliceArg(args map[string]any, key string) ([]string, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, fmt.Errorf("args.%s ausente", key)
+	}
+	switch value := raw.(type) {
+	case []string:
+		return append([]string(nil), value...), nil
+	case []any:
+		out := make([]string, 0, len(value))
+		for i, item := range value {
+			text, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("args.%s[%d] não é string", key, i)
+			}
+			out = append(out, text)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("args.%s tipo inválido: %T", key, raw)
+	}
+}
+
+func (e *Executor) runScopeAmend(ctx context.Context, operation *Operation) (map[string]any, error) {
+	feedback, _ := operation.Args["feedback"].(string)
+	previewID, _ := operation.Args["preview_id"].(string)
+	paths, err := stringSliceArg(operation.Args, "paths")
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID, "preview_id": previewID}, err
+	}
+	_, applied, err := ApplyScopeAmend(e.cfg, operation.RunID, feedback, paths, previewID)
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID, "preview_id": previewID}, err
+	}
+	outcome, runErr := e.runner.Resume(ctx, operation.RunID, e.options(operation.Args))
+	result := outcomeResult(outcome, runErr)
+	result["preview_id"] = applied.PreviewID
+	result["paths"] = applied.Paths
+	result["round"] = applied.Round
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
@@ -501,7 +575,7 @@ func (e *Executor) runRerun(ctx context.Context, operation *Operation) (map[stri
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -538,6 +612,8 @@ func outcomeResult(outcome runner.Outcome, runErr error) map[string]any {
 		"input_tokens":  outcome.InputTokens,
 		"output_tokens": outcome.OutputTokens,
 		"pr_url":        outcome.PRURL,
+		"blocked":       outcome.Status == "blocked",
+		"blocked_by":    append([]string{}, outcome.BlockedBy...),
 	}
 	if runErr != nil {
 		result["error"] = runErr.Error()
@@ -582,14 +658,31 @@ func (e *Executor) runSyncBranch(ctx context.Context, operation *Operation) (map
 
 	trace := e.tel.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
 	stack, _ := operation.Args["stack"].(bool)
+	automatic, _ := operation.Args["automatic"].(bool)
+	manualRetry, _ := operation.Args["manual_retry"].(bool)
+	if manualRetry {
+		automatic = false
+	}
 	ctx = pipeline.WithPauseSources(ctx, pipeline.PauseSources{DrainFile: true})
 	res, runErr := e.newPipeline().SyncBranch(ctx, run.ID, pipeline.SyncBranchOptions{
 		Strategy:         strategy,
 		Force:            force,
 		BudgetUSD:        operationBudget(operation.Args),
 		StackPropagation: stack,
+		Automatic:        automatic,
 	})
 	result := syncBranchResultMap(run.ID, res)
+	if res != nil && res.Action != "" {
+		result["branch_sync_action"] = res.Action
+	}
+	if current, loadErr := pipeline.LoadRun(e.cfg, run.ID); loadErr == nil && current.BranchSync != nil {
+		if action := pipeline.BranchSyncAction(current.BranchSync); action != "" {
+			result["branch_sync_action"] = action
+		}
+		if result["result"] == "skipped" && current.BranchSync.Stage != "" {
+			result["stage"] = current.BranchSync.Stage
+		}
+	}
 	if recErr := e.reconcileStackTaskRecords(run.ID); recErr != nil {
 		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", run.ID, "error", recErr)
 		if runErr == nil {
@@ -658,6 +751,93 @@ func syncBranchResultMap(runID string, res *pipeline.SyncBranchResult) map[strin
 	if res.Error != "" {
 		result["error"] = res.Error
 	}
+	return result
+}
+
+func (e *Executor) runBaseUpdate(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if err := ValidateRunID(operation.RunID); err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	run, err := pipeline.LoadRun(e.cfg, operation.RunID)
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	claimKey := source.IdentityKey(run.Ref, &run.Task)
+	claim, acquired, err := e.store.ClaimByKey(claimKey, run.Task.Source, run.Task.ExternalID, run.ID, e.cfg.Defaults.ClaimTTL.Std())
+	if err != nil {
+		return map[string]any{"run_id": run.ID}, err
+	}
+	if !acquired {
+		busyErr := errors.New("busy: claim ativo; outra execução está com esta run")
+		return map[string]any{"run_id": run.ID, "result": "busy"}, busyErr
+	}
+	defer func() {
+		if err := claim.Release(); err != nil {
+			e.log.Warn("falha ao liberar claim", "run_id", run.ID, "error", err)
+		}
+	}()
+	stopHeartbeat := claim.KeepAlive(time.Minute)
+	defer stopHeartbeat()
+
+	baseKind, _ := operation.Args["base_kind"].(string)
+	if strings.TrimSpace(baseKind) == "" {
+		if run.StackParent != nil {
+			baseKind = config.BaseUpdateKindStacked
+		} else {
+			baseKind = config.BaseUpdateKindDefaultBranch
+		}
+	}
+	ctx = pipeline.WithPauseSources(ctx, pipeline.PauseSources{DrainFile: true})
+	res, runErr := e.newPipeline().ApplyBaseUpdate(ctx, run.ID, baseKind)
+	result := baseUpdateResultMap(run.ID, res)
+	if recErr := e.reconcileStackTaskRecords(run.ID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", run.ID, "error", recErr)
+		if runErr == nil {
+			runErr = recErr
+		}
+	}
+	if runErr != nil {
+		return result, runErr
+	}
+	return result, nil
+}
+
+func baseUpdateResultMap(runID string, res *pipeline.BaseUpdateResult) map[string]any {
+	result := map[string]any{
+		"run_id":             runID,
+		"base_kind":          "",
+		"policy":             "",
+		"status":             "",
+		"reason":             "",
+		"next_condition":     "",
+		"head":               "",
+		"base":               "",
+		"behind":             false,
+		"approval_dismissed": false,
+		"changed":            false,
+		"pushed":             false,
+		"old_head":           "",
+		"new_head":           "",
+	}
+	if res == nil {
+		return result
+	}
+	if strings.TrimSpace(res.RunID) != "" {
+		result["run_id"] = res.RunID
+	}
+	result["base_kind"] = res.BaseKind
+	result["policy"] = res.Policy
+	result["status"] = res.Status
+	result["reason"] = res.Reason
+	result["next_condition"] = res.NextCondition
+	result["head"] = res.Head
+	result["base"] = res.Base
+	result["behind"] = res.Behind
+	result["approval_dismissed"] = res.ApprovalDismissed
+	result["changed"] = res.Changed
+	result["pushed"] = res.Pushed
+	result["old_head"] = res.OldHead
+	result["new_head"] = res.NewHead
 	return result
 }
 
@@ -781,42 +961,59 @@ func (e *Executor) runDeliveryPoll(ctx context.Context, operation *Operation) (m
 	if err := ValidateRunID(operation.RunID); err != nil {
 		return map[string]any{"run_id": operation.RunID}, err
 	}
-	poller := e.deliveryPoller
-	if poller == nil {
-		p := e.newPipeline()
-		poller = p.PollDelivery
+	reconcile := isDeliveryReconcileOperation(operation)
+	var run func(context.Context, string) (*pipeline.DeliveryPollResult, error)
+	if reconcile {
+		run = e.deliveryReconciler
+		if run == nil {
+			p := e.newPipeline()
+			run = p.ReconcileMergedPR
+		}
+	} else {
+		run = e.deliveryPoller
+		if run == nil {
+			p := e.newPipeline()
+			run = p.PollDelivery
+		}
 	}
-	poll, err := poller(ctx, operation.RunID)
+	poll, err := run(ctx, operation.RunID)
 	if recErr := e.reconcileStackTaskRecords(operation.RunID); recErr != nil {
 		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", operation.RunID, "error", recErr)
 		if err == nil {
 			err = recErr
 		}
 	}
-	if err != nil {
+	result := func() map[string]any {
 		result := deliveryPollResultMap(operation.RunID, poll)
-		if result["result"] == "" {
-			result["result"] = pipeline.DeliveryPollError
+		if reconcile {
+			result["reconcile"] = true
 		}
-		return result, err
+		return result
+	}
+	if err != nil {
+		out := result()
+		if out["result"] == "" {
+			out["result"] = pipeline.DeliveryPollError
+		}
+		return out, err
 	}
 	if poll == nil {
 		return nil, errors.New("passagem de delivery não retornou resultado")
 	}
-	result := deliveryPollResultMap(operation.RunID, poll)
+	out := result()
 	if poll.Skipped {
-		return result, nil
+		return out, nil
 	}
 	if poll.RunStatus == "succeeded" {
 		run, loadErr := pipeline.LoadRun(e.cfg, operation.RunID)
 		if loadErr != nil {
-			return result, loadErr
+			return out, loadErr
 		}
 		if err := e.completeTaskRecord(run); err != nil {
-			return result, err
+			return out, err
 		}
 	}
-	return result, nil
+	return out, nil
 }
 
 func deliveryPollResultMap(runID string, poll *pipeline.DeliveryPollResult) map[string]any {
