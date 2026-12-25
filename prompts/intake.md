@@ -40,10 +40,15 @@ Regras:
 - O intake deve conter as seções: Resumo, Escopo, Fora de escopo, Decisões assumidas, Critérios de aceite, Perguntas bloqueantes, Risco e Decisão.
 - Se o source não tiver critérios de aceite, proponha critérios verificáveis (comando, comportamento observável ou teste).
 - Não invente requisitos; quando a informação vier do repositório, assuma e documente. Só use NEEDS_INPUT quando a decisão depender do humano.
-- O arquivo deve terminar com exatamente duas linhas de controle:
+- O arquivo deve terminar com exatamente quatro linhas de controle, nesta ordem:
   DECISION: READY
   RISK: LOW
-  (ou DECISION: NEEDS_INPUT e RISK: MEDIUM/HIGH quando faltar informação)
+  SCOPE: BOUNDED
+  SCOPE_REASON: ajuste no fluxo existente de intake em internal/pipeline/pipeline.go
+  (ou DECISION: NEEDS_INPUT, RISK: MEDIUM/HIGH e SCOPE: ARCHITECTURAL quando faltar informação)
+- SCOPE aceita somente BOUNDED ou ARCHITECTURAL; use ARCHITECTURAL na dúvida.
+- Quando SCOPE: BOUNDED, SCOPE_REASON deve citar o fluxo existente do repositório afetado.
+- Com `DECISION: NEEDS_INPUT`, emita SCOPE e SCOPE_REASON também (ARCHITECTURAL na dúvida).
 - Com `DECISION: READY`, "Perguntas bloqueantes" deve estar vazio ou conter "Nenhuma".
 {{if .HumanFeedback}}
 Refinamento humano para esta etapa (incorpore integralmente):
