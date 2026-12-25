@@ -52,7 +52,7 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	if requestedModel == "" {
 		requestedModel = o.cfg.Model
 	}
-	args := []string{"run", "--format", "json", "--dir", req.Workdir}
+	args := []string{"run", "--format", "json"}
 	if requestedModel != "" {
 		args = append(args, "--model", requestedModel)
 	}

@@ -94,7 +94,12 @@ continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
   A pausa de uma run continua sendo `aiw pause <run-id>`.
 - Pausa e drain valem antes da próxima chamada de engine; a chamada e os testes
   em andamento terminam. No resume, `review` volta ao passo ou à parte em que
-  parou; os demais estágios recomeçam.
+  parou; os demais estágios recomeçam. O progresso é exibido como
+  `review#<rodada>:<parte>/<total>` no estágio `review`,
+  `review#<rodada>:fixing` em `correct` e `review#<rodada>:testing` em `tests`;
+  runs antigas sem `part`/`total` aparecem como `review#<rodada>`. Partes
+  reaproveitadas do checkpoint emitem `review.part.started`, `review.part.reused`
+  e `review.part.done` e contam no total.
 - No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e
   refeita com o mesmo número. Correção já completa termina testes, commit e push
   antes de pausar.
@@ -193,13 +198,13 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `control_queued_position`, `control_queued_action` e `control_queued_operation_id` quando a run tem operação `queued` |
-| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position`, `control_queued_action` e `control_queued_operation_id` por run com operação `queued` |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations` (com `priority` omitido em 0), claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `review_progress` (`round`, `step`, `part`, `total` e `blockers`, com `part`/`total` omitidos quando ausentes), `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) quando a run tem operação `queued`; eventos `review.part.started|reused|done` registram início, reaproveitamento e resultado (`approved|blocked`, `blockers`) por parte |
+| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) por run com operação `queued` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
-| `aiw_run_show` | run + eventos |
+| `aiw_run_show` | run + eventos; `run.review_progress` traz `round`, `step`, `part` e `total` em campos separados (omitindo `part`/`total` quando zero/ausentes e o objeto em runs sem progresso) |
 | `aiw_events` | eventos recentes |
 | `aiw_daemon_status` | heartbeat/atividade, `config_warnings`, último restart e bloco `update` |
 | `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
@@ -236,7 +241,7 @@ Controle:
 |---|---|
 | `aiw_pause` | pausa global ou por run; vale antes da próxima chamada de engine |
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
-| `aiw_resume` | enfileira resume; retorna `operation_id` |
+| `aiw_resume` | enfileira resume; retorna `operation_id`; aceita `{run_id, priority}` (default 0) e com `all=true` não propaga prioridade às filhas (ficam com 0) |
 | `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência) enquanto o daemon processa review/CI periodicamente sem mergear; `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
@@ -246,6 +251,7 @@ Controle:
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |
 | `aiw_operation_cancel` | cancela operação pendente/em execução |
+| `aiw_operation_priority` | altera `priority` de operação ainda `queued` (`{operation_id, priority}` obrigatórios); maior primeiro, empates FIFO; não exige `confirm` nem daemon ativo; rejeita `running`/terminais com erro claro; não preempta `running` nem propaga em `resume all=true` |
 | `aiw_cancel` | cancela run em andamento, pausada ou needs_input |
 | `aiw_answer` | publica resposta na fonte e enfileira rerun (só `needs_input`) — confirmação no OpenCode |
 | `aiw_refine_preview` | prévia read-only do feedback/impacto do refine |
@@ -255,7 +261,7 @@ Controle:
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica de delivery |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
@@ -340,6 +346,26 @@ aiw_operation_show {operation_id: "op-..."}
 → status: succeeded
 → result.status: succeeded
 ```
+
+A fila de operações ordena pela ordem canônica `priority` desc,
+`requested_at` asc e `id` asc (FIFO preservado em empates; operações sem
+`run_id` continuam consumindo posição global 1-based). Para priorizar um
+`resume` de run específica use `aiw_resume {run_id, priority}` (default 0); para
+promover uma operação `queued` já enfileirada use:
+
+```text
+aiw_operation_priority {operation_id: "op-...", priority: 10}
+→ status: queued
+→ priority: 10
+```
+
+`aiw_operation_priority` não exige confirmação nem daemon ativo, só aceita
+`queued` e preserva `requested_at` e demais campos. `aiw_resume {all: true,
+priority: N}` ignora a prioridade no pai e não a propaga às filhas (todas ficam
+com 0). `priority` aparece em `aiw_operations`/`aiw_operation_show` e
+`control_operations` (`0` omitido). Limites: não há preempção de operação
+`running`, nem política de justiça/starvation (prioridades altas contínuas
+podem adiar as demais); negativos ficam abaixo do default 0.
 
 `resume` com `all=true` é fan-out: enfileira uma operação `resume` por run
 candidata (`paused`, `todo`, `waiting_network`) e retorna sem esperar a
@@ -587,7 +613,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
   `approve_issue`, `create_issue`, `approve`, `answer` e `ci_decision` pedem
   confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
-  `hold`, `unhold`, `set_dependencies` e `ignore_visual_reference` são diretos.
+  `operation_priority`, `hold`, `unhold`, `set_dependencies` e
+  `ignore_visual_reference` são diretos.
 - O fluxo preview → confirmação humana permanece obrigatório para
   `refine`/`create_issue`/`merge`/`config_apply`/`close_issue`/`approve_issue` e
   demais writes `ask`.
@@ -804,14 +831,18 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `workers` como número total de runs. Expõe `control_workers` em `daemon` e
   `capacity` e lista operações `running`/`queued` com `run_id`.
 - `aiw_status` inclui `control_operations` (running/queued, até 20, com
-  `run_id`) e `control_summary` (`active_control_operations`,
-  `queued_control_operations`, `control_workers`).
+  `run_id` e `priority` omitido quando 0) e `control_summary`
+  (`active_control_operations`, `queued_control_operations`,
+  `control_workers`).
 - Por run, `aiw_status` e `aiw_situation` expõem `control_queued_position`,
-  `control_queued_action` e `control_queued_operation_id` da primeira operação
-  `queued` (posição global 1-based na fila completa via `List(0)`); o limite de
-  20 de `control_operations` é apenas de exibição e não trunca a numeração. Sem
+  `control_queued_action`, `control_queued_operation_id` e
+  `control_queued_priority` (omitido quando 0) da primeira operação `queued` na
+  ordem canônica (`priority` desc, `requested_at` asc, `id` asc; posição global
+  1-based na fila completa via `List(0)`); o limite de 20 de
+  `control_operations` é apenas de exibição e não trunca a numeração. Sem
   operação, os campos são omitidos. `running` não entra na contagem e `*` é
-  apenas a representação visual do `aiw status`.
+  apenas a representação visual do `aiw status`. Prioridade é por operação de
+  controle; não há preempção de `running` nem política de justiça/starvation.
 - Operações da mesma run nunca rodam ao mesmo tempo; `resume_all` bloqueia
   operações por run apenas durante o enfileiramento das filhas; depois cada
   filha tem o lease da própria run.
@@ -823,7 +854,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - Dependências são same-source; cross-source ainda não é suportado.
 - Sincronização automática de base cobre estágios pré-implementação com
   worktree limpo; runs com código não commitado ainda exigem decisão humana.
-- Sem prioridade por issue; `aiw:hold` continua sendo pausa manual.
+- Prioridade existe apenas por operação de controle (`aiw_resume` com
+  `priority`/`aiw_operation_priority`), não por issue/run/config; sem preempção
+  de `running` e sem política de justiça/starvation. `aiw:hold` continua sendo
+  pausa manual.
 - Sem notificações proativas.
 - Operações `running` órfãs após crash do daemon exigem recuperação manual.
 - É necessário manter OpenCode e o daemon vivos.
