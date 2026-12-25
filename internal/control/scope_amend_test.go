@@ -711,14 +711,15 @@ func TestApplyScopeAmendRestoresParkedArtifactsAndSkipsParkedMarker(t *testing.T
 		t.Fatal(err)
 	}
 	for _, name := range []string{pipeline.ReviewCheckpointsFile, pipeline.ReviewStateFile, "spec.md", "plan.md"} {
-		content := "spec\n"
-		if name == pipeline.ReviewCheckpointsFile {
+		var content string
+		switch name {
+		case pipeline.ReviewCheckpointsFile:
 			content = `{"version":2,"entries":[]}` + "\n"
-		} else if name == pipeline.ReviewStateFile {
+		case pipeline.ReviewStateFile:
 			content = `{"version":1}` + "\n"
-		} else if name == "spec.md" {
+		case "spec.md":
 			content = "# Spec\n\n`internal/source/attachments.go`\n"
-		} else {
+		default:
 			content = "# Plano\n\n`internal/source/attachments.go`\n"
 		}
 		if err := os.WriteFile(filepath.Join(parked, name), []byte(content), 0o644); err != nil {

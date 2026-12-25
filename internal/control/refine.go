@@ -322,7 +322,7 @@ func writeReviewStateInvalidatedMarker(path, reason string) error {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err := tmp.Write([]byte(fmt.Sprintf("{\"reason\":%q}\n", reason))); err != nil {
+	if _, err := fmt.Fprintf(tmp, "{\"reason\":%q}\n", reason); err != nil {
 		tmp.Close()
 		return err
 	}
