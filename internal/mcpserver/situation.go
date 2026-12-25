@@ -73,6 +73,7 @@ type situationTask struct {
 	Delivery                 string                         `json:"delivery,omitempty"`
 	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
+	ExternalSync             *pipeline.ExternalSyncState    `json:"external_sync,omitempty"`
 	BaseUpdate               *pipeline.BaseUpdateState      `json:"base_update,omitempty"`
 	BranchSync               *pipeline.BranchSyncState      `json:"branch_sync,omitempty"`
 	BranchSyncAction         string                         `json:"branch_sync_action,omitempty"`
@@ -316,6 +317,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Stage:              task.Stage,
 		Delivery:           task.Delivery,
 		BaseSync:           task.BaseSync,
+		ExternalSync:       cloneExternalSync(task.ExternalSync),
 		BaseUpdate:         task.BaseUpdate,
 		BranchSync:         task.BranchSync,
 		BranchSyncAction:   task.BranchSyncAction,
@@ -361,6 +363,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			if result.StackParent == nil {
 				result.StackParent = run.StackParent
 			}
+			if run.ExternalSync != nil {
+				result.ExternalSync = cloneExternalSync(run.ExternalSync)
+			}
 			if result.BranchSync == nil {
 				result.BranchSync = run.BranchSync
 			}
@@ -392,10 +397,30 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 		}
 	}
+	if result.ExternalSync != nil && result.ExternalSync.Reason != "" {
+		switch result.ExternalSync.Status {
+		case "deferred", "paused", "failed":
+			result.Reason = result.ExternalSync.Reason
+		}
+	}
 	if task.Status == "paused" && result.Reason == "" {
 		result.Reason = "pausada"
 	}
 	return result
+}
+
+func cloneExternalSync(state *pipeline.ExternalSyncState) *pipeline.ExternalSyncState {
+	if state == nil {
+		return nil
+	}
+	clone := *state
+	if state.Files != nil {
+		clone.Files = append([]string(nil), state.Files...)
+	}
+	if state.ConflictFiles != nil {
+		clone.ConflictFiles = append([]string(nil), state.ConflictFiles...)
+	}
+	return &clone
 }
 
 func escalatedGate(run *pipeline.RunState) string {

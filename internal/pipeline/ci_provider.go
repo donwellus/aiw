@@ -404,6 +404,11 @@ func (g *githubCIProvider) Refresh(ctx context.Context, run *RunState, status pr
 
 	if strings.EqualFold(status.State, "OPEN") && !prHasConflict(status) {
 		if strings.TrimSpace(run.PRURL) != "" {
+			baseSHA := strings.TrimSpace(status.BaseRefOid)
+			if g.p.prContainsBase(ctx, run, status, baseSHA) {
+				g.p.emitCIAudit(run, "ci.refresh.skipped", map[string]any{"sha": sha, "reason": "base_already_in_branch", "provider": "github"})
+				return ProviderAction{Kind: "skip", Provider: "github", SHA: sha, Reason: "base_already_in_branch"}, nil
+			}
 			if _, err := runGH(ctx, run.Worktree, "pr", "update-branch", run.PRURL); err != nil {
 				return ProviderAction{}, fmt.Errorf("gh pr update-branch: %w", err)
 			}
