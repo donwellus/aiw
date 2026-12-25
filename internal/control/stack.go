@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/runner"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/worktree"
 )
@@ -103,7 +105,6 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	_ = store
 	p := pipeline.New(cfg)
 	p.RetryPendingStackRetargets(ctx)
 
@@ -225,6 +226,13 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 				continue
 			}
 			if run.Status != "paused" {
+				continue
+			}
+			gate := runner.EvaluateDependencies(ctx, cfg, store, run)
+			if gate.Blocked {
+				outcome := runner.RecordBlockedResume(cfg, store, run, gate)
+				slog.Warn("resume automático de pilha bloqueado por dependências",
+					"run_id", run.ID, "blocked_by", outcome.BlockedBy, "reason", outcome.Reason)
 				continue
 			}
 			runID := run.ID

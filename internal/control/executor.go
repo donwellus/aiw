@@ -374,6 +374,7 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 
 const (
 	resumeAllStatusEnqueued = "enqueued"
+	resumeAllStatusBlocked  = "blocked"
 	resumeAllStatusBusy     = "busy"
 	resumeAllStatusIgnored  = "ignored"
 )
@@ -410,6 +411,20 @@ func (e *Executor) runResumeAll(ctx context.Context, operation *Operation) (map[
 			entry["error"] = err.Error()
 			results = append(results, entry)
 			continue
+		}
+
+		if run, loadErr := pipeline.LoadRun(e.cfg, runID); loadErr == nil && run != nil {
+			gate := runner.EvaluateDependencies(ctx, e.cfg, e.store, run)
+			if gate.Blocked {
+				outcome := runner.RecordBlockedResume(e.cfg, e.store, run, gate)
+				results = append(results, map[string]any{
+					"run_id":     runID,
+					"status":     resumeAllStatusBlocked,
+					"blocked_by": append([]string{}, outcome.BlockedBy...),
+					"reason":     outcome.Reason,
+				})
+				continue
+			}
 		}
 
 		child, ok, err := e.ops.enqueueResumeAllChild(runID, childArgs)
@@ -538,6 +553,8 @@ func outcomeResult(outcome runner.Outcome, runErr error) map[string]any {
 		"input_tokens":  outcome.InputTokens,
 		"output_tokens": outcome.OutputTokens,
 		"pr_url":        outcome.PRURL,
+		"blocked":       outcome.Status == "blocked",
+		"blocked_by":    append([]string{}, outcome.BlockedBy...),
 	}
 	if runErr != nil {
 		result["error"] = runErr.Error()

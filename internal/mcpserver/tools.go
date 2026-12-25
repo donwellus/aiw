@@ -826,11 +826,13 @@ func (s *Server) toolSetDependencies(ctx context.Context, raw json.RawMessage) (
 	if dependsOn == nil {
 		dependsOn = []string{}
 	}
+	blocked := record.Status == "blocked" ||
+		(record.Status == "paused" && (len(record.BlockedBy) > 0 || strings.TrimSpace(record.BlockedReason) != ""))
 	value, err := toolResult(map[string]any{
 		"issue_id":      ref.ID,
 		"source":        sourceName,
 		"depends_on":    dependsOn,
-		"blocked":       record.Status == "blocked",
+		"blocked":       blocked,
 		"blocked_by":    blockedBy,
 		"reason":        record.BlockedReason,
 		"state_updated": stateUpdated,
@@ -2108,6 +2110,22 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 		if action := pipeline.BranchSyncAction(run.BranchSync); action != "" {
 			payload["branch_sync_action"] = action
 		}
+	}
+	dependsOn := []string{}
+	blockedBy := []string{}
+	blockedReason := ""
+	if record, found := s.store.FindByRunID(run.ID); found {
+		dependsOn = append([]string{}, record.DependsOn...)
+		blockedBy = append([]string{}, record.BlockedBy...)
+		blockedReason = record.BlockedReason
+	} else {
+		dependsOn = append([]string{}, source.NormalizeDependencies(run.Task.DependsOn)...)
+	}
+	payload["dependency_state"] = map[string]any{
+		"depends_on":     dependsOn,
+		"blocked_by":     blockedBy,
+		"blocked_reason": blockedReason,
+		"blocked":        len(blockedBy) > 0 || blockedReason != "",
 	}
 	result, err := toolResult(payload)
 	if err != nil {

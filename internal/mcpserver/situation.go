@@ -175,6 +175,9 @@ func (s *Server) toolSituation() (any, *rpcError) {
 			entry.PRURL = task.PRURL
 			snapshot.PROpen = append(snapshot.PROpen, entry)
 		case "paused":
+			if len(entry.BlockedBy) > 0 || strings.TrimSpace(entry.BlockedReason) != "" {
+				entry.Reason = entry.BlockedReason
+			}
 			snapshot.Paused = append(snapshot.Paused, entry)
 		case "waiting_network":
 			entry.Reason = firstNonEmpty(entry.Reason, "aguardando conectividade de rede")
