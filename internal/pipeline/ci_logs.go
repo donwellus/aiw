@@ -16,9 +16,11 @@ func PersistedCILogCandidates(cfg *config.Config, run *RunState, check string, e
 		return nil
 	}
 	safe := SanitizeCheckName(check)
+	runDir := filepath.Join(cfg.RunsDir(), run.ID)
 	candidates := []string{
 		entry.Path,
-		filepath.Join(cfg.RunsDir(), run.ID, "ci-failure-"+safe+".log"),
+		filepath.Join(runDir, "ci-failure-"+safe+".log"),
+		filepath.Join(runDir, ParkedArtifactsDirName, "ci-failure-"+safe+".log"),
 		filepath.Join(run.Worktree, ".aiw-run", "ci-failure-"+safe+".log"),
 	}
 	seen := map[string]bool{}

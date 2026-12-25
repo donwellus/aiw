@@ -3,7 +3,6 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 type claudeMCPFile struct {
@@ -280,7 +280,7 @@ func writeMCPFile(dataDir, name string, value any) (string, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", err
 	}
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonfile.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -294,7 +294,7 @@ func writeMCPFile(dataDir, name string, value any) (string, error) {
 		tmp.Close()
 		return "", fmt.Errorf("gravando config MCP: %w", err)
 	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return "", fmt.Errorf("gravando config MCP: %w", err)
 	}

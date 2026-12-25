@@ -1,7 +1,9 @@
 package eval
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +112,11 @@ cases:
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "results.json")); err != nil {
 		t.Fatalf("results.json ausente: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(outDir, "results.json")); err != nil {
+		t.Fatal(err)
+	} else if !bytes.HasSuffix(data, []byte("\n")) || !json.Valid(data) {
+		t.Fatalf("results.json sem newline/JSON válido: %q", data)
 	}
 	if _, err := os.Stat(filepath.Join(results[0].ArtifactsDir, "diff.patch")); err != nil {
 		t.Fatalf("artefatos não copiados: %v", err)
