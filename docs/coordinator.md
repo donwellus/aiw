@@ -38,7 +38,7 @@ guia completo está em [docs/claude.md](claude.md).
 
 Plan e Build **não executam** write/flow do AIW (criar/fechar issue,
 pausar/retomar/cancelar/aprovar, refinar, merge, daemon/config, hold/unhold,
-set_dependencies, answer, ci_decision, sync_branch, prepare_issue). Ao receber
+set_dependencies, answer, ci_decision, guide, sync_branch, prepare_issue). Ao receber
 um pedido de fluxo de desenvolvimento, respondem literalmente
 **"use o AIW-Coordinator"** e não tentam executar via MCP.
 
@@ -78,6 +78,7 @@ Para aplicar mudanças de config sem reiniciar manualmente:
 ```bash
 aiw daemon restart                            # usa os valores atuais do config
 aiw daemon restart --workers 3 --interval 30s # overrides explícitos
+aiw daemon restart --cancel                   # cancela um restart gracioso em andamento
 ```
 
 O restart reconstrói as flags gerenciadas com precedência
@@ -88,16 +89,39 @@ continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
 `.aiw/control/restarts/<id>.log` e em `latest.json` (exposto por
 `aiw_daemon_status` e `aiw_daemon_restart`).
 
+`aiw daemon restart --cancel` (ou `aiw_daemon_restart` com `confirm=true` e
+`cancel=true`) cancela um restart gracioso em andamento: mantém o daemon atual
+com o mesmo PID e a configuração com que subiu, remove o drain, não inicia outro
+daemon, grava `status: "canceled"`/`finished_at` no estado do restart e o evento
+`daemon.drain_canceled`, e retoma apenas as runs pausadas por essa drenagem
+(pausas de usuário/`PAUSE`, pausa global, gate, delivery e `needs_input` ficam
+intactas). É recusado sem efeito quando não há restart em andamento, quando a
+drenagem é de `aiw daemon stop`, quando o daemon antigo já encerrou/concluiu a
+drenagem ou em conflito com `--force`, `--timeout` ou overrides
+(`--workers`/`--interval`/`--source`/`--engine`/`--budget`/`--max-tasks`).
+O cancelamento **não desfaz `config apply`**: a configuração nova em disco passa
+a valer somente no próximo início/restart.
+
 - `aiw daemon pause` deixa o daemon **idle** (processo vivo; `/status`, `/healthz` e
   webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
   (ou `aiw resume --all`). `aiw daemon stop` encerra o processo com drain.
   A pausa de uma run continua sendo `aiw pause <run-id>`.
-- Pausa e drain valem antes da próxima chamada de engine; a chamada e os testes
-  em andamento terminam. No resume, `review` volta ao passo ou à parte em que
-  parou; os demais estágios recomeçam.
+- Pausa e drain valem antes da próxima chamada de engine e, nas correções de
+  review externo e de CI do `deliver`, antes do commit e antes do push; a chamada
+  e os testes em andamento terminam. No resume, `review` volta ao passo ou à parte
+  em que parou; os demais estágios recomeçam. O progresso é exibido como
+  `review#<rodada>:<parte>/<total>` no estágio `review`,
+  `review#<rodada>:fixing` em `correct` e `review#<rodada>:testing` em `tests`;
+  runs antigas sem `part`/`total` aparecem como `review#<rodada>`. Partes
+  reaproveitadas do checkpoint emitem `review.part.started`, `review.part.reused`
+  e `review.part.done` e contam no total.
 - No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e
-  refeita com o mesmo número. Correção já completa termina testes, commit e push
-  antes de pausar.
+  refeita com o mesmo número. Nas correções de review externo e de CI a pausa é
+  consultada antes da próxima chamada de engine, antes do commit e antes do push
+  (nunca depois de um push bem-sucedido): uma pausa antes do commit/push desfaz
+  estado, worktree, artefatos e, no review externo, eventos bufferizados; depois
+  do push a análise termina respostas/estado/eventos normalmente e a pausa vale
+  no próximo checkpoint.
 
 O teto efetivo de execução é `workers + control_workers` (pools separados); o
 limite `max_concurrency` por engine continua valendo para ambos.
@@ -168,7 +192,7 @@ O exemplo é abreviado: Plan/Build liberam explicitamente as 16 tools read-only
 `aiw_sources`, `aiw_questions`, `aiw_ci_status`, `aiw_ci_log`, `aiw_operations`,
 `aiw_operation_show`, `aiw_run_show`, `aiw_events`, `aiw_daemon_status`,
 `aiw_update_status`, `aiw_config_get`); o deny amplo `aiw_*` cobre as demais
-28 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
+29 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
 continuam no default `allow`.
 
 Sem `--allow-write`, o servidor continua read-only e as ferramentas de escrita
@@ -193,13 +217,13 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations`, claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `control_queued_position`, `control_queued_action` e `control_queued_operation_id` quando a run tem operação `queued` |
-| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position`, `control_queued_action` e `control_queued_operation_id` por run com operação `queued` |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations` (com `priority` omitido em 0), claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `depends_on`, `blocked_by` e `blocked_reason` e, no bucket `paused`, quando bloqueadas por dependência, `reason == blocked_reason`; entradas por task expõem `review_progress` (`round`, `step`, `part`, `total` e `blockers`, com `part`/`total` omitidos quando ausentes), `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) quando a run tem operação `queued`; eventos `review.part.started|reused|done` registram início, reaproveitamento e resultado (`approved|blocked`, `blockers`) por parte |
+| `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) por run com operação `queued` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
-| `aiw_run_show` | run + eventos |
+| `aiw_run_show` | run + eventos + `dependency_state` derivado do `TaskRecord` da run (`depends_on`, `blocked_by`, `blocked_reason`, `blocked`; arrays sempre não-nulos, sem persistir em `run.json`); `run.review_progress` traz `round`, `step`, `part` e `total` em campos separados (omitindo `part`/`total` quando zero/ausentes e o objeto em runs sem progresso) |
 | `aiw_events` | eventos recentes |
 | `aiw_daemon_status` | heartbeat/atividade, `config_warnings`, último restart e bloco `update` |
 | `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
@@ -236,30 +260,115 @@ Controle:
 |---|---|
 | `aiw_pause` | pausa global ou por run; vale antes da próxima chamada de engine |
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
-| `aiw_resume` | enfileira resume; retorna `operation_id` |
+| `aiw_resume` | enfileira resume; retorna `operation_id`; aceita `{run_id, priority}` (default 0) e com `all=true` não propaga prioridade às filhas (ficam com 0); run `paused` com `depends_on` pendente permanece `paused` e o resultado traz `status: "blocked"`, `blocked: true`, `blocked_by` e `reason` (a operação termina `succeeded`, sem executar engine nem alterar estágio/worktree/delivery); em `all=true` a candidata bloqueada aparece em `result.runs[]` com `status: "blocked"`, `blocked_by` e `reason`, sem operação filha e sem falhar o pai |
 | `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência) enquanto o daemon processa review/CI periodicamente sem mergear; `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
-| `aiw_daemon_restart` | restart drenado: espera a chamada de engine em andamento e a saída do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force` |
+| `aiw_daemon_restart` | restart drenado: espera a chamada de engine em andamento e a saída do processo antigo — confirmação no OpenCode; aceita overrides `workers`, `interval_seconds`, `engine`, `budget_usd`, `max_tasks`, `source` e `force`. Com `confirm=true` e `cancel=true`, cancela um restart gracioso em andamento mantendo o daemon atual vivo (mesmo PID/config), sem iniciar outro, registrando `canceled`/`daemon.drain_canceled` e retomando apenas runs pausadas pela drenagem; `cancel=true` não combina com `force`, `timeout_seconds` ou overrides, recusa sem restart ativo/drain de `daemon_stop`/daemon antigo já encerrado e não desfaz `config apply` |
 | `aiw_daemon_stop` | encerra o daemon com drain, após a chamada de engine em andamento — confirmação no OpenCode; retorna `active_runs` (tarefa/run/estágio/status/elapsed/delivery), `queued_tasks` e `transitions` observadas, além do resultado final |
 | `aiw_approve` | aprova gate intake/spec/plan/size — confirmação no OpenCode |
 | `aiw_release` | libera claim/estado — confirmação no OpenCode |
 | `aiw_clean_apply` | exige `confirm=true` + confirmação no OpenCode |
 | `aiw_operation_cancel` | cancela operação pendente/em execução |
+| `aiw_operation_priority` | altera `priority` de operação ainda `queued` (`{operation_id, priority}` obrigatórios); maior primeiro, empates FIFO; não exige `confirm` nem daemon ativo; rejeita `running`/terminais com erro claro; não preempta `running` nem propaga em `resume all=true` |
 | `aiw_cancel` | cancela run em andamento, pausada ou needs_input |
 | `aiw_answer` | publica resposta na fonte e enfileira rerun (só `needs_input`) — confirmação no OpenCode |
 | `aiw_refine_preview` | prévia read-only do feedback/impacto do refine |
 | `aiw_refine` | refina gate pausado; exige `preview_id` e confirmação |
+| `aiw_scope_preview` | prévia read-only de emenda de escopo no review (bloqueadores, diff, paths fora de escopo, partes/checkpoints e reset) |
+| `aiw_scope_apply` | aplica emenda de escopo em run pausada em review com `preview_id`, `feedback`, `paths` e `confirm=true`, daemon ativo — confirmação no OpenCode |
 | `aiw_sources` | lista fontes configuradas, fonte ativa e suporte a criação |
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
-| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica e a reconciliação de PR mergeado de delivery |
+| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”); atualiza imediatamente `depends_on`/`blocked_by`/`blocked_reason` também para task `paused` (preservando `paused`/`run_id`), com `blocked: true` para `paused` bloqueada e campos limpos quando liberada por `start_after`/stack |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
+| `aiw_guide` | registra orientação humana append-only em run pausada em `deliver` (`{run_id, feedback, rounds?}`; `feedback` não vazio, `rounds` opcional > 0, default `delivery.guided_rounds=1`, `confirm=true`), congela saldo/bases/custo e enfileira `resume`; origem `informado`/`config` na resposta — confirmação no OpenCode; nunca liberar rodadas por comentário no PR/issue |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
+
+### Orientação humana e rodadas guiadas
+
+`delivery.guided_rounds` (default `1`; `0` normaliza para `1`; negativo inválido
+em `Validate` e no `configedit`) define o número de rodadas liberadas quando a
+orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
+`conflict_max_rounds: 2` não mudam.
+
+- CLI: `aiw guide <run-id> <orientação> [--rounds N]` (dois posicionais; `--rounds`
+  opcional inteiro maior que zero; retomada síncrona como `aiw resume`).
+- MCP: tool `guide` (`aiw_guide`/`mcp__aiw__guide`) com `run_id`, `feedback`
+  obrigatório não vazio, `rounds` opcional inteiro > 0 e `confirm=true`; persiste
+  dentro do `prepare` de `EnqueueIfIdle(ActionResume, ...)` e exige daemon ativo.
+  Entrada inválida, run inexistente, em execução, terminal, `needs_input`,
+  `waiting_network` ou pausada fora de `deliver` não altera `run.json`, histórico,
+  eventos nem operações.
+- A orientação fica em `run.guidance.history` (append-only); a última entrada é a
+  vigente e congela texto, número resolvido, origem (`informado` se `rounds` foi
+  passado, mesmo igual ao config; `config` caso contrário), ator local/fallback
+  `humano`, canal (`cli`/`mcp`), timestamp UTC, custo-base (`run.usage.cost_usd`)
+  e bases/saldos independentes de review externo (`external_review.rounds`) e
+  conflito (`conflict.attempts`). Nova orientação substitui o saldo anterior,
+  reinicia o custo-base e o freio `no_progress`, reabilita itens retidos sem
+  tocar em `processed`, e não soma ao saldo restante. Config alterado ou restart
+  não mudam o saldo gravado; runs antigas carregam sem migração e usam o contador
+  atual como base.
+- Antes da primeira orientação valem os limites de config; depois cada mecanismo
+  avança enquanto `usadas = contador atual - base < liberadas` e volta ao caminho
+  de limite/pausa ao esgotar. `CONFLICT`/`NEEDS_CLARIFICATION` param como
+  pendência mesmo com saldo sobrando; `NO_ACTION` e triagem não consomem rodada; o
+  saldo é teto, não meta.
+- `external-correct` e `conflict-correct` recebem `prompts.Data.Guidance` (só a
+  última orientação) em seção própria antes do feedback/arquivos de conflito, com
+  prioridade sobre o comentário do revisor e proibição de alterar
+  `intake.md`/`spec.md`/`plan.md` (usar `CONFLICT`/`NEEDS_CLARIFICATION`); os
+  demais prompts, inclusive `ci-correct`, não recebem orientação.
+- Observabilidade: `run_show` expõe `run.guidance` (histórico) e
+  `run.guidance_summary` (`released`/`used`/`remaining`/`cost_since_guidance_usd`
+  por mecanismo, `pending_items`); `situation` expõe `guidance_summary` e mantém
+  `external_review_pending`; artefatos/mensagens de pausa por limite incluem o
+  resumo quando há orientação vigente; cada orientação emite `guidance.recorded`
+  com texto, número, origem, ator, canal, timestamp, custo-base, bases e saldos.
+- Numeração: `external_review.analysis_seq` continua separado de `rounds`; no
+  conflito, `conflict.round_seq` numera `conflict-round-N.md`/`ConflictRound` e
+  `attempts` continua como contador/limite, com fallback legado
+  `max(attempts, maior sufixo) + 1`.
+- `aiw guide`/`aiw_guide` não tocam `CIFix` nem `feedback/delivery.md`; o fluxo
+  de CI (`aiw_ci_decision`, `FIX_CODE`/`FIX_TEST`/`RETRY_CI`, reset de
+  `CIFix.Rounds` por `max_ci_fix_rounds`) permanece inalterado. Comentário no PR
+  ou na issue, texto do revisor ou `resume` isolado nunca liberam rodadas.
+
+### Emenda de escopo no review
+
+Correções pequenas e necessárias fora de `spec.md`/`plan.md` durante o review
+(por exemplo, normalização de `umask` exigida por testes) não exigem nova run
+nem mudança global de ambiente. O fluxo auditável é:
+
+1. Confirme que a run está `paused` no estágio `review` e que o arquivo
+   necessário está fora de `spec.md`/`plan.md` (use `aiw_refine_preview` apenas
+   para pré-implementação/gate e split quando os eixos forem diferentes).
+2. Chame `aiw_scope_preview` com `run_id`, `feedback` (justificativa humana) e
+   `paths` (arquivos/paths/globs relativos ao worktree).
+3. Mostre ao humano `current_blockers`, `diff_files`, `out_of_scope_paths`,
+   `uncovered_paths`, `review_progress`, `review_checkpoints`,
+   `affected_review_parts`, `stages_reset` (`review`), `artifacts_removed` e
+   `warnings`. O preview não aprova a emenda: a confirmação final é humana.
+4. Só após confirmação humana explícita, chame `aiw_scope_apply` com
+   `run_id`, `preview_id`, o mesmo `feedback` e `paths` e `confirm=true`. O MCP
+   revalida o preview antes de enfileirar; o executor revalida imediatamente
+   antes de aplicar. Qualquer mudança de estado/diff/`spec.md`/`plan.md`/paths/
+   feedback invalida o preview e exige novo preview.
+5. A operação `scope_amend` persiste a emenda em `scope_amendments`, emite
+   `scope.amended`, limpa `ReviewProgress`/checkpoints/estado do review e grava
+   `review-state-invalidated.json` com motivo `scope_amend`, resetando apenas
+   o estágio `review` para `pending` e enfileirando o resume. `implement`,
+   `test`, gates, worktree, diff e `spec.md`/`plan.md` são preservados.
+6. O prompt do review passa a declarar os paths autorizados como escopo
+   normativo adicional: eles deixam de gerar `BLOCKING` apenas por estarem fora
+   de `spec.md`/`plan.md`, mas continuam sujeitos a corretude, cobertura de
+   testes, segurança e demais critérios. Arquivo fora de
+   `spec.md`/`plan.md` somado às emendas continua gerando `BLOCKING`.
 
 ### Alteração de config
 
@@ -289,6 +398,9 @@ aiw_config_apply {preview_id, confirm: true, reason: "..."}
 
 aiw_daemon_restart {confirm: true}
   → recarrega o config do disco após o drain
+
+aiw_daemon_restart {confirm: true, cancel: true}
+  → cancela um restart gracioso em andamento; não desfaz o apply e não inicia daemon novo
 ```
 
 - Mostre os `warnings` de `aiw_config_get` e de `aiw_config_preview` **antes**
@@ -299,7 +411,7 @@ aiw_daemon_restart {confirm: true}
   fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
-- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.*` operacional (exceto `delivery.mode`), incluindo
+- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.base_update.default_branch` e `delivery.base_update.stacked` (`wait|on_advance|when_approved`, presença por chave; inválido/vazio recusado com o caminho completo; `config_get` normaliza e não inventa chaves ausentes), `delivery.*` operacional (exceto `delivery.mode`), incluindo
   `delivery.max_added_lines` (inteiro; default `1000`, `0` desativa, negativo inválido),
   `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
@@ -341,6 +453,36 @@ aiw_operation_show {operation_id: "op-..."}
 → result.status: succeeded
 ```
 
+Se a run `paused` tiver `depends_on` pendente, o resume respeita o mesmo gate
+da coleta (`dependencies.start_after`, escopo source/repo e pilha): a run
+permanece `paused`, o engine não é chamado e o `run.json`/worktree/delivery não
+mudam. A operação termina `succeeded` com `result.status: "blocked"`,
+`result.blocked: true`, `result.blocked_by` (lista) e `result.reason`. O CLI
+`aiw resume <run-id>` imprime `bloqueada por dependências`, os IDs de
+`blocked_by` e o motivo, retornando sucesso. O bloqueio também é registrado no
+`TaskRecord` e em `events.jsonl` como `resume.blocked` (idempotente para o
+mesmo conjunto de bloqueadores desde o último `run.resume`).
+
+A fila de operações ordena pela ordem canônica `priority` desc,
+`requested_at` asc e `id` asc (FIFO preservado em empates; operações sem
+`run_id` continuam consumindo posição global 1-based). Para priorizar um
+`resume` de run específica use `aiw_resume {run_id, priority}` (default 0); para
+promover uma operação `queued` já enfileirada use:
+
+```text
+aiw_operation_priority {operation_id: "op-...", priority: 10}
+→ status: queued
+→ priority: 10
+```
+
+`aiw_operation_priority` não exige confirmação nem daemon ativo, só aceita
+`queued` e preserva `requested_at` e demais campos. `aiw_resume {all: true,
+priority: N}` ignora a prioridade no pai e não a propaga às filhas (todas ficam
+com 0). `priority` aparece em `aiw_operations`/`aiw_operation_show` e
+`control_operations` (`0` omitido). Limites: não há preempção de operação
+`running`, nem política de justiça/starvation (prioridades altas contínuas
+podem adiar as demais); negativos ficam abaixo do default 0.
+
 `resume` com `all=true` é fan-out: enfileira uma operação `resume` por run
 candidata (`paused`, `todo`, `waiting_network`) e retorna sem esperar a
 execução; as filhas rodam em paralelo até `control_workers`:
@@ -353,6 +495,7 @@ aiw_resume {all: true}
 → result.runs: [
     {run_id: "run-a", status: "enqueued", operation_id: "op-filha-a"},
     {run_id: "run-b", status: "busy", reason: "busy: já existe operação ativa para a run run-b"},
+    {run_id: "run-blocked", status: "blocked", blocked_by: ["227"], reason: "#227 ainda não concluída"},
     {run_id: "run-c", status: "enqueued", operation_id: "op-filha-c"}
   ]
 
@@ -363,9 +506,11 @@ aiw_operation_show {operation_id: "op-filha-a"}
 ```
 
 O `operation_show` do pai é um retrato do enfileiramento, não um agregador vivo
-das filhas: acompanhe cada `operation_id` de `result.runs[]`. `busy`/`ignored`
-não falham o pai. Não confundir com `aiw resume --all` do CLI, que continua
-síncrono e não usa a fila de controle.
+das filhas: acompanhe cada `operation_id` de `result.runs[]`. `busy`/`ignored`/
+`blocked` não falham o pai; `blocked` não gera operação filha. Não confundir com
+`aiw resume --all` do CLI, que continua síncrono e não usa a fila de controle:
+ele imprime `[<task>] bloqueada run=<id> motivo=<motivo>` para candidatas
+bloqueadas, não conta falha e continua as demais.
 
 `sync_branch` também é assíncrono e não mergeia. Ele só deixa a run pronta
 para `resume`/`merge`:
@@ -380,10 +525,20 @@ aiw_operation_show {operation_id: "op-..."}
 ```
 
 Use `strategy=rebase` apenas com `force=true` (force-with-lease); `force` com
-`strategy=merge` é rejeitado. O sync atualiza `run.json` somente após push
-bem-sucedido, roda os testes antes do push e falha fechado em conflito,
-worktree ausente/suja, fetch/push com erro ou run não pausada (exceto quando o
-PR já está mergeado).
+`strategy=merge` é rejeitado. O sync roda os testes antes do push e falha
+fechado em conflito, worktree ausente/suja, fetch/push com erro ou run não
+pausada (exceto quando o PR já está mergeado). Em falha de teste/push/rede o
+`run.json` registra `branch_sync` (`status`, `stage`, `failure_kind`,
+`attempts`, `next_retry_at`, `last_error`, `expected_action`) e a run permanece
+`paused`; só testes verdes publicam a branch (sem push parcial). Falha de teste
+para o mesmo par `(from_head, to_commit)` não é repetida pelo sweep automático:
+liberam nova tentativa um commit novo na base ou na branch da run, ou um pedido
+explícito de `sync_branch`/`resume`. A resolução de conflito já paga é
+preservada e reutilizada no mesmo par sem chamar o engine de novo; novo par
+descarta a resolução antiga. Falhas transitórias respeitam backoff e o limite
+`network.max_retries`; o pulo do gate emite `branch.sync.skipped` uma vez por
+par. `result.result` pode ser `skipped` no caminho automático, e
+`run_show`/`situation` expõem `branch_sync` e `branch_sync_action`.
 
 ## Exemplo de conversa
 
@@ -565,29 +720,64 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   iniciada, perder aprovação no pai não desempilha). Mais de uma dependência
   pendente, cross-source/codebase, ciclo/ausência ou erro de leitura mantêm o
   bloqueio com motivo específico em `blocked`.
+- **Gate no resume**: todos os caminhos de retomada (`aiw_resume`, operação
+  `resume`, `resume all`, recovery, drain e auto-resume de pilha) usam o mesmo
+  resolver da coleta antes de remover marcadores, adquirir claim ou chamar o
+  engine. Em bloqueio a run permanece `paused`, sem nova run e sem perda de
+  estágio/artefatos; `TaskRecord` recebe `depends_on`/`blocked_by`/
+  `blocked_reason` preservando `status=paused`/`run_id` e é emitido
+  `resume.blocked` (`run_id`, `blocked_by` ordenado, `reason`, `stage`) em
+  `events.jsonl`, sem duplicar o mesmo conjunto desde o último `run.resume`.
+  Falha de leitura/fetch da task com dependências conhecidas é fail-closed com
+  motivo `falha ao ler dependências atuais`; sem dependências conhecidas não
+  bloqueia. Quando a dependência conclui (ou é liberada por
+  `start_after`/stack), um novo resume retoma a run existente do estágio atual.
+  `aiw_run_show` expõe `dependency_state` (`depends_on`, `blocked_by`,
+  `blocked_reason`, `blocked`) e `aiw_situation` mantém a task no bucket
+  `paused` com `reason == blocked_reason` quando bloqueada.
 - A dependente empilhada (`stack_parent`/`stacked`) recebe commits do pai por
   merge `--no-ff` sem force-push (`sync_branch` com `stack:true`,
   `stack.synced`) e, quando o pai mergeia, é retargetada para a base do pai
   (`stack.retargeted`) e sincronizada. Todo merge/fechamento é detectado
   centralmente, não só no poll; pai `CLOSED` sem merge deixa o filho
   `needs_input` (`stack.parent_closed`) e filho mergeado na base errada vai a
-  `needs_input` (`stack_mismerged`, sem concluir).
+  `needs_input` (`stack_mismerged`, sem concluir). Com `delivery.base_update.stacked`
+  definido, commits novos de pai aberto obedecem à política (`wait` adia com
+  `base.update.deferred`/`wait_policy`; `on_advance`/`when_approved` atualizam
+  pelo mesmo caminho de merge/testes/push); quando o pai mergeia ou fecha, o
+  retarget/sync obrigatório do ADR 060 continua incondicional, independentemente
+  de `stacked: wait`/`when_approved`.
 - **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
   poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
+  Runs pausadas fora desses estados seguem a reconciliação de PR mergeado do
+  ciclo de delivery, que conclui pelo caminho terminal apenas se o host já
+  tiver mergeado.
   Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
   push parcial; o daemon não reenfileira para o mesmo alvo.
+- **Gate e retry do sync de pilha**: o sweep compara `from_head` (head atual da
+  run) e `to_commit` (alvo atual da base). Falha de teste mantém a run `paused`
+  com `branch_sync.status=failed`, `stage=tests`, `last_error` e ação esperada;
+  o mesmo par não é reexecutado (`branch.sync.skipped` uma vez por par) até
+  commit novo na base/branch ou pedido explícito `sync_branch`/`resume`. Falhas
+  transitórias de rede/fetch/push têm backoff e limite `network.max_retries`. A
+  resolução de conflito preservada é reutilizada para o mesmo par sem nova
+  chamada ao engine e descartada quando os commits mudam; `situation`/`run_show`
+  mostram `branch_sync` e `branch_sync_action`. Conflito não resolvido continua
+  `needs_input`.
 
 ## Segurança
 
 - O agente nega `edit`, `bash` e `subagent`; só usa `aiw_*` e leitura de
   arquivos.
-- `refine`, `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`,
-  `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
-  `approve_issue`, `create_issue`, `approve`, `answer` e `ci_decision` pedem
-  confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
-  `hold`, `unhold`, `set_dependencies` e `ignore_visual_reference` são diretos.
+- `refine`, `scope_apply`, `unpause`, `merge`, `daemon_start`, `daemon_stop`,
+  `daemon_restart`, `release`, `clean_apply`, `config_apply`, `sync_branch`,
+  `close_issue`, `approve_issue`, `create_issue`, `approve`, `answer`,
+  `ci_decision` e `guide` pedem confirmação no OpenCode. `pause`, `resume`,
+  `cancel`, `operation_cancel`,
+  `operation_priority`, `hold`, `unhold`, `set_dependencies` e
+  `ignore_visual_reference` são diretos.
 - O fluxo preview → confirmação humana permanece obrigatório para
   `refine`/`create_issue`/`merge`/`config_apply`/`close_issue`/`approve_issue` e
   demais writes `ask`.
@@ -628,6 +818,14 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   imagem real ou um download quebrado.
 - `refine` exige `preview_id` de `aiw_refine_preview`; o MCP revalida o token
   antes de enfileirar e o executor revalida antes de aplicar.
+- Emenda de escopo (`scope_preview`/`scope_apply`) vale somente para run
+  pausada em `review`, exige `confirm=true` e confirmação humana explícita e
+  valida paths (relativos, sem `..`, sem escape do worktree inclusive por
+  symlink, sem absolutos/volumes, deny-list de estado/segredos como `.aiw-run`,
+  `.aiw`, `.git`, `.ssh`, `.aws`, `.gnupg`, `.env*`, `*.key`, `*.pem`,
+  `id_rsa*`). Ela não é criada nem aprovada por worker/revisor/corretor, não
+  cria nova run, não descarta diff/worktree, preserva `implement`/`test`/gates
+  e reseta apenas o review; `spec.md`/`plan.md` não são alterados.
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
   `closed=false`, aguarde o cancelamento e tente novamente; não feche issue com
   PR aberto. Com Linear, o fechamento exige `tasks.canceled_state` e comenta o
@@ -671,9 +869,72 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   responder busy e o coordinator deve aguardar a operação atual. Com item em
   `pending_decision`, a passagem não arma o auto-merge; `resume`/`aiw_merge`
   reanalisam.
+- Atualização da branch quando a base avança (`delivery.base_update.default_branch`
+  para base principal e `.stacked` para pai empilhado aberto; valores `wait`,
+  `on_advance`, `when_approved`; ausência/`null`/`{}` mantém o legado):
+  `wait` não atualiza e mostra `behind=true`, `reason=wait_policy`,
+  `next_condition=policy_change`; `on_advance` atualiza na passagem seguinte;
+  `when_approved` exige `reviewDecision=APPROVED` e sem feedback pendente e,
+  após push, relê o PR (perda de aprovação grava `approval_dismissed=true` e
+  evento `base.update.approval_dismissed`, aguardando `new_approval`). O caminho
+  novo faz fetch + merge `--no-ff` no worktree, resolve conflito pelo mecanismo
+  existente, exige `test_commands` locais (mesmo diff não relacionado) e só
+  então faz push sem force; falha de execução não envia nada, pausa a run e
+  consome a combinação `(head, base)` em `base_update.attempted` (nova passagem
+  emite `base.update.rejected` `combination_attempted`/`new_head_or_base` sem
+  repetir merge/testes/push); adiamentos (`wait_policy`, `approval_required`,
+  `pending_feedback`, `approval_dismissed`, `operation_active`,
+  `worktree_behind_pr`, `dirty_worktree`, `worktree_not_aligned`,
+  `base_unverifiable`, `lock_busy`) não consomem a combinação e são
+  reavaliados. `resume_policy: refresh` sem `base_update` preserva o caminho
+  legado; com a chave definida, não dispara `Refresh`/`update-branch`/push para
+  base atrasada (continua tratando check de outro head e rerun transitório).
+  `run_show` expõe `run.base_update` e `aiw_situation` inclui `base_update` por
+  tarefa (`behind`, `base_kind`, `policy`, `status`, `reason`, `next_condition`,
+  `approval_dismissed`, `head`, `base`, `attempted`, `updated_at`) lendo apenas
+  o `run.json`, sem GitHub; o campo é omitido quando nunca avaliado. Eventos:
+  `base.update.applied`, `base.update.deferred`, `base.update.rejected` e
+  `base.update.approval_dismissed`; branch que já contém a base não é marcada
+  atrasada (detecção por ancestralidade). O comando MCP `sync_branch` mantém o
+  contrato atual.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
-  passagem periódica.
+  passagem periódica e a reconciliação de PR mergeado.
+- PR já mergeado em run `paused` com PR conhecido fora dos estados da passagem
+  periódica (ex.: `waiting_ci`, `conflict`, `remediating`, `merging`, `open`,
+  vazio ou status de modo incompatível) é reconciliado automaticamente pelo
+  daemon no ciclo de `delivery.poll_interval` (incluindo o tick imediato de
+  startup/restart), sem `aiw_resume`: a varredura consulta apenas o estado do
+  PR e só conclui quando `state == MERGED` (caminho terminal
+  `recordPRMerged`/`finishDeliverySuccess`, com write-back e task
+  `succeeded`), sem engine, remediação de CI, merge ou alteração do worktree;
+  a varredura não grava `delivery_next_poll_at`. `OPEN`/`CLOSED` sem merge e
+  erro transitório são no-op observável para o próximo ciclo; `needs_input`
+  não é reconciliada. Pausa global, drain, `PAUSE` da run e `aiw:hold`
+  bloqueiam a varredura, e `delivery.poll_interval: 0`/`--once` a desligam
+  junto com a passagem periódica. Após a conclusão, `aiw_situation`/`aiw_status`
+  mostram `status=succeeded`, `delivery` `merged` e `delivery_next_poll_at`
+  limpo, sem consultar o GitHub na leitura.
+- Absorção de commits externos na branch do PR: `run_show`/`situation` expõem
+  `external_sync` (`status`, `strategy`, `old_head`, `new_head`, `remote_head`,
+  `reason_code`, `reason`, `attempts`, `files`, `conflict_files`,
+  `tests_invalidated`), e em `situation` o `reason` do `external_sync` tem
+  precedência nos estados `deferred`/`paused`/`failed` sem nova consulta ao
+  GitHub. O head externo é absorvido por fast-forward ou merge `--no-ff` sem
+  force/rebase (merge da base só é descartado com o trailer
+  `AIW-Base-Merge: base=<sha>`), invalidando testes/checkpoints afetados e
+  rodando um rerun único antes de publicar por push normal o head absorvido;
+  `Ready`/auto-merge/merge só avançam com o head publicado refletido em
+  `status.HeadRefOid`. Worktree sujo adia com `deferred`/`dirty_worktree`
+  (eventos `external.sync.deferred`/`detected`); `PollDelivery` retorna
+  `checks_pending` mantendo a elegibilidade, enquanto `MergePR` e `Resume` fora
+  de `deliver` retornam `ErrDeliveryPending`. Head mutável tem limite de 5
+  heads distintos por ciclo: o 6º pausa com `head_changed_limit` (`attempts`).
+  Quando a base já está contida no head real do PR (`status.HeadRefOid`),
+  `update-branch` e espera artificial são suprimidos com `ci.refresh.skipped`
+  `reason="base_already_in_branch"`; CI verde do head externo publicado é
+  reaproveitado. Eventos `external.sync.*` incluem `provider:"github"` e
+  `strategy`.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
@@ -703,33 +964,52 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `Corrigido em <sha>` após o push; `DEFENDED` não recebe SHA. O `REPLY` global
   deixou de ser fallback e, quando usado, é apenas cabeçalho do comentário
   agregado de itens sem thread publicáveis. A `DECISION` continua única e governa
-  testes/commit/push/conflito.
+  testes/commit/push/conflito. Só uma tentativa real de correção (`FIXED` no modo
+  normal ou tentativa que falha em engine/testes/commit/push) consome
+  `max_fix_rounds`; `NO_ACTION`, `CONFLICT`/`NEEDS_CLARIFICATION` e a triagem no
+  limite não contam.
 - Depois de `FIXED` com push, o aiw pede nova revisão aos autores de itens `FIXED`
   desta rodada: humanos via `gh pr edit --add-reviewer` em lote; bots via comando
   configurado em `delivery.external_review_bot_commands` como comentário de topo.
   Bot sem comando gera aviso e evento `external_review.rereview` (`status=skipped`),
   nunca bloqueando a entrega. O coordenador configura o mapa pelo fluxo
   `config_preview`/`config_apply`.
-- Com `external_reply: auto`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de
-  `max_fix_rounds` também respondem no PR, deixando explícito que o ponto
+- Com `external_reply: auto`, `CONFLICT`/`NEEDS_CLARIFICATION` e o
+  limite/triagem que pausa também respondem no PR, deixando explícito que o ponto
   aguarda decisão humana; `auto_unless_conflict` (padrão) e `never` não publicam
   nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
   reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
   conflito/limite **não** marcam e continuam pendentes. Item que aguarda decisão
   humana não é reanalisado pela passagem periódica; volta ao corretor com
   feedback novo no PR ou com `aiw_resume` (no `delegated`, também `aiw_merge`),
-  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` volta na passagem
-  seguinte. Os itens pendentes de decisão humana ficam em
-  `run.external_review.pending_decision` (`run_show`) e em
-  `external_review_pending` (`aiw_situation`); a contagem é `len(...)` e reflete
-  a última passagem do pipeline, sem consulta ao GitHub.
+  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` é freado por
+  `run.external_review.no_progress[ID]` (teto = `max_fix_rounds` efetivo): cada
+  `NO_ACTION` sem desfecho reconhecido incrementa o contador e, ao atingir o teto,
+  o item entra em `pending_decision`; o freio só barra a passagem periódica e a
+  entrada em `pending_decision`, e `aiw_resume`/`aiw_merge` com
+  `rounds < max_fix_rounds` reanalisam itens ainda não `processed`, inclusive os
+  retidos pelo freio. A numeração dos artefatos
+  `external-review-round-N.md`/`external-review-feedback-round-N.md` é própria da
+  análise (`analysis_seq`), separada de `rounds`; runs antigas derivam o próximo
+  número de `max(rounds, maior sufixo) + 1` sem migração manual.
+- No limite (`rounds >= max_fix_rounds`), feedback novo (fora de
+  `pending_decision`) passa por triagem/resposta no mesmo corretor com instrução
+  para não editar código, não rodar testes, não commitar e não fazer push;
+  `NO_ACTION`/conflito respondem sem consumir rodada e `FIXED` grava
+  `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem
+  feedback novo, a passagem periódica é curto-circuitada e
+  `aiw_resume`/`aiw_merge` mantêm o caminho de limite sem engine. Os itens
+  pendentes de decisão humana ficam em `run.external_review.pending_decision`
+  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
+  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
 - Com itens em `pending_decision` e sem feedback novo, a passagem periódica
   termina pendente com o motivo `feedback externo aguardando decisão humana`, sem
   chamar a engine, gastar rodada nem repetir resposta. Para liberar: responder no
   PR, resolver a thread, `aiw_resume` ou merge humano no host. Review formal e
   comentário de topo não têm thread: descartar o review ou apagar o comentário.
-  Com `max_fix_rounds` atingido, `aiw_resume` não reanalisa. Se a publicação da
-  mensagem falhar, a passagem periódica não tenta de novo.
+  Com `max_fix_rounds` atingido e sem feedback novo, `aiw_resume` não reanalisa;
+  com feedback novo, faz triagem. Se a publicação da mensagem falhar, a passagem
+  periódica não tenta de novo.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em
@@ -804,14 +1084,18 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `workers` como número total de runs. Expõe `control_workers` em `daemon` e
   `capacity` e lista operações `running`/`queued` com `run_id`.
 - `aiw_status` inclui `control_operations` (running/queued, até 20, com
-  `run_id`) e `control_summary` (`active_control_operations`,
-  `queued_control_operations`, `control_workers`).
+  `run_id` e `priority` omitido quando 0) e `control_summary`
+  (`active_control_operations`, `queued_control_operations`,
+  `control_workers`).
 - Por run, `aiw_status` e `aiw_situation` expõem `control_queued_position`,
-  `control_queued_action` e `control_queued_operation_id` da primeira operação
-  `queued` (posição global 1-based na fila completa via `List(0)`); o limite de
-  20 de `control_operations` é apenas de exibição e não trunca a numeração. Sem
+  `control_queued_action`, `control_queued_operation_id` e
+  `control_queued_priority` (omitido quando 0) da primeira operação `queued` na
+  ordem canônica (`priority` desc, `requested_at` asc, `id` asc; posição global
+  1-based na fila completa via `List(0)`); o limite de 20 de
+  `control_operations` é apenas de exibição e não trunca a numeração. Sem
   operação, os campos são omitidos. `running` não entra na contagem e `*` é
-  apenas a representação visual do `aiw status`.
+  apenas a representação visual do `aiw status`. Prioridade é por operação de
+  controle; não há preempção de `running` nem política de justiça/starvation.
 - Operações da mesma run nunca rodam ao mesmo tempo; `resume_all` bloqueia
   operações por run apenas durante o enfileiramento das filhas; depois cada
   filha tem o lease da própria run.
@@ -823,7 +1107,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - Dependências são same-source; cross-source ainda não é suportado.
 - Sincronização automática de base cobre estágios pré-implementação com
   worktree limpo; runs com código não commitado ainda exigem decisão humana.
-- Sem prioridade por issue; `aiw:hold` continua sendo pausa manual.
+- Prioridade existe apenas por operação de controle (`aiw_resume` com
+  `priority`/`aiw_operation_priority`), não por issue/run/config; sem preempção
+  de `running` e sem política de justiça/starvation. `aiw:hold` continua sendo
+  pausa manual.
 - Sem notificações proativas.
 - Operações `running` órfãs após crash do daemon exigem recuperação manual.
 - É necessário manter OpenCode e o daemon vivos.

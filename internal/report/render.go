@@ -146,6 +146,13 @@ func renderTaskTable(out io.Writer, tasks []Task, width int) {
 // and STATUS; optional columns are added in order while at least 20 display
 // cells remain for the title. The title is always the last column.
 func taskLayout(tasks []Task, width int) ([]table.Column[Task], int) {
+	hasScope := false
+	for _, task := range tasks {
+		if task.Scope != nil {
+			hasScope = true
+			break
+		}
+	}
 	essential := []table.Column[Task]{
 		{Header: "ID", Value: func(task Task) string { return task.ID }},
 		{Header: "STATUS", Value: func(task Task) string { return task.Status }},
@@ -162,16 +169,27 @@ func taskLayout(tasks []Task, width int) ([]table.Column[Task], int) {
 		{Header: "ESTÁGIO", Optional: "stage", Value: func(task Task) string {
 			return firstNonEmpty(task.Stage, "-")
 		}},
-		{Header: "ÚLTIMA RUN", Optional: "run", Value: func(task Task) string {
+	}
+	if hasScope {
+		optional = append(optional, table.Column[Task]{
+			Header:   "ESCOPO",
+			Optional: "scope",
+			Value: func(task Task) string {
+				return table.Truncate(taskScopeText(task), 40)
+			},
+		})
+	}
+	optional = append(optional,
+		table.Column[Task]{Header: "ÚLTIMA RUN", Optional: "run", Value: func(task Task) string {
 			return firstNonEmpty(task.RunID, "-")
 		}},
-		{Header: "CUSTO", Optional: "cost", Value: func(task Task) string {
+		table.Column[Task]{Header: "CUSTO", Optional: "cost", Value: func(task Task) string {
 			return fmt.Sprintf("US$ %.4f", task.CostUSD)
 		}},
-		{Header: "ATUALIZADO", Optional: "updated", Value: func(task Task) string {
+		table.Column[Task]{Header: "ATUALIZADO", Optional: "updated", Value: func(task Task) string {
 			return timestamp(task.UpdatedAt)
 		}},
-	}
+	)
 	table.MeasureColumns(optional, tasks)
 
 	columns := table.SelectOptional(essential, optional, width, 22)
@@ -211,9 +229,30 @@ func renderMarkdown(w io.Writer, report *Report) error {
 
 	fmt.Fprintln(w, "\n## Tarefas")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "| ID | Fonte | Status | Local | Estágio | Última run | Custo | Atualizado | Título |")
-	fmt.Fprintln(w, "|---|---|---|---|---|---|---|---|---|")
+	hasScope := reportHasScope(report.Tasks)
+	if hasScope {
+		fmt.Fprintln(w, "| ID | Fonte | Status | Local | Estágio | Escopo | Última run | Custo | Atualizado | Título |")
+		fmt.Fprintln(w, "|---|---|---|---|---|---|---|---|---|---|")
+	} else {
+		fmt.Fprintln(w, "| ID | Fonte | Status | Local | Estágio | Última run | Custo | Atualizado | Título |")
+		fmt.Fprintln(w, "|---|---|---|---|---|---|---|---|---|")
+	}
 	for _, task := range report.Tasks {
+		if hasScope {
+			fmt.Fprintf(w, "| %s | %s | %s | %s | %s | %s | %s | US$ %.4f | %s | %s |\n",
+				mdEscape(task.ID),
+				mdEscape(firstNonEmpty(task.Source, "-")),
+				mdEscape(task.Status),
+				mdEscape(firstNonEmpty(task.Location, "-")),
+				mdEscape(firstNonEmpty(task.Stage, "-")),
+				mdEscape(taskScopeText(task)),
+				mdEscape(firstNonEmpty(task.RunID, "-")),
+				task.CostUSD,
+				timestamp(task.UpdatedAt),
+				mdEscape(task.Title),
+			)
+			continue
+		}
 		fmt.Fprintf(w, "| %s | %s | %s | %s | %s | %s | US$ %.4f | %s | %s |\n",
 			mdEscape(task.ID),
 			mdEscape(firstNonEmpty(task.Source, "-")),
@@ -272,6 +311,8 @@ var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap
 	"yesno":       yesNo,
 	"statusClass": statusClass,
 	"orDash":      func(value string) string { return firstNonEmpty(value, "-") },
+	"hasScope":    reportHasScope,
+	"scopeText":   taskScopeText,
 }).Parse(htmlReportTemplate))
 
 const htmlReportTemplate = `<!doctype html>
@@ -322,14 +363,14 @@ tr:hover td { background: #f8fafc; }
 <h2>Tarefas</h2>
 {{if .Tasks}}
 <table>
-<tr><th>ID</th><th>Fonte</th><th>Status</th><th>Local</th><th>Estágio</th><th>Última run</th><th>Custo</th><th>Atualizado</th><th>Título</th></tr>
+<tr><th>ID</th><th>Fonte</th><th>Status</th><th>Local</th><th>Estágio</th>{{if hasScope .Tasks}}<th>Escopo</th>{{end}}<th>Última run</th><th>Custo</th><th>Atualizado</th><th>Título</th></tr>
 {{range .Tasks}}
 <tr>
 <td>{{.ID}}</td>
 <td>{{orDash .Source}}</td>
 <td><span class="status {{statusClass .Status}}">{{.Status}}</span></td>
 <td>{{orDash .Location}}</td>
-<td>{{orDash .Stage}}</td>
+<td>{{orDash .Stage}}</td>{{if hasScope $.Tasks}}<td>{{scopeText .}}</td>{{end}}
 <td>{{orDash .RunID}}</td>
 <td>{{cost .CostUSD}}</td>
 <td>{{time .UpdatedAt}}</td>
@@ -406,4 +447,28 @@ func mdEscape(value string) string {
 	value = strings.ReplaceAll(value, "\r", "")
 	value = strings.ReplaceAll(value, "\n", " ")
 	return value
+}
+
+func reportHasScope(tasks []Task) bool {
+	for _, task := range tasks {
+		if task.Scope != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func taskScopeText(task Task) string {
+	if task.Scope == nil {
+		return "-"
+	}
+	class := strings.TrimSpace(task.Scope.Class)
+	if class == "" {
+		class = "-"
+	}
+	reason := strings.TrimSpace(task.Scope.Reason)
+	if reason == "" {
+		return class
+	}
+	return class + " — " + reason
 }

@@ -7,13 +7,17 @@ import (
 )
 
 type Request struct {
-	Stage     string
-	Prompt    string
-	Workdir   string
-	Model     string
-	SessionID string
-	Timeout   time.Duration
-	Env       []string
+	Stage         string
+	Prompt        string
+	Workdir       string
+	Model         string
+	SessionID     string
+	Timeout       time.Duration
+	Env           []string
+	Agent         string
+	Profile       string
+	MCPAllowlist  []string
+	MCPRestricted bool
 }
 
 type Usage struct {
@@ -31,14 +35,17 @@ func (u Usage) Add(other Usage) Usage {
 }
 
 type Result struct {
-	Output       string
-	SessionID    string
-	Usage        Usage
-	Model        string
-	ModelVariant string
-	Raw          []byte
-	Command      string
-	Duration     time.Duration
+	Output        string
+	SessionID     string
+	Usage         Usage
+	Model         string
+	ModelVariant  string
+	Raw           []byte
+	Command       string
+	Duration      time.Duration
+	ExitCode      int
+	Stderr        string
+	ArtifactPaths []string
 }
 
 // SplitModelVariant separa "provider/model#variant" em ("provider/model", "variant").

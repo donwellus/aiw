@@ -9,6 +9,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/daemonevents"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/pipeline"
 )
 
@@ -130,7 +131,7 @@ func persistRecord(cfg *config.Config, trigger, runID string, result *Result, re
 		Errors:    append([]string(nil), result.Errors...),
 		Reason:    reason,
 	}
-	data, err := json.MarshalIndent(record, "", "  ")
+	data, err := jsonfile.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -148,7 +149,7 @@ func persistRecord(cfg *config.Config, trigger, runID string, result *Result, re
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}

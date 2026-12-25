@@ -18,10 +18,11 @@ import (
 )
 
 type Runner struct {
-	cfg     *config.Config
-	store   *state.Store
-	pipe    *pipeline.Pipeline
-	execute func(context.Context, Request) Outcome
+	cfg        *config.Config
+	store      *state.Store
+	pipe       *pipeline.Pipeline
+	execute    func(context.Context, Request) Outcome
+	openSource func(*config.Config, string) (source.Source, error)
 }
 
 type Request struct {
@@ -65,6 +66,11 @@ func New(cfg *config.Config, store *state.Store, pipe *pipeline.Pipeline) *Runne
 
 func (r *Runner) Check(task *source.Task, force bool) (Outcome, bool) {
 	out := Outcome{TaskID: task.ExternalID, Title: task.Title}
+	if source.HasLabel(task.Labels, source.HoldLabel) {
+		out.Status = "skipped"
+		out.Reason = fmt.Sprintf("em hold (%s)", source.HoldLabel)
+		return out, true
+	}
 	if force {
 		return out, false
 	}
@@ -403,6 +409,17 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		out.Reason = "run já concluída"
 		return out, nil
 	}
+	gate := evaluateDependencies(ctx, r.cfg, r.store, run, r.openSource)
+	if gate.Blocked {
+		out = RecordBlockedResume(r.cfg, r.store, run, gate)
+		return out, nil
+	}
+	effectiveDependsOn := func(fallback []string) []string {
+		if len(gate.DependsOn) > 0 {
+			return append([]string(nil), gate.DependsOn...)
+		}
+		return source.NormalizeDependencies(fallback)
+	}
 	_ = os.Remove(r.cancelMarkerPath(run.ID))
 	runCtx, stopCancel := r.watchCancel(ctx, run.ID)
 	defer stopCancel()
@@ -432,7 +449,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		Source:      run.Task.Source,
 		ID:          run.Task.ExternalID,
 		Title:       run.Task.Title,
-		DependsOn:   source.NormalizeDependencies(run.Task.DependsOn),
+		DependsOn:   effectiveDependsOn(run.Task.DependsOn),
 		Status:      "running",
 		RunID:       run.ID,
 		ContentHash: run.Task.ContentHash,
@@ -469,7 +486,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 				Source:      task.Source,
 				ID:          task.ExternalID,
 				Title:       task.Title,
-				DependsOn:   source.NormalizeDependencies(task.DependsOn),
+				DependsOn:   effectiveDependsOn(task.DependsOn),
 				Status:      "pr_open",
 				RunID:       run.ID,
 				ContentHash: task.ContentHash,
@@ -516,7 +533,7 @@ func (r *Runner) Resume(ctx context.Context, runID string, opts pipeline.Options
 		Source:      run.Task.Source,
 		ID:          run.Task.ExternalID,
 		Title:       run.Task.Title,
-		DependsOn:   source.NormalizeDependencies(run.Task.DependsOn),
+		DependsOn:   effectiveDependsOn(run.Task.DependsOn),
 		RunID:       out.RunID,
 		ContentHash: run.Task.ContentHash,
 	}

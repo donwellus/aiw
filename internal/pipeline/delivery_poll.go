@@ -177,6 +177,42 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 		return result, nil
 	}
 
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		p.fillDeliveryPollResult(result, run)
+		result.Result = DeliveryPollError
+		result.Reason = envErr.Error()
+		p.emitDeliveryPollEvent(run, result)
+		return result, envErr
+	}
+
+	// Absorção de commits externos antes de qualquer correção, push ou merge
+	// nesta passagem periódica. Worktree sujo adia sem tocar no worktree.
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, nil, externalSyncPoll, nil); absorbErr != nil || outcome.Deferred {
+		p.fillDeliveryPollResult(result, run)
+		if mode == MergeModeManual {
+			p.restoreManualReview(run)
+		}
+		result.Result = DeliveryPollChecksPending
+		if absorbErr != nil {
+			result.Reason = strings.TrimSpace(absorbErr.Error())
+			if !errors.Is(absorbErr, ErrDeliveryPending) {
+				result.Result = DeliveryPollError
+				result.Reason = firstNonEmptyReason(result.Reason, absorbErr.Error())
+				p.emitDeliveryPollEvent(run, result)
+				return nil, absorbErr
+			}
+		} else {
+			result.Reason = strings.TrimSpace(p.pendingForExternalOutcome(outcome, nil).Error())
+		}
+		p.fillDeliveryPollResult(result, run)
+		if strings.TrimSpace(result.Reason) == "" {
+			result.Reason = "absorção de commits externos pendente (dirty_worktree)"
+		}
+		p.emitDeliveryPollEvent(run, result)
+		return result, nil
+	}
 	if mode == MergeModeManual {
 		return p.pollManualDelivery(ctx, run, result)
 	}

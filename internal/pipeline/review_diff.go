@@ -5,6 +5,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/donwellus/aiw/internal/config"
 )
 
 type diffFile struct {
@@ -318,6 +320,43 @@ func parseBinaryDiffPath(line string) string {
 	return ""
 }
 
+// DiffFilePaths devolve os caminhos de arquivo do patch, ordenados e
+// deduplicados, usando o mesmo parser de parseDiffFiles.
+func DiffFilePaths(patch string) []string {
+	return diffFilePaths(parseDiffFiles(patch))
+}
+
+// ReviewPartsForFiles particiona o patch com o mesmo algoritmo do review e
+// devolve as partes únicas (ordenadas) que contêm algum dos arquivos pedidos.
+func ReviewPartsForFiles(patch string, files []string, limit int) []int {
+	if len(files) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = config.DefaultReviewMaxDiffBytes
+	}
+	parts := partitionReviewParts(sortDiffFiles(parseDiffFiles(patch)), limit)
+	wanted := make(map[string]bool, len(files))
+	for _, file := range files {
+		wanted[file] = true
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, part := range parts {
+		for _, file := range part.Files {
+			if wanted[file] {
+				if !seen[part.Number] {
+					seen[part.Number] = true
+					out = append(out, part.Number)
+				}
+				break
+			}
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
 func sortDiffFiles(files []diffFile) []diffFile {
 	out := append([]diffFile(nil), files...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -457,6 +496,13 @@ func validateCoverage(files []diffFile, parts []reviewPart) error {
 }
 
 func renderCoverageTable(files []diffFile, parts []reviewPart) (string, error) {
+	return renderCoverageTableWithPrevious(files, parts, nil)
+}
+
+// renderCoverageTableWithPrevious renderiza a cobertura distinguindo arquivos
+// revisados nesta rodada (número da parte) de arquivos revisados anteriormente
+// ("anterior"), usados na re-revisão por diferença.
+func renderCoverageTableWithPrevious(files []diffFile, parts []reviewPart, previous []string) (string, error) {
 	if err := validateCoverage(files, parts); err != nil {
 		return "", err
 	}
@@ -464,10 +510,20 @@ func renderCoverageTable(files []diffFile, parts []reviewPart) (string, error) {
 	b.WriteString("## Cobertura\n\n")
 	b.WriteString("| Arquivo | Parte |\n")
 	b.WriteString("|---|---|\n")
+	seen := map[string]bool{}
 	for _, part := range parts {
 		for _, file := range part.Files {
 			fmt.Fprintf(&b, "| %s | %d |\n", escapeTableCell(file), part.Number)
+			seen[file] = true
 		}
+	}
+	sortedPrevious := uniqueSorted(previous)
+	for _, file := range sortedPrevious {
+		if seen[file] {
+			continue
+		}
+		fmt.Fprintf(&b, "| %s | anterior |\n", escapeTableCell(file))
+		seen[file] = true
 	}
 	return b.String(), nil
 }

@@ -82,12 +82,19 @@ func (p *Pipeline) requiredCheckFailed(status prStatus) (string, bool) {
 // externo, remediação de CI, refresh). Reutiliza os helpers do fluxo auto sem
 // alterar a ordem/semântica dele.
 func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace telemetry.Trace, budget float64, resume bool, origin passOrigin) (prPassOutcome, error) {
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncReviewPass, wt); absorbErr != nil {
+		reason := strings.TrimSpace(absorbErr.Error())
+		return prPassOutcome{Result: DeliveryPollChecksPending, Reason: reason}, absorbErr
+	} else if outcome.Deferred {
+		pendingErr := p.pendingForExternalOutcome(outcome, nil)
+		return prPassOutcome{Result: DeliveryPollChecksPending, Reason: strings.TrimSpace(pendingErr.Error())}, pendingErr
+	}
 	status, err := p.checkProvider().Checks(ctx, run)
 	if err != nil {
 		return prPassOutcome{}, err
 	}
 	out := prPassOutcome{Status: status, AlreadyArmed: status.AutoMergeRequest != nil}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 
 	seenHeads := map[string]bool{}
 	external, err := p.reconcileHead(ctx, run, status, seenHeads)
@@ -194,7 +201,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	}
 
 	currentHead = strings.TrimSpace(p.ciFixState(run).LastHead)
-	if staleHead(status, currentHead) {
+	if staleHead(status, currentHead) || p.statusChecksStaleForHead(status, currentHead) {
 		status.Mergeable = "UNKNOWN"
 		out.Status = status
 		out.Result = DeliveryPollChecksPending
@@ -205,14 +212,9 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if failures := p.failedCIFixChecks(status); len(failures) > 0 {
 		previous := deliveryStatusOf(run)
 		p.setDeliveryStatus(run, "remediating")
-		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
+		fixed, transient, err := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
 		if err != nil {
 			p.restoreStatusIfPaused(run, previous, err)
-			if errors.Is(err, ErrCITransient) {
-				out.Result = DeliveryPollChecksPending
-				out.Reason = "CI transitório; nova passagem necessária"
-				return out, nil
-			}
 			return out, out.pendingError(err)
 		}
 		if fixed {
@@ -229,6 +231,30 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Changed = true
 			out.Result = DeliveryPollChanged
 			out.Reason = "CI corrigido; nova passagem necessária"
+			return out, nil
+		}
+		if transient != nil {
+			out.Result = DeliveryPollChecksPending
+			out.Reason = "CI transitório; nova passagem necessária"
+			return out, nil
+		}
+	}
+	if cancelErr := p.pauseCancelledCIFix(run, status); cancelErr != nil {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = strings.TrimSpace(cancelErr.Error())
+		return out, cancelErr
+	}
+
+	if resume {
+		changed, baseErr := p.evaluateBaseUpdate(ctx, run, status, trace, baseKindFor(run))
+		if baseErr != nil {
+			return out, out.pendingError(baseErr)
+		}
+		if changed {
+			wt.BaseCommit = run.BaseCommit
+			out.Changed = true
+			out.Result = DeliveryPollChanged
+			out.Reason = "base atualizada; nova passagem necessária"
 			return out, nil
 		}
 	}
@@ -257,6 +283,25 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			out.Ready = false
 			out.Result = DeliveryPollChecksPending
 			out.Reason = stackMergeBlockedReason(run)
+			return out, nil
+		}
+		if outcome, absorbErr := p.absorbExternalHead(ctx, run, trace, externalSyncReviewPass, wt); absorbErr != nil {
+			reason := strings.TrimSpace(absorbErr.Error())
+			return prPassOutcome{Result: DeliveryPollChecksPending, Reason: reason}, absorbErr
+		} else if outcome.Deferred {
+			pendingErr := p.pendingForExternalOutcome(outcome, nil)
+			return prPassOutcome{Result: DeliveryPollChecksPending, Reason: strings.TrimSpace(pendingErr.Error())}, pendingErr
+		} else if outcome.Changed {
+			out.Ready = false
+			out.Changed = true
+			out.Result = DeliveryPollChanged
+			out.Reason = "head externo atualizado; nova passagem necessária"
+			return out, nil
+		}
+		if err := p.ensurePublishedHeadForMerge(ctx, run, status); err != nil {
+			out.Ready = false
+			out.Result = DeliveryPollChecksPending
+			out.Reason = strings.TrimSpace(err.Error())
 			return out, nil
 		}
 		out.Ready = true
@@ -296,6 +341,12 @@ func (p *Pipeline) delegatedPRPass(ctx context.Context, run *RunState, trace tel
 			reason = "nova passagem necessária"
 		}
 		return delegatedOutcome{Result: DeliveryPollChanged, Reason: reason}, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+	}
+	if out.Ready {
+		if guardErr := p.ensurePublishedHeadForMerge(ctx, run, out.Status); guardErr != nil {
+			p.ensurePRReview(run)
+			return delegatedOutcome{Result: DeliveryPollChecksPending, Reason: strings.TrimSpace(guardErr.Error())}, guardErr
+		}
 	}
 	if StackMergeLocked(run) && (out.Ready || out.AlreadyArmed) {
 		p.ensurePRReview(run)

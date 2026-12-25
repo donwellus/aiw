@@ -24,12 +24,16 @@ type linearMCPRelation struct {
 }
 
 type linearMCPFixture struct {
-	mu         sync.Mutex
-	requests   []linearMCPRequest
-	states     map[string]string
-	stateTypes map[string]string
-	relations  map[string][]linearMCPRelation
-	relationID int
+	mu                   sync.Mutex
+	requests             []linearMCPRequest
+	states               map[string]string
+	stateTypes           map[string]string
+	relations            map[string][]linearMCPRelation
+	relationID           int
+	teamLabels           []map[string]any
+	workspaceLabels      []map[string]any
+	labelUpdateInputs    []map[string]any
+	labelUpdateMutations []string
 }
 
 func (f *linearMCPFixture) setState(identifier, name, stateType string) {
@@ -160,6 +164,57 @@ func (f *linearMCPFixture) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		writeMCPGraphQL(w, map[string]any{"issueRelationDelete": map[string]any{"success": true}})
+	case strings.Contains(request.Query, "query TeamCreateMeta"):
+		f.mu.Lock()
+		labels := append([]map[string]any(nil), f.teamLabels...)
+		f.mu.Unlock()
+		labelNodes := make([]any, 0, len(labels))
+		for _, label := range labels {
+			labelNodes = append(labelNodes, label)
+		}
+		writeMCPGraphQL(w, map[string]any{"teams": map[string]any{"nodes": []any{
+			map[string]any{
+				"id":       "team-1",
+				"key":      "ENG",
+				"name":     "Engenharia",
+				"projects": map[string]any{"nodes": []any{}},
+				"labels":   map[string]any{"nodes": labelNodes},
+				"members":  map[string]any{"nodes": []any{}},
+			},
+		}}})
+	case strings.Contains(request.Query, "query WorkspaceLabels"):
+		f.mu.Lock()
+		labels := append([]map[string]any(nil), f.workspaceLabels...)
+		f.mu.Unlock()
+		nodes := make([]any, 0, len(labels))
+		for _, label := range labels {
+			nodes = append(nodes, map[string]any{"id": label["id"], "name": label["name"], "team": nil})
+		}
+		writeMCPGraphQL(w, map[string]any{"issueLabels": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+			"nodes":    nodes,
+		}})
+	case strings.Contains(request.Query, "mutation CreateIssueLabel("):
+		name, _ := request.Variables["name"].(string)
+		writeMCPGraphQL(w, map[string]any{"issueLabelCreate": map[string]any{
+			"success":    true,
+			"issueLabel": map[string]any{"id": "label-" + strings.ToLower(name), "name": name},
+		}})
+	case strings.Contains(request.Query, "mutation AddIssueLabels") || strings.Contains(request.Query, "mutation RemoveIssueLabels"):
+		mutation := "AddIssueLabels"
+		if strings.Contains(request.Query, "mutation RemoveIssueLabels") {
+			mutation = "RemoveIssueLabels"
+		}
+		input, _ := request.Variables["input"].(map[string]any)
+		inputCopy := map[string]any{}
+		for key, value := range input {
+			inputCopy[key] = value
+		}
+		f.mu.Lock()
+		f.labelUpdateMutations = append(f.labelUpdateMutations, mutation)
+		f.labelUpdateInputs = append(f.labelUpdateInputs, inputCopy)
+		f.mu.Unlock()
+		writeMCPGraphQL(w, map[string]any{"issueUpdate": map[string]any{"success": true}})
 	case strings.Contains(request.Query, "query States"):
 		_, _ = w.Write([]byte(`{"data":{"workflowStates":{"nodes":[{"id":"state-todo","name":"Todo"},{"id":"state-canceled","name":"Canceled"}]}}}`))
 	case strings.Contains(request.Query, "mutation UpdateIssue"):
@@ -199,6 +254,16 @@ func (f *linearMCPFixture) lastStateID() string {
 	return ""
 }
 
+func (f *linearMCPFixture) lastLabelUpdate() (string, map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.labelUpdateInputs) == 0 {
+		return "", nil
+	}
+	index := len(f.labelUpdateInputs) - 1
+	return f.labelUpdateMutations[index], f.labelUpdateInputs[index]
+}
+
 func (f *linearMCPFixture) comments() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -210,6 +275,87 @@ func (f *linearMCPFixture) comments() string {
 		}
 	}
 	return strings.Join(bodies, "\n")
+}
+
+func TestHoldAndUnholdToolsLinear(t *testing.T) {
+	fixture := &linearMCPFixture{}
+	server := httptest.NewServer(http.HandlerFunc(fixture.handler))
+	defer server.Close()
+	t.Setenv("LINEAR_TEST_KEY", "test-key")
+
+	mcp, cfg, _ := newTestServer(t)
+	mcp.allowWrite = true
+	cfg.DefaultSource = "linear"
+	cfg.Sources = map[string]config.SourceConfig{
+		"linear": {
+			Driver:       "linear",
+			Team:         "ENG",
+			APIKeyEnv:    "LINEAR_TEST_KEY",
+			Endpoint:     server.URL,
+			RunningState: "In Progress",
+			DoneState:    "Done",
+			FailedState:  "Todo",
+			PendingState: "Todo",
+		},
+	}
+
+	call := func(name string) map[string]any {
+		t.Helper()
+		input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":{"issue_id":"ENG-1"}}}` + "\n"
+		responses := serve(t, mcp, input)
+		if len(responses) != 1 || responses[0].Error != nil {
+			t.Fatalf("respostas = %+v", responses)
+		}
+		return toolStructured(t, responses[0])
+	}
+
+	held := call("hold")
+	if held["held"] != true || held["label"] != "aiw:hold" || held["source"] != "linear" {
+		t.Fatalf("hold = %+v", held)
+	}
+	mutation, input := fixture.lastLabelUpdate()
+	if mutation != "AddIssueLabels" {
+		t.Fatalf("mutation = %q", mutation)
+	}
+	if len(input) != 1 {
+		t.Fatalf("input keys = %+v", input)
+	}
+	added, _ := input["addedLabelIds"].([]any)
+	if len(added) != 1 || added[0] != "label-aiw:hold" {
+		t.Fatalf("addedLabelIds = %+v", input)
+	}
+	if _, ok := input["labelIds"]; ok {
+		t.Fatalf("input não deveria conter labelIds: %+v", input)
+	}
+	if _, ok := input["removedLabelIds"]; ok {
+		t.Fatalf("input não deveria conter removedLabelIds: %+v", input)
+	}
+
+	fixture.mu.Lock()
+	fixture.teamLabels = []map[string]any{{"id": "label-aiw:hold", "name": "aiw:hold"}}
+	fixture.mu.Unlock()
+
+	unheld := call("unhold")
+	if unheld["held"] != false || unheld["label"] != "aiw:hold" || unheld["source"] != "linear" {
+		t.Fatalf("unhold = %+v", unheld)
+	}
+	mutation, input = fixture.lastLabelUpdate()
+	if mutation != "RemoveIssueLabels" {
+		t.Fatalf("mutation = %q", mutation)
+	}
+	if len(input) != 1 {
+		t.Fatalf("input keys = %+v", input)
+	}
+	removed, _ := input["removedLabelIds"].([]any)
+	if len(removed) != 1 || removed[0] != "label-aiw:hold" {
+		t.Fatalf("removedLabelIds = %+v", input)
+	}
+	if _, ok := input["labelIds"]; ok {
+		t.Fatalf("input não deveria conter labelIds: %+v", input)
+	}
+	if _, ok := input["addedLabelIds"]; ok {
+		t.Fatalf("input não deveria conter addedLabelIds: %+v", input)
+	}
 }
 
 func TestCloseIssueToolLinear(t *testing.T) {

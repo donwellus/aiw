@@ -58,16 +58,20 @@ var aiwWriteFlow = []string{
 	"aiw_config_preview",
 	"aiw_create_issue",
 	"aiw_daemon_restart",
+	"aiw_guide",
 	"aiw_daemon_start",
 	"aiw_daemon_stop",
 	"aiw_hold",
 	"aiw_ignore_visual_reference",
 	"aiw_merge",
 	"aiw_operation_cancel",
+	"aiw_operation_priority",
 	"aiw_pause",
 	"aiw_prepare_issue",
 	"aiw_refine",
 	"aiw_refine_preview",
+	"aiw_scope_apply",
+	"aiw_scope_preview",
 	"aiw_release",
 	"aiw_resume",
 	"aiw_set_dependencies",
@@ -80,6 +84,7 @@ var coordinatorReadOnly = append(append([]string{}, planBuildReadOnly...),
 	"aiw_config_preview",
 	"aiw_clean_preview",
 	"aiw_refine_preview",
+	"aiw_scope_preview",
 	"aiw_prepare_issue",
 )
 
@@ -88,6 +93,7 @@ var coordinatorAllowWrites = []string{
 	"aiw_resume",
 	"aiw_cancel",
 	"aiw_operation_cancel",
+	"aiw_operation_priority",
 	"aiw_hold",
 	"aiw_unhold",
 	"aiw_set_dependencies",
@@ -96,6 +102,7 @@ var coordinatorAllowWrites = []string{
 
 var coordinatorAsk = []string{
 	"aiw_refine",
+	"aiw_scope_apply",
 	"aiw_unpause",
 	"aiw_merge",
 	"aiw_daemon_start",
@@ -111,6 +118,7 @@ var coordinatorAsk = []string{
 	"aiw_approve",
 	"aiw_answer",
 	"aiw_ci_decision",
+	"aiw_guide",
 }
 
 func matchPattern(pattern, value string) bool {
@@ -228,7 +236,7 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	if !strings.Contains(content, "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatalf("marcador v%s ausente", CoordinatorVersion)
 	}
-	if CoordinatorVersion != "16" {
+	if CoordinatorVersion != "19" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
 	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {
@@ -278,6 +286,10 @@ func TestCoordinatorTemplateLargeScopeSplit(t *testing.T) {
 		"canceled_state",
 		"failed_state: none",
 		"tasks.canceled_state",
+		"aiw_scope_preview",
+		"aiw_scope_apply",
+		"Emenda de escopo",
+		"confirm=true",
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("template do coordinator sem marcador de escopo/split: %q", marker)
@@ -338,6 +350,108 @@ func TestNoGenericBridgeTool(t *testing.T) {
 	}
 }
 
+func researchPermissions(t *testing.T) []permissionRule {
+	t.Helper()
+	content := string(researchAgentTemplate)
+	const delim = "---"
+	start := strings.Index(content, delim)
+	if start < 0 {
+		t.Fatal("frontmatter ausente")
+	}
+	rest := content[start+len(delim):]
+	end := strings.Index(rest, delim)
+	if end < 0 {
+		t.Fatal("frontmatter não terminado")
+	}
+	var frontmatter struct {
+		Permissions []permissionRule `yaml:"permissions"`
+	}
+	if err := yaml.Unmarshal([]byte(rest[:end]), &frontmatter); err != nil {
+		t.Fatalf("frontmatter inválido: %v", err)
+	}
+	return frontmatter.Permissions
+}
+
+func matchPermissionResource(pattern, resource string) bool {
+	if pattern == "*" || pattern == "**" {
+		return true
+	}
+	resource = filepath.ToSlash(filepath.Clean(resource))
+	if resource == "." || strings.HasPrefix(resource, "../") || resource == ".." {
+		return false
+	}
+	pattern = filepath.ToSlash(filepath.Clean(pattern))
+	switch {
+	case strings.HasSuffix(pattern, "/**"):
+		base := strings.TrimSuffix(pattern, "/**")
+		return resource == base || strings.HasPrefix(resource, base+"/")
+	case strings.HasSuffix(pattern, "*"):
+		return strings.HasPrefix(resource, strings.TrimSuffix(pattern, "*"))
+	default:
+		return pattern == resource
+	}
+}
+
+func effectivePermission(rules []permissionRule, action, resource string) string {
+	effect := "allow"
+	for _, rule := range rules {
+		if matchPattern(rule.Action, action) && matchPermissionResource(rule.Resource, resource) {
+			effect = rule.Effect
+		}
+	}
+	return effect
+}
+
+func TestResearchTemplatePermissions(t *testing.T) {
+	rules := researchPermissions(t)
+	for _, action := range []string{"read", "glob", "grep", "webfetch", "websearch"} {
+		if effect := effectivePermission(rules, action, "."); effect != "allow" {
+			t.Fatalf("%s deveria ser allow (efetivo %q)", action, effect)
+		}
+	}
+	for _, path := range []string{".aiw-run/research.md", ".aiw-run/spec.md", ".aiw-run/attachments/img.png"} {
+		if effect := effectivePermission(rules, "edit", path); effect != "allow" {
+			t.Fatalf("edit %s deveria ser allow (efetivo %q)", path, effect)
+		}
+	}
+	for _, path := range []string{"main.go", "internal/config/config.go", "README.md", ".aiw/config.yaml", ".aiw-run/../main.go", "/tmp/fora/main.go", "../main.go"} {
+		if effect := effectivePermission(rules, "edit", path); effect != "deny" {
+			t.Fatalf("edit %s deveria ser deny (efetivo %q)", path, effect)
+		}
+	}
+	for _, action := range []string{"subagent", "bash", "shell"} {
+		if effect := effectivePermission(rules, action, "."); effect != "deny" {
+			t.Fatalf("%s deveria ser deny (efetivo %q)", action, effect)
+		}
+	}
+	// Sem curinga MCP no template: apenas regras explícitas de allow.
+	for _, rule := range rules {
+		if rule.Effect == "allow" && strings.Contains(rule.Action, "*") {
+			t.Fatalf("allow com curinga inesperado: %+v", rule)
+		}
+	}
+	for _, tool := range []string{"aiw_merge", "aiw_create_issue", "aiw_situation", "aiw_config_apply"} {
+		if effect := effectivePermission(rules, tool, "."); effect != "deny" {
+			t.Fatalf("%s deveria ser deny no agente de pesquisa (efetivo %q)", tool, effect)
+		}
+	}
+}
+
+func TestResearchTemplateVersionAndBoundary(t *testing.T) {
+	content := string(researchAgentTemplate)
+	if !strings.Contains(content, "<!-- aiw-research: v"+ResearchVersion+" -->") {
+		t.Fatalf("marcador v%s ausente", ResearchVersion)
+	}
+	if ResearchVersion != "1" {
+		t.Fatalf("ResearchVersion = %q", ResearchVersion)
+	}
+	for _, fragment := range []string{"research.md", ".aiw-run/**", "shell", "subagent", "não invente fontes"} {
+		if !strings.Contains(content, fragment) {
+			t.Fatalf("template de pesquisa sem %q", fragment)
+		}
+	}
+}
+
 func TestRepositoryAssetsMatchTemplates(t *testing.T) {
 	rendered, err := renderConfig("aiw", ".opencode/aiw-agents.md")
 	if err != nil {
@@ -363,5 +477,12 @@ func TestRepositoryAssetsMatchTemplates(t *testing.T) {
 	}
 	if !bytes.Equal(instructions, agentsInstructionsTemplate) {
 		t.Fatal(".opencode/aiw-agents.md diverge do template")
+	}
+	research, err := os.ReadFile(filepath.Join("..", "..", ".opencode", "agents", "aiw-research.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(research, researchAgentTemplate) {
+		t.Fatal(".opencode/agents/aiw-research.md diverge do template")
 	}
 }

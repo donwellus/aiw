@@ -34,6 +34,16 @@ func (p *Pipeline) reconcileHead(ctx context.Context, run *RunState, status prSt
 	if newHead == "" || strings.EqualFold(newHead, state.LastHead) {
 		return false, nil
 	}
+	if state.LastHeadSource == "absorbed" {
+		if _, err := os.Stat(run.Worktree); err == nil {
+			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+			if localHead, headErr := wt.Head(ctx); headErr == nil && strings.TrimSpace(localHead) != "" {
+				if ancestor, ancErr := wt.IsAncestor(ctx, newHead, strings.TrimSpace(localHead)); ancErr == nil && ancestor {
+					return false, nil
+				}
+			}
+		}
+	}
 	if state.LastHeadSource == "pushed" {
 		if _, err := os.Stat(run.Worktree); err == nil {
 			wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
@@ -82,6 +92,25 @@ func (p *Pipeline) setPushedHead(ctx context.Context, run *RunState, head string
 	state.LastHead = head
 	state.LastHeadSource = "pushed"
 	state.UpdatedAt = time.Now().UTC()
+	if ext := run.ExternalSync; ext != nil && !ext.TestsInvalidated {
+		oldNew := strings.TrimSpace(ext.NewHead)
+		remote := strings.TrimSpace(ext.RemoteHead)
+		if oldNew != "" && !strings.EqualFold(oldNew, head) &&
+			(remote == "" || strings.EqualFold(remote, oldNew)) &&
+			p.externalSyncHeadContains(ctx, run, oldNew, head) {
+			ext.Status = externalSyncStatusUpToDate
+			ext.Strategy = externalSyncStrategyNone
+			ext.OldHead = ""
+			ext.NewHead = ""
+			ext.RemoteHead = ""
+			ext.ReasonCode = ""
+			ext.Reason = ""
+			ext.Files = nil
+			ext.ConflictFiles = nil
+			ext.Attempts = 0
+			ext.UpdatedAt = time.Now().UTC()
+		}
+	}
 	p.save(run, p.runDir(run))
 	p.emitCIAudit(run, "ci.head.pushed", map[string]any{"head": head, "provider": "github"})
 }
@@ -116,7 +145,13 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 	case FreshnessRealFailure:
 		return false, nil
 	case FreshnessStale:
+		if p.prContainsBase(ctx, run, status, "") {
+			return false, nil
+		}
 		if policy != "refresh" {
+			return false, nil
+		}
+		if p.baseUpdateGoverns(run) && freshnessBaseStale(result) {
 			return false, nil
 		}
 		sha := firstNonEmpty(result.CurrentHead, status.HeadRefOid)
@@ -128,6 +163,9 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 			return false, p.pauseRefreshFailure(run, sha, action.Kind, err)
 		}
 		if action.Kind == "skip" {
+			if action.Reason == "base_already_in_branch" {
+				return false, nil
+			}
 			return false, p.pauseRefreshExhausted(run, sha)
 		}
 		if action.Reason == "update-branch" {
@@ -157,6 +195,26 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 		return true, nil
 	}
 	return false, nil
+}
+
+func freshnessBaseStale(result FreshnessResult) bool {
+	if result.BaseAhead || result.BaseUnverifiable || result.Cause == "stale_base" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(result.Reason), "base avançou") {
+		return true
+	}
+	for _, check := range result.Checks {
+		if check.Cause == "stale_base" || strings.Contains(strings.ToLower(check.Reason), "base avançou") {
+			return true
+		}
+	}
+	if result.HeadStale || result.Cause == "stale_head" {
+		return false
+	}
+	// Classificação conservadora de providers/fakes legados que só informam
+	// CurrentBase/BranchBase.
+	return result.CurrentBase != "" && result.BranchBase != "" && !strings.EqualFold(result.CurrentBase, result.BranchBase)
 }
 
 func (p *Pipeline) firstTransientCheck(status prStatus, result FreshnessResult) (prCheck, bool) {
@@ -256,13 +314,30 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		wt.Remote = remoteEfetivo(run)
 	}
 	synced := false
-	if opts.SyncBase {
+	var earlyStatus prStatus
+	haveEarlyStatus := false
+	if opts.SyncBase && !p.baseUpdateBlocksLegacyBaseSync(run) {
 		baseRef := baseBranch(ctx, run)
 		if behind, _, err := wt.BaseBehind(ctx, baseRef); err == nil && behind {
-			if err := p.syncBaseWorktree(ctx, run, trace, opts, budget, true); err != nil {
-				return err
+			skipSync := false
+			if p.prExists(run) {
+				p.ensurePRURL(run)
+				if strings.TrimSpace(run.PRURL) != "" && p.deliveryModeOf(run) == DeliveryModePR {
+					if status, serr := p.checkProvider().Checks(ctx, run); serr == nil {
+						earlyStatus = status
+						haveEarlyStatus = true
+						if p.prContainsBase(ctx, run, status, "") {
+							skipSync = true
+						}
+					}
+				}
 			}
-			synced = true
+			if !skipSync {
+				if err := p.syncBaseWorktree(ctx, run, trace, opts, budget, true); err != nil {
+					return err
+				}
+				synced = true
+			}
 		}
 	}
 	if !p.prExists(run) {
@@ -275,9 +350,15 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 	if p.deliveryModeOf(run) != DeliveryModePR {
 		return nil
 	}
-	status, err := p.checkProvider().Checks(ctx, run)
-	if err != nil {
-		return p.pauseRefreshFailure(run, "", "status", err)
+	var status prStatus
+	if haveEarlyStatus {
+		status = earlyStatus
+	} else {
+		var err error
+		status, err = p.checkProvider().Checks(ctx, run)
+		if err != nil {
+			return p.pauseRefreshFailure(run, "", "status", err)
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(status.State), "MERGED") {
 		p.emitCIAudit(run, "ci.refresh.skipped", map[string]any{"sha": strings.TrimSpace(status.HeadRefOid), "reason": "pr_merged", "provider": "github"})
@@ -297,7 +378,11 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		return nil
 	}
 	before := strings.TrimSpace(status.HeadRefOid)
+	containsBase := p.prContainsBase(ctx, run, status, "")
 	if !synced && worktreeExists && localHead != "" && strings.EqualFold(localHead, before) {
+		if containsBase {
+			p.emitCIAudit(run, "ci.refresh.skipped", map[string]any{"sha": localHead, "reason": "base_already_in_branch", "provider": "github"})
+		}
 		return nil
 	}
 
@@ -328,11 +413,21 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		}
 	}
 	if !pushed {
+		if containsBase {
+			p.emitCIAudit(run, "ci.refresh.skipped", map[string]any{"sha": firstNonEmpty(localHead, before), "reason": "base_already_in_branch", "provider": "github"})
+			return nil
+		}
+		if p.baseUpdateBlocksLegacyBaseSync(run) {
+			return nil
+		}
 		action, rerr := p.checkProvider().Refresh(ctx, run, status, before)
 		if rerr != nil {
 			return p.pauseRefreshFailure(run, before, "update-branch", rerr)
 		}
 		if action.Kind == "skip" {
+			if action.Reason == "base_already_in_branch" {
+				return nil
+			}
 			return nil
 		}
 		if action.Reason == "update-branch" {

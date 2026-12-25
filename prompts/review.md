@@ -13,11 +13,34 @@ Leia:
 - Requisitos/intake: {{.IntakePath}}
 - Especificação: {{.SpecPath}}
 - Plano: {{.PlanPath}}
-- Diff atual: {{.DiffPath}}
+- Diff completo (consulta): {{.DiffPath}}
 - Log de testes: {{.TestLogPath}}
-{{if .CorrectionPath}}- Resposta do corretor da rodada anterior: {{.CorrectionPath}}
+{{if .ReviewMode}}- Modo da revisão: {{.ReviewMode}}
 {{end}}
-
+{{if .PreviousReviewPath}}- Revisão anterior (bloqueios): {{.PreviousReviewPath}}
+{{end}}
+{{if .ReviewDiffPath}}- Diferença real desde a última revisão: {{.ReviewDiffPath}}
+{{end}}
+{{if .CorrectionPath}}- Resposta do corretor da rodada anterior (relato; não é a fonte do que mudou): {{.CorrectionPath}}
+{{end}}
+{{if .ReviewPreviousBlockers}}
+Bloqueios da revisão anterior a conferir:
+{{range .ReviewPreviousBlockers}}- {{.}}
+{{end}}
+{{end}}
+{{if .ReviewSupportFiles}}
+Arquivos de apoio (não alterados; leia no worktree apenas se necessário para conferir bloqueios ou dependências):
+{{range .ReviewSupportFiles}}- {{.}}
+{{end}}
+{{end}}
+{{if .ScopeAmendments}}
+Emendas de escopo autorizadas por humano (escopo normativo adicional; não alteram spec.md/plan.md):
+{{range .ScopeAmendments}}- Rodada {{.Round}}: {{range $i, $p := .Paths}}{{if $i}}, {{end}}{{$p}}{{end}}{{if .Feedback}} — justificativa: {{.Feedback}}{{end}}
+{{end}}Regras das emendas:
+- Os arquivos/paths/globs autorizados acima deixam de gerar BLOCKING apenas por estarem fora de spec.md/plan.md, mas continuam sujeitos a corretude, cobertura de testes, segurança e demais critérios.
+- Qualquer arquivo fora de spec.md/plan.md somado às emendas continua gerando BLOCKING por escopo.
+- As emendas são aditivas: não alteram spec.md/plan.md nem autorizam arquivos protegidos/sensíveis (spec/plano/requirements, estado/segredos).
+{{end}}
 Sua função é revisar a mudança contra a especificação e o plano.
 
 Regras:
@@ -30,9 +53,30 @@ Regras:
 - Avalie: aderência aos requisitos, spec e plano, corretude, cobertura de testes, segurança, escopo e legibilidade.
 - Compare o código real com o que foi definido; não presuma que o resumo do implementador está correto.
 - Não invente requisitos que não estejam na especificação.
+- Em re-revisão (modo diferenca), a fonte do que mudou é a diferença real em {{.ReviewDiffPath}} (índice em ReviewDiffIndex), não o relato do corretor em correction-round-<n>.md. Use o diff completo em {{.DiffPath}} apenas como consulta quando necessário.
+- Em re-revisão, confira cada bloqueio da revisão anterior lendo {{.PreviousReviewPath}} e os bloqueios listados acima. Bloqueio anterior em arquivo não tocado pela correção deve ser conferido no worktree e continuar produzindo BLOCKING se não resolvido.
+- Em modo verificacao, confira no worktree cada bloqueio anterior listado; emita APROVADO se todos estiverem resolvidos ou BLOCKING para os que permanecerem.
 - Em re-revisão, verifique cada resposta do corretor e só aceite um DISPUTED se houver evidência técnica real.
 - Responda em português.
 
+{{if eq .ReviewMode "verificacao"}}
+Verificação dedicada de bloqueios anteriores: não há diff inline nesta chamada. Leia os bloqueios anteriores, a revisão anterior em {{.PreviousReviewPath}} e os arquivos de apoio no worktree para decidir se cada bloqueio foi resolvido.
+{{else if eq .ReviewMode "diferenca"}}
+Índice de arquivos da diferença real:
+{{.ReviewDiffIndex}}
+{{if .DiffOmitted}}
+Diferença inline omitida: a diferença tem {{.DiffTotalBytes}} bytes e excede o limite de {{.DiffLimitBytes}} bytes.
+Leia a diferença real em {{.ReviewDiffPath}} e o diff completo em {{.DiffPath}} apenas como consulta.
+{{if .ReviewPartTotal}}Esta é a revisão da parte {{.ReviewPartNumber}} de {{.ReviewPartTotal}}.
+Arquivos desta parte (somente arquivos da diferença):
+{{range .ReviewPartFiles}}- {{.}}
+{{end}}Foque a revisão nos arquivos desta parte, lendo a diferença real em {{.ReviewDiffPath}}.
+{{end}}
+{{else}}
+Diferença real:
+{{.Diff}}
+{{end}}
+{{else}}
 {{if .DiffOmitted}}
 Diff inline omitido: o diff completo tem {{.DiffTotalBytes}} bytes e excede o limite de {{.DiffLimitBytes}} bytes.
 Leia o diff completo em {{.DiffPath}} para inspecionar os arquivos/hunks necessários.
@@ -46,6 +90,7 @@ Arquivos desta parte:
 {{else}}
 Diff atual:
 {{.Diff}}
+{{end}}
 {{end}}
 
 {{if .TestLogTruncated}}Log de testes truncado: {{.TestLogShownBytes}} de {{.TestLogTotalBytes}} bytes exibidos; leia o log completo em {{.TestLogPath}} se necessário.

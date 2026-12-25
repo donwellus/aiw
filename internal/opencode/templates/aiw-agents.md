@@ -14,12 +14,12 @@ Plan e Build apenas **leem** o control plane do AIW, pelas tools read-only
 
 Plan e Build **não executam** operações de write/flow do AIW: criar/fechar
 issue, pausar/retomar/cancelar/aprovar, refinar, merge, daemon/config,
-hold/unhold, set_dependencies, answer, ci_decision, sync_branch e
+hold/unhold, set_dependencies, answer, ci_decision, guide, sync_branch e
 prepare_issue. As tools correspondentes (`aiw_create_issue`, `aiw_close_issue`,
 `aiw_pause`, `aiw_resume`, `aiw_cancel`, `aiw_approve`, `aiw_refine`,
 `aiw_merge`, `aiw_daemon_start`, `aiw_daemon_stop`, `aiw_daemon_restart`,
 `aiw_config_apply`, `aiw_hold`, `aiw_unhold`, `aiw_set_dependencies`,
-`aiw_answer`, `aiw_ci_decision`, `aiw_sync_branch`, `aiw_prepare_issue`) estão
+`aiw_answer`, `aiw_ci_decision`, `aiw_guide`, `aiw_sync_branch`, `aiw_prepare_issue`) estão
 negadas e não devem ser tentadas via MCP.
 
 O fechamento de issue — incluindo a semântica de `canceled_state` no Linear —
@@ -42,8 +42,17 @@ arma/rearma o auto-merge e conclui a run com write-back quando o host mergeia;
 `auto_merge_enabled` não é conclusão. `resume` força uma passagem imediata;
 `aiw_merge` no manual apenas reconcilia PR já `MERGED` (PR aberto retorna
 pendência/erro claro) e, como no delegated, pode responder busy se houver poll em
-voo. `delivery_next_poll_at` em `situation`/`status` mostra a próxima passagem;
-`hold`/`PAUSE` a bloqueiam.
+voo. Runs `paused` com PR conhecido fora desses estados (ex.: `waiting_ci`,
+`conflict`, `remediating`, `merging`, `open`, vazio) são reconciliadas
+automaticamente no mesmo ciclo de `delivery.poll_interval` (inclusive no tick
+imediato de startup/restart), sem `aiw_resume`: a varredura consulta só o estado
+do PR e conclui apenas com `state == MERGED`, pelo caminho terminal existente,
+sem engine, remediação de CI, merge ou alteração do worktree. `OPEN`/`CLOSED`
+sem merge e erro transitório são no-op; `needs_input` não é reconciliada.
+`delivery_next_poll_at` em `situation`/`status` mostra a próxima passagem; a
+reconciliação não o grava. Pausa global, drain, `PAUSE` da run e `aiw:hold`
+bloqueiam passagem e reconciliação; `delivery.poll_interval: 0` e `--once`
+desligam ambas.
 Plan/Build apenas leem esse estado, sem operar o fluxo.
 
 ## Handoff

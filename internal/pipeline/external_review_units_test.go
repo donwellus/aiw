@@ -387,7 +387,8 @@ func TestExternalReviewSkipMarksProcessedSilently(t *testing.T) {
 		{ID: "thread-comment:C1", ThreadID: "THREAD_1", Kind: "review_thread", Author: "ana", Body: "já corrigido"},
 		{ID: "pr-comment:IC1", Kind: "comment", Author: "bia", Body: "pedido de revisão"},
 	}
-	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-1.md"),
+	run.ExternalReview.AnalysisSeq = 1
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-2.md"),
 		"DECISION: NO_ACTION\nREPLY: ok\n"+
 			"ITEM_REPLY: thread-comment:C1 | SKIP | já respondido\n"+
 			"ITEM_REPLY: pr-comment:IC1 | SKIP | pedido de revisão\n"+
@@ -416,7 +417,8 @@ func TestExternalReviewNoActionProcessesOnlyRecognizedOutcomes(t *testing.T) {
 		{ID: "pr-comment:IC1", Kind: "comment", Author: "bia", Body: "corrigir"},
 		{ID: "pr-comment:IC2", Kind: "comment", Author: "caio", Body: "sem desfecho"},
 	}
-	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-1.md"),
+	run.ExternalReview.AnalysisSeq = 1
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-2.md"),
 		"DECISION: NO_ACTION\nREPLY: CABEÇALHO\n"+
 			"ITEM_REPLY: thread-comment:C1 | DEFENDED | defesa técnica\n"+
 			"ITEM_REPLY: pr-comment:IC1 | FIXED | corrigido na rodada\n"+
@@ -484,7 +486,8 @@ func assertIDs(t *testing.T, got, want []string) {
 func TestExternalReviewConflictRepliesWithAuto(t *testing.T) {
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-conflict-auto", "auto", 0, 3)
 	feedback := externalReviewConflictFeedback()
-	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-1.md"),
+	run.ExternalReview.AnalysisSeq = 1
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-2.md"),
 		"DECISION: CONFLICT\nREPLY: conflito de escopo\n"+
 			"ITEM_REPLY: thread-comment:C_external | precisa decidir o timeout\n"+
 			"DETAILS: o pedido muda a spec\n")
@@ -572,6 +575,7 @@ func TestExternalReviewConflictReplyPolicy(t *testing.T) {
 func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-auto", "auto", 2, 2)
 	feedback := externalReviewConflictFeedback()
+	run.ExternalReview.PendingDecision = []string{"thread-comment:C_external", "review:R_changes"}
 
 	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 	if !errors.Is(err, ErrDeliveryPending) {
@@ -635,6 +639,7 @@ func TestExternalReviewLimitReplyPolicy(t *testing.T) {
 		t.Run(policy, func(t *testing.T) {
 			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-"+policy, policy, 2, 2)
 			feedback := externalReviewConflictFeedback()
+			run.ExternalReview.PendingDecision = []string{"thread-comment:C_external", "review:R_changes"}
 
 			_, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer, source.PullRequest{URL: "https://github.com/o/r/pull/1"}, externalReviewRequest{Feedback: feedback}, 0)
 			if !errors.Is(err, ErrDeliveryPending) {
@@ -776,7 +781,7 @@ func TestRequestExternalReReviewHumansAndBots(t *testing.T) {
 		"review:R4": {Outcome: "DEFENDED", Text: "y"},
 		"review:R5": {Outcome: "SKIP"},
 	}
-	p.requestExternalReReview(context.Background(), run, &worktree.Worktree{Path: run.Worktree}, reviewer, source.PullRequest{URL: run.PRURL}, feedback, outcomes, 2)
+	p.requestExternalReReview(context.Background(), run, &worktree.Worktree{Path: run.Worktree}, reviewer, source.PullRequest{URL: run.PRURL}, feedback, outcomes, 2, nil)
 
 	data, err := os.ReadFile(logPath)
 	if err != nil {
@@ -819,7 +824,7 @@ func TestRequestExternalReReviewBotWithoutCommandWarns(t *testing.T) {
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{{ID: "review:R1", Author: "review-app", IsBot: true}}
 	outcomes := map[string]externalItemOutcome{"review:R1": {Outcome: "FIXED", Text: "x"}}
-	p.requestExternalReReview(context.Background(), run, &worktree.Worktree{Path: run.Worktree}, reviewer, source.PullRequest{URL: run.PRURL}, feedback, outcomes, 1)
+	p.requestExternalReReview(context.Background(), run, &worktree.Worktree{Path: run.Worktree}, reviewer, source.PullRequest{URL: run.PRURL}, feedback, outcomes, 1, nil)
 
 	if len(reviewer.calls) != 0 {
 		t.Fatalf("bot sem comando não deveria publicar: %+v", reviewer.calls)
@@ -836,7 +841,7 @@ func TestRequestExternalReReviewHumanFailureDoesNotBlock(t *testing.T) {
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{{ID: "review:R1", Author: "ana"}}
 	outcomes := map[string]externalItemOutcome{"review:R1": {Outcome: "FIXED", Text: "x"}}
-	p.requestExternalReReview(context.Background(), run, &worktree.Worktree{Path: run.Worktree}, reviewer, source.PullRequest{URL: run.PRURL}, feedback, outcomes, 1)
+	p.requestExternalReReview(context.Background(), run, &worktree.Worktree{Path: run.Worktree}, reviewer, source.PullRequest{URL: run.PRURL}, feedback, outcomes, 1, nil)
 
 	events := rereviewEvents(t, cfg, run.ID)
 	if len(events) != 1 || events[0]["status"] != "failed" {

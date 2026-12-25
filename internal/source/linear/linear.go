@@ -62,6 +62,21 @@ const createLabelMutation = `mutation CreateIssueLabel($teamId: String!, $name: 
   }
 }`
 
+const workspaceLabelsQuery = `query WorkspaceLabels($after: String) {
+  issueLabels(first: 250, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id name team { id } }
+  }
+}`
+
+const addIssueLabelsMutation = `mutation AddIssueLabels($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success }
+}`
+
+const removeIssueLabelsMutation = `mutation RemoveIssueLabels($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success }
+}`
+
 const createIssueMutation = `mutation CreateIssue($input: IssueCreateInput!) {
   issueCreate(input: $input) {
     success
@@ -81,10 +96,12 @@ type Driver struct {
 	http     *http.Client
 	pageSize int
 
-	mu       sync.Mutex
-	stateIDs map[string]string
-	teamMeta *teamMeta
-	labelIDs map[string]string
+	mu                    sync.Mutex
+	stateIDs              map[string]string
+	teamMeta              *teamMeta
+	labelIDs              map[string]string
+	workspaceLabels       []namedNode
+	workspaceLabelsLoaded bool
 }
 
 type namedNode struct {
@@ -224,6 +241,7 @@ var _ source.IssueCloser = (*Driver)(nil)
 var _ source.StateMapper = (*Driver)(nil)
 var _ source.DependencyEditor = (*Driver)(nil)
 var _ source.DependencyLocator = (*Driver)(nil)
+var _ source.Labeler = (*Driver)(nil)
 
 func (d *Driver) Caps() source.Caps {
 	return source.Caps{Comments: true, Pagination: true, WriteBack: true, Create: true, Dependencies: true}
@@ -564,32 +582,220 @@ func normalizeNames(names []string) []string {
 	return result
 }
 
+func (d *Driver) resolveExistingLabelID(ctx context.Context, meta *teamMeta, name string) (string, bool, error) {
+	if id, ok := d.cachedLabelID(name); ok && strings.TrimSpace(id) != "" {
+		return id, true, nil
+	}
+	matches := filterNamed(meta.Labels, func(candidate string) bool {
+		return strings.EqualFold(strings.TrimSpace(candidate), strings.TrimSpace(name))
+	})
+	if len(matches) > 1 {
+		return "", false, fmt.Errorf("label %q ambíguo no time %s", name, d.team)
+	}
+	if len(matches) == 1 && strings.TrimSpace(matches[0].ID) != "" {
+		d.rememberLabel(matches[0].Name, matches[0].ID)
+		return matches[0].ID, true, nil
+	}
+
+	if err := d.ensureWorkspaceLabels(ctx); err != nil {
+		return "", false, err
+	}
+	d.mu.Lock()
+	workspace := append([]namedNode(nil), d.workspaceLabels...)
+	d.mu.Unlock()
+	matches = filterNamed(workspace, func(candidate string) bool {
+		return strings.EqualFold(strings.TrimSpace(candidate), strings.TrimSpace(name))
+	})
+	if len(matches) > 1 {
+		return "", false, fmt.Errorf("label %q ambíguo no workspace do Linear", name)
+	}
+	if len(matches) == 1 && strings.TrimSpace(matches[0].ID) != "" {
+		d.rememberLabel(matches[0].Name, matches[0].ID)
+		return matches[0].ID, true, nil
+	}
+	return "", false, nil
+}
+
+func (d *Driver) ensureWorkspaceLabels(ctx context.Context) error {
+	d.mu.Lock()
+	if d.workspaceLabelsLoaded {
+		d.mu.Unlock()
+		return nil
+	}
+	d.mu.Unlock()
+
+	workspace := make([]namedNode, 0)
+	seenCursors := map[string]bool{}
+	after := ""
+	const maxPages = 1000
+	for page := 0; page < maxPages; page++ {
+		variables := map[string]any{}
+		if after != "" {
+			variables["after"] = after
+		}
+		var data struct {
+			IssueLabels struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+					Team *struct {
+						ID string `json:"id"`
+					} `json:"team"`
+				} `json:"nodes"`
+			} `json:"issueLabels"`
+		}
+		if err := d.graphql(ctx, workspaceLabelsQuery, variables, &data); err != nil {
+			return err
+		}
+		for _, node := range data.IssueLabels.Nodes {
+			if node.Team != nil && strings.TrimSpace(node.Team.ID) != "" {
+				continue
+			}
+			if strings.TrimSpace(node.ID) == "" {
+				continue
+			}
+			workspace = append(workspace, namedNode{ID: node.ID, Name: node.Name})
+		}
+		if !data.IssueLabels.PageInfo.HasNextPage {
+			break
+		}
+		next := strings.TrimSpace(data.IssueLabels.PageInfo.EndCursor)
+		if next == "" || next == after || seenCursors[next] {
+			break
+		}
+		seenCursors[next] = true
+		after = next
+	}
+
+	d.mu.Lock()
+	if !d.workspaceLabelsLoaded {
+		d.workspaceLabels = workspace
+		d.workspaceLabelsLoaded = true
+	}
+	d.mu.Unlock()
+	return nil
+}
+
 func (d *Driver) resolveLabelIDs(ctx context.Context, meta *teamMeta, requested []string) ([]string, error) {
 	ids := make([]string, 0, len(requested))
-	for _, name := range requested {
-		if id, ok := d.cachedLabelID(name); ok && strings.TrimSpace(id) != "" {
-			ids = append(ids, id)
+	seenIDs := make(map[string]bool, len(requested))
+	appendID := func(id string) {
+		if strings.TrimSpace(id) == "" || seenIDs[id] {
+			return
+		}
+		seenIDs[id] = true
+		ids = append(ids, id)
+	}
+	for _, name := range normalizeNames(requested) {
+		id, found, err := d.resolveExistingLabelID(ctx, meta, name)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			appendID(id)
 			continue
 		}
-		matches := filterNamed(meta.Labels, func(candidate string) bool {
-			return strings.EqualFold(strings.TrimSpace(candidate), name)
-		})
-		if len(matches) > 1 {
-			return nil, fmt.Errorf("label %q ambíguo no time %s", name, d.team)
-		}
-		if len(matches) == 1 && strings.TrimSpace(matches[0].ID) != "" {
-			d.rememberLabel(matches[0].Name, matches[0].ID)
-			ids = append(ids, matches[0].ID)
-			continue
-		}
-		id, err := d.createLabel(ctx, meta.ID, name)
+		id, err = d.createLabel(ctx, meta.ID, name)
 		if err != nil {
 			return nil, err
 		}
 		d.rememberLabel(name, id)
-		ids = append(ids, id)
+		appendID(id)
 	}
 	return ids, nil
+}
+
+func (d *Driver) AddLabels(ctx context.Context, ref source.Ref, labels []string) error {
+	names := normalizeNames(labels)
+	if len(names) == 0 {
+		return nil
+	}
+	meta, err := d.resolveTeamMeta(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(names))
+	seenIDs := make(map[string]bool, len(names))
+	for _, name := range names {
+		id, found, err := d.resolveExistingLabelID(ctx, meta, name)
+		if err != nil {
+			return err
+		}
+		if !found {
+			id, err = d.createLabel(ctx, meta.ID, name)
+			if err != nil {
+				return err
+			}
+			d.rememberLabel(name, id)
+		}
+		if strings.TrimSpace(id) == "" || seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
+		ids = append(ids, id)
+	}
+	return d.updateIssueLabels(ctx, ref, "addedLabelIds", ids)
+}
+
+func (d *Driver) RemoveLabels(ctx context.Context, ref source.Ref, labels []string) error {
+	names := normalizeNames(labels)
+	if len(names) == 0 {
+		return nil
+	}
+	meta, err := d.resolveTeamMeta(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(names))
+	seenIDs := make(map[string]bool, len(names))
+	for _, name := range names {
+		id, found, err := d.resolveExistingLabelID(ctx, meta, name)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		if strings.TrimSpace(id) == "" || seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
+		ids = append(ids, id)
+	}
+	return d.updateIssueLabels(ctx, ref, "removedLabelIds", ids)
+}
+
+func (d *Driver) updateIssueLabels(ctx context.Context, ref source.Ref, field string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	id, err := d.issueID(ctx, ref)
+	if err != nil {
+		return err
+	}
+	mutation := addIssueLabelsMutation
+	if field == "removedLabelIds" {
+		mutation = removeIssueLabelsMutation
+	}
+	var data struct {
+		IssueUpdate struct {
+			Success bool `json:"success"`
+		} `json:"issueUpdate"`
+	}
+	if err := d.graphql(ctx, mutation, map[string]any{
+		"id":    id,
+		"input": map[string]any{field: ids},
+	}, &data); err != nil {
+		return err
+	}
+	if !data.IssueUpdate.Success {
+		return errors.New("linear: issueUpdate retornou success=false")
+	}
+	return nil
 }
 
 func (d *Driver) createLabel(ctx context.Context, teamID, name string) (string, error) {

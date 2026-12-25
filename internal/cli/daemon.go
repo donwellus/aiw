@@ -19,6 +19,7 @@ import (
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonevents"
+	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -164,6 +165,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			printConfigWarnings(cmd, cfg)
+			if err := cfg.ValidateEnvFile(); err != nil {
+				return err
+			}
 			resolvedDrainTimeout, drainOrigin := resolveDrainTimeout(
 				cmd.Flags().Changed("drain-timeout"), drainTimeout, cfg)
 			set, err := loadPromptSet(cmd, cfg, repoFlag)
@@ -288,20 +292,18 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				execWG.Wait()
 			}()
 
-			// Ticker dedicado da passagem periódica de delivery manual/delegated.
+			// Ticker dedicado da passagem periódica de delivery manual/delegated,
+			// incluindo a reconciliação de PR já mergeado em runs pausadas.
 			// Independente do --interval de varredura da fonte; `--once` e
 			// poll_interval: 0 não iniciam.
-			if pollInterval := cfg.Delivery.PollIntervalValue(); !once && pollInterval > 0 {
+			if pollInterval := cfg.Delivery.PollIntervalValue(); deliveryPollLoopEnabled(once, pollInterval) {
 				pollCtx, cancelPoll := context.WithCancel(ctx)
 				var pollWG sync.WaitGroup
 				pollWG.Add(1)
 				go func() {
 					defer pollWG.Done()
 					runDeliveryPollLoop(pollCtx, pollInterval, func() {
-						if drain.Draining() || pollCtx.Err() != nil {
-							return
-						}
-						n, err := control.EnqueueDeliveryPolls(pollCtx, cfg, store, ops, time.Now().UTC())
+						n, err := deliveryPollTick(pollCtx, cfg, store, ops, drain.Draining(), time.Now().UTC())
 						if err != nil {
 							fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: passagem de delivery: %v\n", err)
 							return
@@ -452,6 +454,15 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					case drainAborted:
 						pool.SetPaused(false)
 						fmt.Fprintln(logOut, "[daemon] draining cancelado; retomando")
+						if drainState.RequestID != "" {
+							if restartState, ok := daemonrestart.LoadState(cfg, drainState.RequestID); ok && restartState.Status == daemonrestart.StatusCanceled {
+								if resumed, resumeErr := control.ResumeDrainPaused(context.Background(), cfg, drainState.RequestID); resumeErr != nil {
+									fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: retomada seletiva de runs: %v\n", resumeErr)
+								} else if len(resumed.Runs) > 0 {
+									fmt.Fprintf(logOut, "[daemon] retomada seletiva: %d run(s) processada(s)\n", len(resumed.Runs))
+								}
+							}
+						}
 						continue
 					case drainCompleted:
 						drained = true
@@ -742,6 +753,22 @@ const (
 	drainForced
 )
 
+// deliveryPollLoopEnabled define se o loop de delivery é iniciado: `--once` e
+// delivery.poll_interval <= 0 desligam também a reconciliação de PR mergeado.
+func deliveryPollLoopEnabled(once bool, interval time.Duration) bool {
+	return !once && interval > 0
+}
+
+// deliveryPollTick executa um tick do loop de delivery respeitando drain/ctx e
+// delega o enfileiramento (passagem periódica + reconciliação de PR mergeado) a
+// EnqueueDeliveryPolls.
+func deliveryPollTick(ctx context.Context, cfg *config.Config, store *state.Store, ops *control.OperationStore, drainActive bool, now time.Time) (int, error) {
+	if drainActive || ctx.Err() != nil {
+		return 0, nil
+	}
+	return control.EnqueueDeliveryPolls(ctx, cfg, store, ops, now)
+}
+
 // runDeliveryPollLoop executa tick imediatamente e depois a cada interval até
 // o contexto ser cancelado. interval <= 0, tick nil ou contexto já encerrado
 // não iniciam o loop.
@@ -782,6 +809,11 @@ func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, cleanupWo
 		poolIdle := pool.Active() == 0
 		cleanupIdle := cleanupWorker.BeginDrain()
 		if poolIdle && cleanupIdle && executor.BeginDrain() {
+			if err := draining.CommitActive(dataDir); err != nil {
+				cleanupWorker.AbortDrain()
+				executor.AbortDrain()
+				return drainAborted
+			}
 			cleanupWorker.DiscardPending()
 			return drainCompleted
 		}

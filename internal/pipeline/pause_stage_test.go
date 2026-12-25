@@ -220,9 +220,14 @@ func TestReviewPauseBetweenParts(t *testing.T) {
 		probe := probeCalls(p)
 		sw := newPauseSwitch(t, kind, cfg, run.ID)
 		paused := pauseReview(t, p, sw, probe, "stage.review#2")
-		assertReviewProgress(t, paused, ReviewProgressState{Step: ReviewStepReview})
+		assertReviewProgress(t, paused, ReviewProgressState{Round: 0, Step: ReviewStepReview, Part: 2, Total: 5})
 		if got := probe.count("stage.review"); got != 2 {
 			t.Fatalf("partes revisadas com a pausa ligada = %d; esperado 2", got)
+		}
+		for _, event := range reviewEventsNamed(t, cfg, run.ID, "review.part.started") {
+			if event["round"] == float64(0) && event["part"] == float64(3) {
+				t.Fatalf("parte 3 não deveria ter started antes da retomada: %+v", event)
+			}
 		}
 		sw.off()
 		resumeToEnd(t, p, run.ID)

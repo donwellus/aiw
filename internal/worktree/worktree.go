@@ -408,7 +408,7 @@ func (w *Worktree) SyncBase(ctx context.Context, baseRef string) (BaseSyncResult
 		}
 		return result, alignErr
 	}
-	if err := w.CommitMerge(ctx); err != nil {
+	if err := w.CommitBaseMerge(ctx, target); err != nil {
 		rollbackErr := w.AbortMergeAndReset(ctx, oldHead)
 		commitErr := fmt.Errorf("commitando merge da base %s: %w", baseRef, err)
 		if rollbackErr != nil {
@@ -505,30 +505,6 @@ func (w *Worktree) Add(ctx context.Context, paths ...string) error {
 	}
 	args := append([]string{"add", "--"}, paths...)
 	_, err := git(ctx, w.Path, args...)
-	return err
-}
-
-func (w *Worktree) CommitMerge(ctx context.Context, conflictPaths ...string) error {
-	gitlinks, err := listIndexGitlinks(ctx, w.Path)
-	if err != nil {
-		return err
-	}
-	conflicts := normalizeConflictPaths(conflictPaths)
-	if _, err := git(ctx, w.Path, "add", "-A"); err != nil {
-		return err
-	}
-	if err := rejectDependencyPaths(ctx, w.Path); err != nil {
-		return err
-	}
-	for _, gl := range gitlinks {
-		if conflicts[normalizeGitPath(gl.Path)] {
-			continue
-		}
-		if _, err := git(ctx, w.Path, "update-index", "--add", "--cacheinfo", "160000", gl.SHA, gl.Path); err != nil {
-			return err
-		}
-	}
-	_, err = git(ctx, w.Path, "commit", "--no-gpg-sign", "--no-edit")
 	return err
 }
 
@@ -652,8 +628,42 @@ func (w *Worktree) Contains(ctx context.Context, ancestor string) (bool, error) 
 }
 
 func LockRepo(ctx context.Context, repo string) (func(), error) {
-	unlock := lockRepo(repo)
+	unlock, err := acquireRepoLock(ctx, repo, 0)
+	if err != nil {
+		return nil, err
+	}
 	fsUnlock, err := lockWorktreeFS(ctx, repo)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() {
+		fsUnlock()
+		unlock()
+	}, nil
+}
+
+// LockRepoWait adquire o lock do repositório respeitando o contexto e
+// desistindo após wait (<= 0 usa o comportamento de LockRepo sem timeout
+// próprio). É usado pelo caminho de base_update para converter contenção em
+// adiamento lock_busy em vez de esperar 60s.
+func LockRepoWait(ctx context.Context, repo string, wait time.Duration) (func(), error) {
+	acquireCtx := ctx
+	if acquireCtx == nil {
+		acquireCtx = context.Background()
+	}
+	var cancel context.CancelFunc
+	if wait > 0 {
+		if deadline, ok := acquireCtx.Deadline(); !ok || time.Until(deadline) > wait {
+			acquireCtx, cancel = context.WithTimeout(acquireCtx, wait)
+			defer cancel()
+		}
+	}
+	unlock, err := acquireRepoLock(acquireCtx, repo, wait)
+	if err != nil {
+		return nil, err
+	}
+	fsUnlock, err := lockWorktreeFS(acquireCtx, repo)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -1150,11 +1160,49 @@ func lockWorktreeFS(ctx context.Context, repo string) (func(), error) {
 	}
 }
 
+func acquireRepoLock(ctx context.Context, repo string, wait time.Duration) (func(), error) {
+	value, _ := repoLocks.LoadOrStore(repo, newRepoChannelLock())
+	lock := value.(*repoChannelLock)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if wait > 0 {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > wait {
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
+	}
+	if timer != nil {
+		defer timer.Stop()
+	}
+	select {
+	case <-lock.token:
+		return func() { lock.token <- struct{}{} }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timerC:
+		return nil, fmt.Errorf("timeout aguardando lock de repositório em %s", repo)
+	}
+}
+
+type repoChannelLock struct {
+	token chan struct{}
+}
+
+func newRepoChannelLock() *repoChannelLock {
+	lock := &repoChannelLock{token: make(chan struct{}, 1)}
+	lock.token <- struct{}{}
+	return lock
+}
+
 func lockRepo(repo string) func() {
-	value, _ := repoLocks.LoadOrStore(repo, &sync.Mutex{})
-	mutex := value.(*sync.Mutex)
-	mutex.Lock()
-	return mutex.Unlock
+	unlock, err := acquireRepoLock(context.Background(), repo, 0)
+	if err != nil {
+		return func() {}
+	}
+	return unlock
 }
 
 func addWithRetry(ctx context.Context, repo, branch, path, base string) error {

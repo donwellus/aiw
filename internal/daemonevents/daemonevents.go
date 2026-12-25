@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/telemetry"
 )
 
 const (
 	EventDraining       = "daemon.draining"
 	EventDrainTimeout   = "daemon.drain_timeout"
+	EventDrainCanceled  = "daemon.drain_canceled"
 	EventStopped        = "daemon.stopped"
 	EventStarted        = "daemon.started"
 	EventCleanupDone    = "cleanup.done"
@@ -52,7 +54,7 @@ func Append(cfg *config.Config, event Event) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(event)
+	data, err := jsonfile.Marshal(event)
 	if err != nil {
 		return err
 	}
@@ -61,7 +63,7 @@ func Append(cfg *config.Config, event Event) error {
 		return err
 	}
 	defer file.Close()
-	if _, err := file.Write(append(data, '\n')); err != nil {
+	if _, err := file.Write(data); err != nil {
 		return err
 	}
 	return nil
