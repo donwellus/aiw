@@ -145,7 +145,7 @@ func TestConfigEditStageMCPAbsentVsEmptyRoundtrip(t *testing.T) {
 
 func TestConfigEditStageMCPListParseSetArg(t *testing.T) {
 	cfg := writeConfigContent(t, t.TempDir(), stageEditConfig)
-	_, value, err := ParseSetArg(cfg, "stages.requirements.mcp= linear ")
+	_, _, err := ParseSetArg(cfg, "stages.requirements.mcp= linear ")
 	if err == nil {
 		t.Fatal("escalar único não deveria ser aceito como lista")
 	}
