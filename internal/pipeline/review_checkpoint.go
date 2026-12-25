@@ -32,6 +32,48 @@ type reviewCheckpointStore struct {
 	Entries []reviewCheckpoint `json:"entries"`
 }
 
+// ReviewCheckpointSummary expõe apenas rodada e arquivos de uma entrada de
+// checkpoint, sem o conteúdo revisado.
+type ReviewCheckpointSummary struct {
+	Round int      `json:"round"`
+	Files []string `json:"files,omitempty"`
+}
+
+// LoadReviewCheckpointSummaries lê a primeira cópia legível de
+// review-checkpoints.json (worktree, estacionada ou espelho da run) sem criar
+// nem remover arquivos. Ausência ou conteúdo inválido retorna nil.
+func LoadReviewCheckpointSummaries(run *RunState, runDir string) []ReviewCheckpointSummary {
+	if run == nil || strings.TrimSpace(run.Worktree) == "" {
+		return nil
+	}
+	paths := []string{reviewCheckpointsPath(run)}
+	if strings.TrimSpace(runDir) != "" {
+		paths = append(paths, parkedArtifactPath(runDir, ReviewCheckpointsFile), filepath.Join(runDir, ReviewCheckpointsFile))
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var loaded reviewCheckpointStore
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			continue
+		}
+		if loaded.Version != reviewCheckpointVersion && len(loaded.Entries) == 0 {
+			continue
+		}
+		summaries := make([]ReviewCheckpointSummary, 0, len(loaded.Entries))
+		for _, entry := range loaded.Entries {
+			summaries = append(summaries, ReviewCheckpointSummary{
+				Round: entry.Round,
+				Files: append([]string(nil), entry.Files...),
+			})
+		}
+		return summaries
+	}
+	return nil
+}
+
 func reviewCheckpointsPath(run *RunState) string {
 	return filepath.Join(run.Worktree, ".aiw-run", ReviewCheckpointsFile)
 }

@@ -34,10 +34,10 @@ func TestCanonicalToolLists(t *testing.T) {
 	if len(fileReadTools) != 3 {
 		t.Fatalf("fileReadTools = %d", len(fileReadTools))
 	}
-	if len(readOnlyTools) != 20 {
+	if len(readOnlyTools) != 21 {
 		t.Fatalf("readOnlyTools = %d", len(readOnlyTools))
 	}
-	if len(writeTools) != 25 {
+	if len(writeTools) != 26 {
 		t.Fatalf("writeTools = %d", len(writeTools))
 	}
 	seen := map[string]bool{}
@@ -53,10 +53,10 @@ func TestCanonicalToolLists(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	if len(allowRules()) != 23 {
+	if len(allowRules()) != 24 {
 		t.Fatalf("allowRules = %d", len(allowRules()))
 	}
-	if len(askRules()) != 25 {
+	if len(askRules()) != 26 {
 		t.Fatalf("askRules = %d", len(askRules()))
 	}
 	for _, rule := range askRules() {
@@ -110,8 +110,8 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 	if strings.Contains(rendered, "{{") {
 		t.Fatal("placeholder não renderizado")
 	}
-	if !strings.Contains(rendered, "<!-- aiw-coordinator: v8 -->") {
-		t.Fatal("marcador v8 ausente")
+	if !strings.Contains(rendered, "<!-- aiw-coordinator: v9 -->") {
+		t.Fatal("marcador v9 ausente")
 	}
 
 	for _, required := range []string{
@@ -129,6 +129,8 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		"mcp__aiw__answer",
 		"mcp__aiw__refine_preview",
 		"mcp__aiw__refine",
+		"mcp__aiw__scope_preview",
+		"mcp__aiw__scope_apply",
 		"mcp__aiw__sources",
 		"mcp__aiw__prepare_issue",
 		"mcp__aiw__create_issue",
@@ -171,6 +173,8 @@ func TestSkillFrontmatterAndBody(t *testing.T) {
 		"warnings",
 		"config_warnings",
 		"chave desconhecida",
+		"Emenda de escopo no review",
+		"scope_apply",
 	} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("corpo da skill sem %q", required)

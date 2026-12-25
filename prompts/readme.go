@@ -118,6 +118,7 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.ScopeClass |
 | prompts.Data.ScopeReason |
 | prompts.Data.ScopeShortcut |
+| prompts.Data.ScopeAmendments |
 | prompts.Data.DiffIndex |
 | prompts.Data.DiffTotalBytes |
 | prompts.Data.DiffLimitBytes |
@@ -153,6 +154,10 @@ Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
   Fora do atalho, essa linha é ignorada.
 
 ## Re-revisão no prompt review
+
+Emendas de escopo autorizadas por humano chegam em .ScopeAmendments
+(lista com Paths, Feedback e Round, em ordem) e são herdadas pela revisão por
+partes e por diferença; sem emendas a lista fica vazia.
 
 O prompt review recebe .ReviewMode com um destes valores:
 
