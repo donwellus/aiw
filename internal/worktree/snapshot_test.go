@@ -50,7 +50,7 @@ func viewWorktree(t *testing.T, dir string) worktreeView {
 		if err != nil {
 			return err
 		}
-		view.files[rel] = info.Mode().String() + "\n" + string(data)
+		view.files[rel] = (info.Mode() &^ 0o022).String() + "\n" + string(data)
 		return nil
 	})
 	if err != nil {
