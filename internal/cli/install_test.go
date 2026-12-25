@@ -57,8 +57,8 @@ func TestInstallOpencodeFirstRunOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(agent), "<!-- aiw-coordinator: v16 -->") {
-		t.Fatal("marcador v16 ausente no agente")
+	if !strings.Contains(string(agent), "<!-- aiw-coordinator: v17 -->") {
+		t.Fatal("marcador v17 ausente no agente")
 	}
 }
 
@@ -330,7 +330,7 @@ func TestInstallForceReplacesDivergentFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(agent), "<!-- aiw-coordinator: v16 -->") {
+	if !strings.Contains(string(agent), "<!-- aiw-coordinator: v17 -->") {
 		t.Fatal("agente não foi substituído com --force")
 	}
 	for _, path := range paths[1:] {
