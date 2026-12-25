@@ -38,11 +38,20 @@ type ExternalReviewState struct {
 	LastFeedbackAt time.Time `json:"last_feedback_at,omitempty"`
 	ConflictPath   string    `json:"conflict_path,omitempty"`
 
+	// AnalysisSeq numera toda análise do corretor externo (normal ou triagem)
+	// nos artefatos external-review(-feedback)-round-N.md e no ExternalRound.
+	// Rounds continua contando somente rodadas de correção (max_fix_rounds).
+	AnalysisSeq int `json:"analysis_seq,omitempty"`
+
+	// NoProgress conta, por ID de feedback, análises NO_ACTION sem desfecho
+	// reconhecido para aquele item. O teto efetivo é max_fix_rounds.
+	NoProgress map[string]int `json:"no_progress,omitempty"`
+
 	// PendingDecision lista os itens de feedback que aguardam decisão humana
-	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas ou rodada seguinte sem
-	// desfecho para eles). Enquanto só houver itens daqui na fila, a passagem
-	// periódica não os reanalisa e a entrega fica pendente. O que já foi tratado
-	// continua definido por Processed.
+	// (CONFLICT/NEEDS_CLARIFICATION, limite de rodadas, rodada seguinte sem
+	// desfecho ou itens retidos pelo teto de NoProgress). Enquanto só houver
+	// itens daqui na fila, a passagem periódica não os reanalisa e a entrega
+	// fica pendente. O que já foi tratado continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
 }
 
