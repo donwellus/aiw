@@ -17,6 +17,10 @@ func TestPreviewAndPrepareRefineClearReviewProgressAndCheckpoints(t *testing.T) 
 		Step:     pipeline.ReviewStepCorrect,
 		Blockers: []string{"BLOCKING: arquivo: corrigir"},
 	}
+	run.ReviewPending = &pipeline.ReviewPendingState{
+		Blockers: []pipeline.ReviewPendingBlocker{{ID: "b1", Text: "BLOCKING: arquivo: falta dado", Status: pipeline.ReviewBlockerStatusPending}},
+		Evidence: []pipeline.ReviewEvidenceRecord{{ID: "ev-1", BlockerIDs: []string{"b1"}, Author: "ana", Content: "dado", Bytes: 4}},
+	}
 	run.Stages[indexOfStage("review")].Rounds = 2
 	if err := pipeline.SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
@@ -99,6 +103,9 @@ func TestPreviewAndPrepareRefineClearReviewProgressAndCheckpoints(t *testing.T) 
 	if prepared.ReviewProgress != nil {
 		t.Fatalf("PrepareRefine não limpou ReviewProgress: %+v", prepared.ReviewProgress)
 	}
+	if prepared.ReviewPending != nil {
+		t.Fatalf("PrepareRefine não limpou ReviewPending: %+v", prepared.ReviewPending)
+	}
 	if got := prepared.Stages[indexOfStage("review")].Rounds; got != 0 {
 		t.Fatalf("Rounds do review = %d; esperado 0", got)
 	}
@@ -138,5 +145,8 @@ func TestPreviewAndPrepareRefineClearReviewProgressAndCheckpoints(t *testing.T) 
 	}
 	if reloaded.ReviewProgress != nil {
 		t.Fatalf("run.json recarregado ainda tem ReviewProgress: %+v", reloaded.ReviewProgress)
+	}
+	if reloaded.ReviewPending != nil {
+		t.Fatalf("run.json recarregado ainda tem ReviewPending: %+v", reloaded.ReviewPending)
 	}
 }

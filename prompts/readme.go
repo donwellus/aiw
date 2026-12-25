@@ -130,6 +130,11 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.TestLogTruncated |
 | prompts.Data.TestLogShownBytes |
 | prompts.Data.TestLogTotalBytes |
+| prompts.Data.ReviewEvidence |
+| prompts.Data.ReviewEvidenceShownBytes |
+| prompts.Data.ReviewEvidenceTotalBytes |
+| prompts.Data.ReviewEvidenceTruncated |
+| prompts.Data.ReviewEvidenceOmittedBytes |
 
 Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
 .Task.Description e .Task.ExternalID.

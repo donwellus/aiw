@@ -2,6 +2,9 @@
 
 - Status: aceito
 - Data: 2026-11-24
+- Atualizado por: ADR 068 (pendência humana, registro de evidência e revisão
+  pós-evidência; o limite de `max_review_rounds` legado permanece para
+  bloqueios corrigíveis sem evidência)
 
 ## Contexto
 

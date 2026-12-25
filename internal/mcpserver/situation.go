@@ -72,6 +72,7 @@ type situationTask struct {
 	Stage                    string                         `json:"stage,omitempty"`
 	Delivery                 string                         `json:"delivery,omitempty"`
 	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
+	ReviewPending            *pipeline.ReviewPendingState   `json:"review_pending,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
 	BaseCommit               string                         `json:"base_commit,omitempty"`
 	BaseBranch               string                         `json:"base_branch,omitempty"`
@@ -335,6 +336,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
 				result.ReviewProgress = &progress
 			}
+			if run.ReviewPending != nil && len(run.ReviewPending.Blockers) > 0 {
+				result.ReviewPending = run.ReviewPending
+			}
 			if result.Network == nil {
 				result.Network = run.Network
 			}
@@ -380,6 +384,11 @@ func pausedReason(cfg *config.Config, run *pipeline.RunState) string {
 	marker := filepath.Join(cfg.DataDir(), "runs", run.ID, pipeline.PauseMarker)
 	if _, err := os.Stat(marker); err == nil {
 		return "pausa manual solicitada"
+	}
+	if run.ReviewPending != nil && len(run.ReviewPending.Blockers) > 0 {
+		if summary := pipeline.ReviewPendingSummary(run); strings.TrimSpace(summary) != "" {
+			return summary
+		}
 	}
 	if gate := escalatedGate(run); gate != "" {
 		if gate == "size" {
