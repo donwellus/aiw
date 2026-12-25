@@ -3,6 +3,7 @@ package pipeline
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,15 +15,20 @@ import (
 )
 
 type StageState struct {
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Engine    string    `json:"engine,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	CostUSD   float64   `json:"cost_usd,omitempty"`
-	Rounds    int       `json:"rounds,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-	EndedAt   time.Time `json:"ended_at,omitempty"`
+	Name           string    `json:"name"`
+	Status         string    `json:"status"`
+	Engine         string    `json:"engine,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Agent          string    `json:"agent,omitempty"`
+	Profile        string    `json:"profile,omitempty"`
+	MCP            []string  `json:"mcp,omitempty"`
+	MCPRestricted  bool      `json:"mcp_restricted,omitempty"`
+	MCPUnavailable []string  `json:"mcp_unavailable,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	CostUSD        float64   `json:"cost_usd,omitempty"`
+	Rounds         int       `json:"rounds,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	EndedAt        time.Time `json:"ended_at,omitempty"`
 }
 
 // ExternalReviewDecision registra a decisão humana por item de feedback
@@ -221,53 +227,56 @@ const (
 type ReviewProgressState struct {
 	Round    int      `json:"round"`
 	Step     string   `json:"step"`
+	Part     int      `json:"part,omitempty"`
+	Total    int      `json:"total,omitempty"`
 	Blockers []string `json:"blockers,omitempty"`
 }
 
 type RunState struct {
-	ID                 string               `json:"id"`
-	Task               source.Task          `json:"task"`
-	Source             string               `json:"source"`
-	Ref                source.Ref           `json:"ref"`
-	Repo               string               `json:"repo"`
-	Worktree           string               `json:"worktree"`
-	Branch             string               `json:"branch"`
-	BaseCommit         string               `json:"base_commit"`
-	BaseBranch         string               `json:"base_branch,omitempty"`
-	CodebaseRemote     string               `json:"codebase_remote,omitempty"`
-	CodebaseProvider   string               `json:"codebase_provider,omitempty"`
-	CodebaseWarnings   []string             `json:"codebase_warnings,omitempty"`
-	DeliveryMode       string               `json:"delivery_mode,omitempty"`
-	Status             string               `json:"status"`
-	Stage              string               `json:"stage"`
-	EngineOverride     string               `json:"engine_override,omitempty"`
-	CreatePR           bool                 `json:"create_pr,omitempty"`
-	Stages             []StageState         `json:"stages"`
-	Gates              map[string]string    `json:"gates"`
-	Usage              engine.Usage         `json:"usage"`
-	Artifacts          map[string]string    `json:"artifacts"`
-	PRURL              string               `json:"pr_url,omitempty"`
-	PRMerged           bool                 `json:"pr_merged,omitempty"`
-	MergedAt           time.Time            `json:"merged_at,omitempty"`
-	PRJSONRetry        *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
-	BaseSync           *BaseSyncState       `json:"base_sync,omitempty"`
-	BranchSync         *BranchSyncState     `json:"branch_sync,omitempty"`
-	Delivery           *DeliveryState       `json:"delivery,omitempty"`
-	DeliverySize       *DeliverySizeState   `json:"delivery_size,omitempty"`
-	ExternalReview     *ExternalReviewState `json:"external_review,omitempty"`
-	CIFix              *CIFixState          `json:"ci_fix,omitempty"`
-	ReviewProgress     *ReviewProgressState `json:"review_progress,omitempty"`
-	Conflict           *ConflictState       `json:"conflict,omitempty"`
-	Network            *NetworkState        `json:"network,omitempty"`
-	StackParent        *StackParentState    `json:"stack_parent,omitempty"`
-	Stacked            bool                 `json:"stacked,omitempty"`
-	StackRetargetBase  string               `json:"stack_retarget_base,omitempty"`
-	StackSyncPending   bool                 `json:"stack_sync_pending,omitempty"`
-	StackResumePending bool                 `json:"stack_resume_pending,omitempty"`
-	StackMismerged     bool                 `json:"stack_mismerged,omitempty"`
-	Error              string               `json:"error,omitempty"`
-	CreatedAt          time.Time            `json:"created_at"`
-	UpdatedAt          time.Time            `json:"updated_at"`
+	ID                  string               `json:"id"`
+	Task                source.Task          `json:"task"`
+	Source              string               `json:"source"`
+	Ref                 source.Ref           `json:"ref"`
+	Repo                string               `json:"repo"`
+	Worktree            string               `json:"worktree"`
+	Branch              string               `json:"branch"`
+	BaseCommit          string               `json:"base_commit"`
+	BaseBranch          string               `json:"base_branch,omitempty"`
+	CodebaseRemote      string               `json:"codebase_remote,omitempty"`
+	CodebaseProvider    string               `json:"codebase_provider,omitempty"`
+	CodebaseWarnings    []string             `json:"codebase_warnings,omitempty"`
+	DeliveryMode        string               `json:"delivery_mode,omitempty"`
+	Status              string               `json:"status"`
+	Stage               string               `json:"stage"`
+	EngineOverride      string               `json:"engine_override,omitempty"`
+	CreatePR            bool                 `json:"create_pr,omitempty"`
+	Stages              []StageState         `json:"stages"`
+	Gates               map[string]string    `json:"gates"`
+	Usage               engine.Usage         `json:"usage"`
+	Artifacts           map[string]string    `json:"artifacts"`
+	PRURL               string               `json:"pr_url,omitempty"`
+	PRMerged            bool                 `json:"pr_merged,omitempty"`
+	MergedAt            time.Time            `json:"merged_at,omitempty"`
+	PRJSONRetry         *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
+	BaseSync            *BaseSyncState       `json:"base_sync,omitempty"`
+	BranchSync          *BranchSyncState     `json:"branch_sync,omitempty"`
+	Delivery            *DeliveryState       `json:"delivery,omitempty"`
+	DeliverySize        *DeliverySizeState   `json:"delivery_size,omitempty"`
+	ExternalReview      *ExternalReviewState `json:"external_review,omitempty"`
+	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
+	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
+	Conflict            *ConflictState       `json:"conflict,omitempty"`
+	Network             *NetworkState        `json:"network,omitempty"`
+	StackParent         *StackParentState    `json:"stack_parent,omitempty"`
+	Stacked             bool                 `json:"stacked,omitempty"`
+	StackRetargetBase   string               `json:"stack_retarget_base,omitempty"`
+	StackSyncPending    bool                 `json:"stack_sync_pending,omitempty"`
+	StackResumePending  bool                 `json:"stack_resume_pending,omitempty"`
+	StackMismerged      bool                 `json:"stack_mismerged,omitempty"`
+	DrainPauseRequestID string               `json:"drain_pause_request_id,omitempty"`
+	Error               string               `json:"error,omitempty"`
+	CreatedAt           time.Time            `json:"created_at"`
+	UpdatedAt           time.Time            `json:"updated_at"`
 }
 
 var stageOrder = []string{"intake", "requirements", "architect", "implement", "test", "review", "deliver"}
@@ -302,51 +311,78 @@ func newRunState(id string, task *source.Task, ref source.Ref, sourceName, repo 
 	}
 }
 
-func normalizedReviewProgress(run *RunState) ReviewProgressState {
-	if run == nil || run.ReviewProgress == nil {
+func normalizeReviewProgressState(progress *ReviewProgressState) ReviewProgressState {
+	if progress == nil {
 		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
 	}
-	progress := ReviewProgressState{
-		Round:    run.ReviewProgress.Round,
-		Step:     run.ReviewProgress.Step,
-		Blockers: append([]string(nil), run.ReviewProgress.Blockers...),
+	normalized := ReviewProgressState{
+		Round:    progress.Round,
+		Step:     progress.Step,
+		Part:     progress.Part,
+		Total:    progress.Total,
+		Blockers: append([]string(nil), progress.Blockers...),
 	}
-	if progress.Round < 0 {
-		progress.Round = 0
+	if normalized.Round < 0 {
+		normalized.Round = 0
 	}
-	switch progress.Step {
+	switch normalized.Step {
 	case ReviewStepReview, ReviewStepCorrect, ReviewStepTests:
 	default:
-		progress.Step = ReviewStepReview
+		normalized.Step = ReviewStepReview
 	}
-	if progress.Step != ReviewStepReview && progress.Round < 1 {
+	if normalized.Step != ReviewStepReview {
+		normalized.Part = 0
+		normalized.Total = 0
+	}
+	if normalized.Part < 1 || normalized.Total < 1 {
+		normalized.Part = 0
+		normalized.Total = 0
+	}
+	if normalized.Step != ReviewStepReview && normalized.Round < 1 {
 		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
 	}
-	if len(progress.Blockers) == 0 {
-		progress.Blockers = nil
+	if len(normalized.Blockers) == 0 {
+		normalized.Blockers = nil
 	}
-	return progress
+	return normalized
 }
 
-func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, blockers []string) {
-	if round < 0 {
-		round = 0
+func normalizedReviewProgress(run *RunState) ReviewProgressState {
+	if run == nil {
+		return normalizeReviewProgressState(nil)
 	}
-	switch step {
-	case ReviewStepReview, ReviewStepCorrect, ReviewStepTests:
+	return normalizeReviewProgressState(run.ReviewProgress)
+}
+
+// ReviewStageLabel formata o rótulo exibido para runs no estágio review.
+// O chamador deve consultá-lo apenas quando o estágio for review.
+func ReviewStageLabel(progress *ReviewProgressState) string {
+	normalized := normalizeReviewProgressState(progress)
+	switch normalized.Step {
+	case ReviewStepCorrect:
+		return fmt.Sprintf("review#%d:fixing", normalized.Round)
+	case ReviewStepTests:
+		return fmt.Sprintf("review#%d:testing", normalized.Round)
 	default:
-		step = ReviewStepReview
+		label := fmt.Sprintf("review#%d", normalized.Round+1)
+		if normalized.Part >= 1 && normalized.Total >= 1 {
+			label += fmt.Sprintf(":%d/%d", normalized.Part, normalized.Total)
+		}
+		return label
 	}
-	if step != ReviewStepReview && round < 1 {
-		round = 0
-		step = ReviewStepReview
-	}
-	run.ReviewProgress = &ReviewProgressState{Round: round, Step: step}
-	if len(blockers) > 0 {
-		run.ReviewProgress.Blockers = append([]string(nil), blockers...)
-	}
+}
+
+func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, part, total int, blockers []string) {
+	normalized := normalizeReviewProgressState(&ReviewProgressState{
+		Round:    round,
+		Step:     step,
+		Part:     part,
+		Total:    total,
+		Blockers: blockers,
+	})
+	run.ReviewProgress = &normalized
 	if st != nil {
-		st.Rounds = round
+		st.Rounds = normalized.Round
 	}
 	p.save(run, p.runDir(run))
 }

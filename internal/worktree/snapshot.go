@@ -58,6 +58,46 @@ func (w *Worktree) Snapshot(ctx context.Context) (*Snapshot, error) {
 	return s, nil
 }
 
+// ContentTree devolve a árvore git do conteúdo atual do worktree, excluindo
+// .aiw-run e caminhos ignorados, sem alterar HEAD, branch, índice real ou
+// arquivos.
+func (w *Worktree) ContentTree(ctx context.Context) (string, error) {
+	ignored, err := ignoredPaths(ctx, w.Path)
+	if err != nil {
+		return "", err
+	}
+	var tree string
+	err = w.withContentIndex(ctx, ignored, func(_ []string, result string) error {
+		tree = result
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return tree, nil
+}
+
+// DiffTrees produz o diff entre duas árvores git, incluindo criação,
+// modificação e remoção, sem tocar índice, HEAD, branch ou worktree.
+func (w *Worktree) DiffTrees(ctx context.Context, fromTree, toTree string) (string, error) {
+	fromTree = strings.TrimSpace(fromTree)
+	toTree = strings.TrimSpace(toTree)
+	if fromTree == "" || toTree == "" {
+		return "", errors.New("diff entre árvores exige duas árvores")
+	}
+	return git(ctx, w.Path, "diff", "--no-color", "--no-ext-diff", "--no-renames", fromTree, toTree)
+}
+
+// HasTree informa se a árvore git existe no repositório.
+func (w *Worktree) HasTree(ctx context.Context, tree string) bool {
+	tree = strings.TrimSpace(tree)
+	if tree == "" {
+		return false
+	}
+	_, _, err := gitOutput(ctx, w.Path, "cat-file", "-e", tree+"^{tree}")
+	return err == nil
+}
+
 // RestoreSnapshot devolve HEAD, índice e conteúdo ao estado do snapshot e
 // confere o resultado. Só reescreve arquivos que mudaram desde então.
 func (w *Worktree) RestoreSnapshot(ctx context.Context, s *Snapshot) error {

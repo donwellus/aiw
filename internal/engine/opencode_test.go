@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -289,6 +292,139 @@ func TestOpencodeRunPricingAndModel(t *testing.T) {
 	})
 }
 
+func TestOpencodeRunSetsOpencodeConfigAndHidesMCPSecrets(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), ".aiw")
+	argsPath := filepath.Join(dir, "args.txt")
+	envPath := filepath.Join(dir, "env.txt")
+	configOutPath := filepath.Join(dir, "opencode-config.txt")
+	const headerSecret = "header-sentinel-opencode-1"
+	const envSecret = "env-sentinel-opencode-2"
+
+	var logs bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(original)
+
+	script := filepath.Join(dir, "opencode-fake.sh")
+	body := `#!/bin/sh
+printf '%s\n' "$@" > "$OPENCODE_ARGS_FILE"
+env > "$OPENCODE_ENV_FILE"
+printf '%s' "$OPENCODE_CONFIG" > "$OPENCODE_CONFIG_OUT"
+printf '%s\n' '{"type":"step_finish","part":{"type":"step-finish","cost":0.001,"tokens":{"input":10,"output":5}}}'
+printf '%s\n' '{"type":"text","text":"ok"}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.EngineConfig{
+		Driver: "opencode",
+		Bin:    script,
+		MCP: map[string]config.MCPServerConfig{
+			"remote": {
+				URL:     "https://mcp.example.test/mcp",
+				Headers: map[string]string{"Authorization": "Bearer " + headerSecret},
+			},
+			"local": {
+				Command:     []string{"helper", "--serve"},
+				Cwd:         t.TempDir(),
+				Environment: map[string]string{"API_KEY": envSecret},
+			},
+		},
+	}
+	eng, err := NewOpencode("opencode", cfg, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expectedConfigPath := filepath.Join(dataDir, "mcp", "opencode-opencode.json")
+	if !strings.HasSuffix(expectedConfigPath, filepath.Join(".aiw", "mcp", "opencode-opencode.json")) {
+		t.Fatalf("caminho MCP inesperado: %s", expectedConfigPath)
+	}
+	assertMCPPermissions(t, expectedConfigPath)
+	mcpData, err := os.ReadFile(expectedConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{headerSecret, envSecret} {
+		if !strings.Contains(string(mcpData), secret) {
+			t.Fatalf("segredo MCP ausente do arquivo %s: %s", expectedConfigPath, mcpData)
+		}
+	}
+	var open struct {
+		Permissions []struct {
+			Action string `json:"action"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(mcpData, &open); err != nil {
+		t.Fatal(err)
+	}
+	actions := map[string]bool{}
+	for _, permission := range open.Permissions {
+		actions[permission.Action] = true
+	}
+	for _, want := range []string{"remote_*", "local_*"} {
+		if !actions[want] {
+			t.Fatalf("permissão %q ausente em %s", want, mcpData)
+		}
+	}
+
+	res, err := eng.Run(context.Background(), Request{
+		Stage:   "implement",
+		Prompt:  "prompt-opencode-mcp-sentinels",
+		Workdir: t.TempDir(),
+		Env: []string{
+			"OPENCODE_ARGS_FILE=" + argsPath,
+			"OPENCODE_ENV_FILE=" + envPath,
+			"OPENCODE_CONFIG_OUT=" + configOutPath,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	configData, err := os.ReadFile(configOutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(configData)); got != expectedConfigPath {
+		t.Fatalf("OPENCODE_CONFIG = %q, esperado %q", got, expectedConfigPath)
+	}
+	argsData, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsData), "prompt-opencode-mcp-sentinels") {
+		t.Fatalf("prompt ausente do argv capturado: %s", argsData)
+	}
+	envData, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(envData), "OPENCODE_CONFIG="+expectedConfigPath) {
+		t.Fatalf("OPENCODE_CONFIG ausente do ambiente do processo: %s", envData)
+	}
+
+	checks := []struct {
+		label string
+		value string
+	}{
+		{"argv", string(argsData)},
+		{"env", string(envData)},
+		{"Result.Command", res.Command},
+		{"Result.Output", res.Output},
+		{"Result.Raw/eventos", string(res.Raw)},
+		{"Result.SessionID", res.SessionID},
+		{"Result.Model", res.Model},
+		{"Result.ModelVariant", res.ModelVariant},
+		{"logs", logs.String()},
+	}
+	for _, check := range checks {
+		assertMCPSecretAbsent(t, check.label, check.value, headerSecret, envSecret)
+	}
+}
+
 func TestOpencodeRunUsesWorkdirWithoutDirFlag(t *testing.T) {
 	dir := t.TempDir()
 	workdir := filepath.Join(dir, "worktree")
@@ -339,7 +475,17 @@ func TestOpencodeRunUsesWorkdirWithoutDirFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(cwdData)); got != workdir {
+	got := strings.TrimSpace(string(cwdData))
+	want := workdir
+	// Em macOS /var é symlink para /private/var; o pwd do shell devolve o caminho
+	// canônico, então comparamos os dois lados resolvidos.
+	if resolved, err := filepath.EvalSymlinks(want); err == nil {
+		want = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(got); err == nil {
+		got = resolved
+	}
+	if got != want {
 		t.Fatalf("cwd = %q; esperado %q", got, workdir)
 	}
 }

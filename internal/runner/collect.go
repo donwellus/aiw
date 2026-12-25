@@ -166,11 +166,9 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			})
 			continue
 		}
-		if !force {
-			if outcome, skip := r.Check(task, false); skip {
-				skips = append(skips, outcome)
-				continue
-			}
+		if outcome, skip := r.Check(task, force); skip {
+			skips = append(skips, outcome)
+			continue
 		}
 		if authorizer, ok := src.(source.Authorizer); ok && authorizer.CollectionPolicyEnabled() {
 			decision, authErr := authorizer.Authorize(ctx, task)

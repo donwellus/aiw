@@ -260,6 +260,7 @@ func (p *Pipeline) Run(ctx context.Context, task *source.Task, ref source.Ref, r
 	}
 	wt, err := worktree.CreateWithBranch(ctx, resolved.Path, p.Cfg.DataDir(), runID, baseRef, branch)
 	if err != nil {
+		run.DrainPauseRequestID = ""
 		run.Status = "failed"
 		run.Error = err.Error()
 		if saveErr := saveRun(run, dir); saveErr != nil {
@@ -298,6 +299,7 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if err != nil {
 		return nil, fmt.Errorf("carregando run %s: %w", runID, err)
 	}
+	run.DrainPauseRequestID = ""
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
@@ -379,6 +381,7 @@ func (p *Pipeline) resumeWithoutWorktree(ctx context.Context, run *RunState, opt
 		if _, err := p.recordPRMerged(ctx, run, status); err != nil {
 			return nil, err
 		}
+		run.DrainPauseRequestID = ""
 		run.Status = "running"
 		run.Error = ""
 		p.save(run, dir)
@@ -449,13 +452,23 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			return p.result(run, summary), netErr
 		}
 		if errors.Is(runErr, ErrPauseRequested) {
+			run.DrainPauseRequestID = ""
+			var pauseErr *PauseRequestedError
+			if errors.As(runErr, &pauseErr) {
+				run.DrainPauseRequestID = pauseErr.DrainRequestID
+			}
 			run.Status = "paused"
 			run.Error = ""
 			p.save(run, dir)
-			appendEvent(dir, "run.pause_requested", map[string]any{"stage": run.Stage})
+			meta := map[string]any{"stage": run.Stage}
+			if run.DrainPauseRequestID != "" {
+				meta["drain_request_id"] = run.DrainPauseRequestID
+			}
+			appendEvent(dir, "run.pause_requested", meta)
 			return p.result(run, "pausada"), runErr
 		}
 		if errors.Is(runErr, ErrPaused) || errors.Is(runErr, ErrDeliveryPending) {
+			run.DrainPauseRequestID = ""
 			run.Status = "paused"
 			run.Error = ""
 			if errors.Is(runErr, ErrDeliveryPending) {
@@ -472,6 +485,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		}
 		if errors.Is(runErr, ErrNeedsInput) {
 			alreadyNeedsInput := run.Status == "needs_input"
+			run.DrainPauseRequestID = ""
 			run.Status = "needs_input"
 			if !alreadyNeedsInput || strings.TrimSpace(run.Error) == "" {
 				run.Error = runErr.Error()
@@ -483,12 +497,14 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			return p.result(run, "aguardando input"), runErr
 		}
 		if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			run.DrainPauseRequestID = ""
 			run.Status = "canceled"
 			run.Error = runErr.Error()
 			p.save(run, dir)
 			appendEvent(dir, "run.canceled", map[string]any{"stage": run.Stage})
 			return p.result(run, "cancelada"), runErr
 		}
+		run.DrainPauseRequestID = ""
 		run.Status = "failed"
 		run.Error = runErr.Error()
 		if err := saveRun(run, dir); err != nil {
@@ -499,6 +515,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		return p.result(run, "falhou"), runErr
 	}
 
+	run.DrainPauseRequestID = ""
 	run.Stage = "done"
 	if run.Delivery != nil {
 		run.Delivery.NextPollAt = time.Time{}
@@ -1610,7 +1627,7 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 	for {
 		switch step {
 		case ReviewStepReview:
-			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+			p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
 			blocking = nil
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
@@ -1621,12 +1638,12 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			}
 			blocking = parseBlocking(review)
 			if len(blocking) == 0 {
-				p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+				p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
 				return nil
 			}
 			if round >= maxRounds {
 				writeBlockers(blocking)
-				p.persistReviewProgress(run, st, round, ReviewStepReview, blocking)
+				p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: revisão ainda com %d bloqueio(s) após %d rodada(s)", ErrPaused, len(blocking), round)
 			}
@@ -1636,10 +1653,10 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 				st.Rounds = round
 			}
 			appendEvent(p.runDir(run), "review.blocking", map[string]any{"round": round, "blocking": blocking})
-			p.persistReviewProgress(run, st, round, step, blocking)
+			p.persistReviewProgress(run, st, round, step, 0, 0, blocking)
 		case ReviewStepCorrect:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
-			p.persistReviewProgress(run, st, round, ReviewStepCorrect, blocking)
+			p.persistReviewProgress(run, st, round, ReviewStepCorrect, 0, 0, blocking)
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
@@ -1647,10 +1664,10 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 				return err
 			}
 			step = ReviewStepTests
-			p.persistReviewProgress(run, st, round, step, blocking)
+			p.persistReviewProgress(run, st, round, step, 0, 0, blocking)
 		case ReviewStepTests:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
-			p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+			p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
@@ -1667,11 +1684,11 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			if !ok {
 				message := "testes falharam após a correção da revisão"
 				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## Testes\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
-				p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+				p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: %s", ErrPaused, message)
 			}
-			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+			p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
 			blocking = nil
 			if _, err := p.snapshotDiff(run); err != nil {
 				return err
@@ -1718,25 +1735,47 @@ func (p *Pipeline) correctWithFeedback(ctx context.Context, run *RunState, trace
 	return nil
 }
 
+func reviewPartResult(content string) (string, int) {
+	blockers := parseBlocking(content)
+	if len(blockers) == 0 {
+		return "approved", 0
+	}
+	return "blocked", len(blockers)
+}
+
 func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry.Trace, testLog string, round int, budget float64) (string, error) {
 	diff := p.readWork(run, "diff.patch")
 	limit := p.Cfg.Defaults.ReviewMaxDiffBytesValue()
 	files := sortDiffFiles(parseDiffFiles(diff))
 	engineName, model := p.engineFor(run, "review")
 
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	currentTree, err := wt.ContentTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	decision := p.decideReviewMode(ctx, run, round, currentTree)
+	p.emitReviewModeEvent(run, round, decision)
+	previousReview := p.previousReviewPath(run, round)
+
 	baseData := func() prompts.Data {
-		data := p.promptData(run)
-		applyReviewTestLog(&data, testLog)
-		data.ReviewRound = round
-		if round > 0 {
-			data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
-		}
-		data.DiffTotalBytes = len(diff)
-		data.DiffLimitBytes = limit
-		return data
+		return p.reviewBaseData(run, testLog, round, len(diff), limit, decision, previousReview)
+	}
+	persistReview := func() {
+		p.persistReviewState(run, p.reviewStateFor(run, round, currentTree, decision, files))
+	}
+
+	if decision.Mode == ReviewModeDifference {
+		return p.runReviewDifference(ctx, run, trace, round, limit, diff, files, currentTree, decision, previousReview, testLog, engineName, model, budget)
 	}
 
 	if len(diff) <= limit {
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, 1, 1, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  1,
+			"total": 1,
+		})
 		data := baseData()
 		data.Diff = diff
 		data.DiffOmitted = false
@@ -1773,6 +1812,15 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		p.writeWork(run, "review.md", final)
 		p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 		p.mirror(run)
+		result, blockers := reviewPartResult(final)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     1,
+			"total":    1,
+			"result":   result,
+			"blockers": blockers,
+		})
+		persistReview()
 		return final, nil
 	}
 
@@ -1780,6 +1828,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	if len(files) == 0 || len(parts) == 0 {
 		return "", errors.New("diff acima do limite sem seções de arquivo parseáveis para revisão por partes")
 	}
+	total := len(parts)
 	index := formatDiffIndex(files)
 	rawByPath := diffRawSectionsByPath(diff)
 	store := p.loadReviewCheckpoints(run)
@@ -1787,31 +1836,49 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	for _, part := range parts {
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
-		hash := reviewPartDigest(rawByPath, filesSorted)
-		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+		hash := reviewPartDigest(rawByPath, filesSorted, ReviewModeComplete, "")
 		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
+			p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
+			appendEvent(p.runDir(run), "review.part.started", map[string]any{
+				"round": round,
+				"part":  part.Number,
+				"total": total,
+			})
 			p.writeWork(run, partName, content)
 			appendEvent(p.runDir(run), "review.part.reused", map[string]any{
 				"round": round,
 				"part":  part.Number,
-				"total": len(parts),
+				"total": total,
 				"files": append([]string(nil), filesSorted...),
 				"hash":  hash,
 			})
 			partContents = append(partContents, content)
 			p.mirror(run)
-			p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+			result, blockers := reviewPartResult(content)
+			appendEvent(p.runDir(run), "review.part.done", map[string]any{
+				"round":    round,
+				"part":     part.Number,
+				"total":    total,
+				"result":   result,
+				"blockers": blockers,
+			})
 			continue
 		}
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return "", err
 		}
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  part.Number,
+			"total": total,
+		})
 		data := baseData()
 		data.Diff = ""
 		data.DiffOmitted = true
 		data.DiffIndex = index
 		data.ReviewPartNumber = part.Number
-		data.ReviewPartTotal = len(parts)
+		data.ReviewPartTotal = total
 		data.ReviewPartFiles = append([]string(nil), part.Files...)
 		data.ReviewPath = p.workArtifact(run, partName)
 		prompt, err := p.renderPrompt(run, "review", data)
@@ -1836,7 +1903,14 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		}
 		partContents = append(partContents, content)
 		p.mirror(run)
-		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+		result, blockers := reviewPartResult(content)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     part.Number,
+			"total":    total,
+			"result":   result,
+			"blockers": blockers,
+		})
 	}
 
 	partBlockers := make([]reviewPartBlockers, 0, len(parts))
@@ -1856,6 +1930,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	p.writeWork(run, "review.md", final)
 	p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 	p.mirror(run)
+	persistReview()
 	return final, nil
 }
 
@@ -2722,6 +2797,57 @@ func (p *Pipeline) callEngine(ctx context.Context, run *RunState, trace telemetr
 	return p.callEngineNamed(ctx, run, trace, stage, stage, engineName, model, prompt, budget)
 }
 
+type stageExecution struct {
+	Agent       string
+	Profile     string
+	MCP         []string
+	Restricted  bool
+	Unavailable []string
+}
+
+// resolveStageExecution resolve agente, perfil e allowlist efetiva de MCP para
+// o estágio/engine informado. Nomes ausentes ou desabilitados no engine
+// efetivo viram Unavailable sem falhar a run (ex.: override --engine).
+func (p *Pipeline) resolveStageExecution(stage, engineName string) (stageExecution, error) {
+	exec := stageExecution{
+		Agent:      p.Cfg.StageAgentForEngine(stage, engineName),
+		Profile:    config.StageProfile(stage),
+		Restricted: false,
+	}
+	allow, restricted := p.Cfg.StageMCPAllowlist(stage)
+	exec.Restricted = restricted
+	ec, err := p.Cfg.EngineConfig(engineName)
+	if err != nil {
+		return exec, err
+	}
+	activeNames, err := engine.ActiveMCPNames(engineName, ec)
+	if err != nil {
+		return exec, err
+	}
+	if !restricted {
+		exec.MCP = append([]string{}, activeNames...)
+		return exec, nil
+	}
+	active := make(map[string]bool, len(activeNames))
+	for _, name := range activeNames {
+		active[name] = true
+	}
+	effective := make([]string, 0, len(allow))
+	unavailable := make([]string, 0)
+	for _, name := range allow {
+		if active[name] {
+			effective = append(effective, name)
+		} else {
+			unavailable = append(unavailable, name)
+		}
+	}
+	exec.MCP = effective
+	if len(unavailable) > 0 {
+		exec.Unavailable = unavailable
+	}
+	return exec, nil
+}
+
 func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace telemetry.Trace, billingStage, displayName, engineName, model, prompt string, budget float64) (engine.Result, error) {
 	if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 		return engine.Result{}, err
@@ -2739,18 +2865,30 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	}
 	defer release()
 
+	exec, err := p.resolveStageExecution(billingStage, engineName)
+	if err != nil {
+		return engine.Result{}, err
+	}
 	eng, err := p.Engines.Get(engineName)
 	if err != nil {
 		return engine.Result{}, err
 	}
 	span := trace.Span("stage."+displayName, prompt)
 	start := time.Now()
+	var allowlist []string
+	if exec.Restricted {
+		allowlist = append([]string{}, exec.MCP...)
+	}
 	res, err := eng.Run(ctx, engine.Request{
-		Stage:   displayName,
-		Prompt:  prompt,
-		Workdir: run.Worktree,
-		Model:   model,
-		Timeout: p.Cfg.Defaults.Timeout.Std(),
+		Stage:         displayName,
+		Prompt:        prompt,
+		Workdir:       run.Worktree,
+		Model:         model,
+		Timeout:       p.Cfg.Defaults.Timeout.Std(),
+		Agent:         exec.Agent,
+		Profile:       exec.Profile,
+		MCPAllowlist:  allowlist,
+		MCPRestricted: exec.Restricted,
 	})
 	end := time.Now()
 	effectiveModel := res.Model
@@ -2765,6 +2903,24 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if err != nil {
 		level = "ERROR"
 	}
+	generationMetadata := map[string]any{
+		"engine":      engineName,
+		"command":     res.Command,
+		"duration_ms": res.Duration.Milliseconds(),
+		"profile":     exec.Profile,
+	}
+	if exec.Agent != "" {
+		generationMetadata["agent"] = exec.Agent
+	}
+	if exec.Restricted || len(exec.MCP) > 0 {
+		generationMetadata["mcp"] = append([]string{}, exec.MCP...)
+	}
+	if exec.Restricted {
+		generationMetadata["mcp_restricted"] = true
+	}
+	if len(exec.Unavailable) > 0 {
+		generationMetadata["mcp_unavailable"] = append([]string{}, exec.Unavailable...)
+	}
 	span.Generation(telemetry.Generation{
 		Name:   displayName,
 		Model:  effectiveModel,
@@ -2775,20 +2931,29 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 			OutputTokens: res.Usage.OutputTokens,
 			CostUSD:      res.Usage.CostUSD,
 		},
-		Metadata: map[string]any{
-			"engine":      engineName,
-			"command":     res.Command,
-			"duration_ms": res.Duration.Milliseconds(),
-		},
-		Level: level,
-		Start: start,
-		End:   end,
+		Metadata: generationMetadata,
+		Level:    level,
+		Start:    start,
+		End:      end,
 	})
 	span.End(res.Output, err)
 	run.Usage = run.Usage.Add(res.Usage)
 	if st := run.stage(billingStage); st != nil {
 		st.Engine = engineName
 		st.Model = effectiveModel
+		st.Agent = exec.Agent
+		st.Profile = exec.Profile
+		if len(exec.MCP) > 0 {
+			st.MCP = append([]string{}, exec.MCP...)
+		} else {
+			st.MCP = nil
+		}
+		st.MCPRestricted = exec.Restricted
+		if len(exec.Unavailable) > 0 {
+			st.MCPUnavailable = append([]string{}, exec.Unavailable...)
+		} else {
+			st.MCPUnavailable = nil
+		}
 		st.CostUSD += res.Usage.CostUSD
 	}
 	p.save(run, p.runDir(run))
@@ -2801,6 +2966,22 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		"input_tokens":  res.Usage.InputTokens,
 		"output_tokens": res.Usage.OutputTokens,
 		"duration_ms":   res.Duration.Milliseconds(),
+		"profile":       exec.Profile,
+	}
+	if exec.Agent != "" {
+		meta["agent"] = exec.Agent
+	}
+	if exec.Restricted || len(exec.MCP) > 0 {
+		meta["mcp"] = append([]string{}, exec.MCP...)
+		if meta["mcp"] == nil || len(exec.MCP) == 0 {
+			meta["mcp"] = []string{}
+		}
+	}
+	if exec.Restricted {
+		meta["mcp_restricted"] = true
+	}
+	if len(exec.Unavailable) > 0 {
+		meta["mcp_unavailable"] = append([]string{}, exec.Unavailable...)
 	}
 	if effectiveVariant != "" {
 		meta["model_variant"] = effectiveVariant
@@ -2843,6 +3024,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
 		PRPath:         p.workArtifact(run, "pr.md"),
+		ResearchPath:   p.workArtifact(run, "research.md"),
 		TestCommands:   p.Cfg.TestCommands(),
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),

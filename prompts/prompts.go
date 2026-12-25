@@ -38,6 +38,7 @@ type Data struct {
 	CorrectionPath         string
 	DiffPath               string
 	TestLogPath            string
+	ResearchPath           string
 	TestLog                string
 	Diff                   string
 	PRPath                 string
@@ -71,6 +72,12 @@ type Data struct {
 	ReviewPartNumber       int
 	ReviewPartTotal        int
 	ReviewPartFiles        []string
+	ReviewDiffPath         string
+	ReviewDiffIndex        string
+	PreviousReviewPath     string
+	ReviewSupportFiles     []string
+	ReviewPreviousBlockers []string
+	ReviewMode             string
 	TestLogTruncated       bool
 	TestLogShownBytes      int
 	TestLogTotalBytes      int
