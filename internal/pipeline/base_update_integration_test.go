@@ -229,9 +229,9 @@ func TestBaseUpdatePollDeliveryIntegration(t *testing.T) {
 	})
 
 	t.Run("delegated on_advance aplica no periódico", func(t *testing.T) {
-		f, stub, run := setupBaseUpdatePRFixture(t, "on_advance", "true")
+		f, stub, _ := setupBaseUpdatePRFixture(t, "on_advance", "true")
 		f.cfg.Delivery.Merge = MergeModeDelegated
-		run = f.reload(t)
+		run := f.reload(t)
 		run.Delivery.Status = DeliveryStatusPRReview
 		if err := SaveRun(f.cfg, run); err != nil {
 			t.Fatal(err)
