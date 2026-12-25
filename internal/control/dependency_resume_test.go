@@ -452,10 +452,14 @@ func TestEnqueueDependencyResumeRecoveriesRespectsOperationalGates(t *testing.T)
 		{
 			name: "pause_global",
 			setup: func(t *testing.T, f *depResumeFixture) {
-				pause.Set(f.cfg.DataDir(), "manual")
+				if err := pause.Set(f.cfg.DataDir(), "manual"); err != nil {
+					t.Fatal(err)
+				}
 			},
 			clear: func(t *testing.T, f *depResumeFixture) {
-				pause.Clear(f.cfg.DataDir())
+				if err := pause.Clear(f.cfg.DataDir()); err != nil {
+					t.Fatal(err)
+				}
 			},
 		},
 		{
