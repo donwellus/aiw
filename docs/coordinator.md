@@ -94,7 +94,12 @@ continua resolvendo `defaults.engine`/`stages.<stage>.engine`. `old_args`,
   A pausa de uma run continua sendo `aiw pause <run-id>`.
 - Pausa e drain valem antes da próxima chamada de engine; a chamada e os testes
   em andamento terminam. No resume, `review` volta ao passo ou à parte em que
-  parou; os demais estágios recomeçam.
+  parou; os demais estágios recomeçam. O progresso é exibido como
+  `review#<rodada>:<parte>/<total>` no estágio `review`,
+  `review#<rodada>:fixing` em `correct` e `review#<rodada>:testing` em `tests`;
+  runs antigas sem `part`/`total` aparecem como `review#<rodada>`. Partes
+  reaproveitadas do checkpoint emitem `review.part.started`, `review.part.reused`
+  e `review.part.done` e contam no total.
 - No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e
   refeita com o mesmo número. Correção já completa termina testes, commit e push
   antes de pausar.
@@ -193,13 +198,13 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations` (com `priority` omitido em 0), claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) quando a run tem operação `queued` |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations` (com `priority` omitido em 0), claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `review_progress` (`round`, `step`, `part`, `total` e `blockers`, com `part`/`total` omitidos quando ausentes), `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) quando a run tem operação `queued`; eventos `review.part.started|reused|done` registram início, reaproveitamento e resultado (`approved|blocked`, `blockers`) por parte |
 | `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) por run com operação `queued` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
-| `aiw_run_show` | run + eventos |
+| `aiw_run_show` | run + eventos; `run.review_progress` traz `round`, `step`, `part` e `total` em campos separados (omitindo `part`/`total` quando zero/ausentes e o objeto em runs sem progresso) |
 | `aiw_events` | eventos recentes |
 | `aiw_daemon_status` | heartbeat/atividade, `config_warnings`, último restart e bloco `update` |
 | `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
@@ -256,7 +261,7 @@ Controle:
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica de delivery |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |

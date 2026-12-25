@@ -174,7 +174,8 @@ func TestReviewResumeReusesCompletedPartsAndMatchesBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.ReviewProgress == nil || loaded.ReviewProgress.Round != 0 || loaded.ReviewProgress.Step != ReviewStepReview {
+	if loaded.ReviewProgress == nil || loaded.ReviewProgress.Round != 0 || loaded.ReviewProgress.Step != ReviewStepReview ||
+		loaded.ReviewProgress.Part != 3 || loaded.ReviewProgress.Total != 3 {
 		t.Fatalf("progresso após interrupção = %+v", loaded.ReviewProgress)
 	}
 	if err := runReviewLoopOnce(t, p, loaded, loaded.stage("review")); err != nil {

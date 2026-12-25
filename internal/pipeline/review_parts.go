@@ -178,6 +178,12 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 	}
 
 	if len(delta) <= limit {
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, 1, 1, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  1,
+			"total": 1,
+		})
 		data := baseData()
 		data.Diff = delta
 		data.DiffOmitted = false
@@ -206,43 +212,74 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		if err != nil {
 			return "", err
 		}
-		return writeFinal(engineContent, coverage)
+		final, err := writeFinal(engineContent, coverage)
+		if err != nil {
+			return "", err
+		}
+		result, blockers := reviewPartResult(final)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     1,
+			"total":    1,
+			"result":   result,
+			"blockers": blockers,
+		})
+		return final, nil
 	}
 
 	if len(deltaFiles) == 0 {
 		return "", errors.New("diferença acima do limite sem seções de arquivo parseáveis para revisão por partes")
 	}
 	parts := partitionReviewParts(deltaFiles, limit)
+	total := len(parts)
 	store := p.loadReviewCheckpoints(run)
 	partContents := make([]string, 0, len(parts))
 	for _, part := range parts {
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
 		hash := reviewPartDigest(rawByDelta, filesSorted, ReviewModeDifference, state.Tree)
-		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
+			p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
+			appendEvent(p.runDir(run), "review.part.started", map[string]any{
+				"round": round,
+				"part":  part.Number,
+				"total": total,
+			})
 			p.writeWork(run, partName, content)
 			appendEvent(p.runDir(run), "review.part.reused", map[string]any{
 				"round": round,
 				"part":  part.Number,
-				"total": len(parts),
+				"total": total,
 				"files": append([]string(nil), filesSorted...),
 				"hash":  hash,
 			})
 			partContents = append(partContents, content)
 			p.mirror(run)
-			p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+			result, blockers := reviewPartResult(content)
+			appendEvent(p.runDir(run), "review.part.done", map[string]any{
+				"round":    round,
+				"part":     part.Number,
+				"total":    total,
+				"result":   result,
+				"blockers": blockers,
+			})
 			continue
 		}
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return "", err
 		}
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  part.Number,
+			"total": total,
+		})
 		data := baseData()
 		data.Diff = ""
 		data.DiffOmitted = true
 		data.DiffIndex = fullIndex
 		data.ReviewPartNumber = part.Number
-		data.ReviewPartTotal = len(parts)
+		data.ReviewPartTotal = total
 		data.ReviewPartFiles = append([]string(nil), part.Files...)
 		data.ReviewPath = p.workArtifact(run, partName)
 		prompt, err := p.renderPrompt(run, "review", data)
@@ -267,7 +304,14 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		}
 		partContents = append(partContents, content)
 		p.mirror(run)
-		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+		result, blockers := reviewPartResult(content)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     part.Number,
+			"total":    total,
+			"result":   result,
+			"blockers": blockers,
+		})
 	}
 
 	partBlockers := make([]reviewPartBlockers, 0, len(parts)+1)
@@ -278,6 +322,13 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return "", err
 		}
+		verifyPart := len(parts) + 1
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, verifyPart, verifyPart, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  verifyPart,
+			"total": verifyPart,
+		})
 		const verifyName = "review-verify.md"
 		data := baseData()
 		data.ReviewMode = ReviewModeVerify
@@ -302,7 +353,15 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		if err != nil {
 			return "", err
 		}
-		partBlockers = append(partBlockers, reviewPartBlockers{Part: len(parts) + 1, Items: parseBlocking(content)})
+		partBlockers = append(partBlockers, reviewPartBlockers{Part: verifyPart, Items: parseBlocking(content)})
+		verifyResult, verifyBlockers := reviewPartResult(content)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     verifyPart,
+			"total":    verifyPart,
+			"result":   verifyResult,
+			"blockers": verifyBlockers,
+		})
 	}
 
 	blockers := groupReviewBlockers(partBlockers)

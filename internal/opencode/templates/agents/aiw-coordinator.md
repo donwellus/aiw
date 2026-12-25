@@ -183,6 +183,14 @@ Regras:
 - Use `aiw_status` para ver `queued`: são tarefas já coletadas pelo work/daemon
   aguardando um worker, e não runs ativas.
 - Use `aiw_run_show` e `aiw_events` para investigar falhas, estágios e custos.
+- No estágio `review`, `aiw_situation`/`aiw_run_show` expõem `review_progress`
+  com `round`, `step`, `part` e `total` em campos separados (`part`/`total`
+  omitidos em runs antigas ou fora do passo `review`). No status, o formato é
+  `review#<rodada>:<parte>/<total>` em `review`, `review#<rodada>:fixing` em
+  `correct`, `review#<rodada>:testing` em `tests` e `review#<rodada>` sem
+  parte/total; os eventos `review.part.started`, `review.part.reused` e
+  `review.part.done` (`result=approved|blocked`, `blockers`) registram cada
+  parte.
 - Em `aiw_situation`/`aiw_runs`, o campo `delivery` indica o estado da entrega:
   `waiting_ci`, `remediating`, `resolving_conflict` e `merging` são automáticos;
   `paused` exige ação humana. Não trate `waiting_ci`/`remediating` como erro.

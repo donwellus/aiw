@@ -3,6 +3,7 @@ package pipeline
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,8 @@ const (
 type ReviewProgressState struct {
 	Round    int      `json:"round"`
 	Step     string   `json:"step"`
+	Part     int      `json:"part,omitempty"`
+	Total    int      `json:"total,omitempty"`
 	Blockers []string `json:"blockers,omitempty"`
 }
 
@@ -246,51 +249,78 @@ func newRunState(id string, task *source.Task, ref source.Ref, sourceName, repo 
 	}
 }
 
-func normalizedReviewProgress(run *RunState) ReviewProgressState {
-	if run == nil || run.ReviewProgress == nil {
+func normalizeReviewProgressState(progress *ReviewProgressState) ReviewProgressState {
+	if progress == nil {
 		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
 	}
-	progress := ReviewProgressState{
-		Round:    run.ReviewProgress.Round,
-		Step:     run.ReviewProgress.Step,
-		Blockers: append([]string(nil), run.ReviewProgress.Blockers...),
+	normalized := ReviewProgressState{
+		Round:    progress.Round,
+		Step:     progress.Step,
+		Part:     progress.Part,
+		Total:    progress.Total,
+		Blockers: append([]string(nil), progress.Blockers...),
 	}
-	if progress.Round < 0 {
-		progress.Round = 0
+	if normalized.Round < 0 {
+		normalized.Round = 0
 	}
-	switch progress.Step {
+	switch normalized.Step {
 	case ReviewStepReview, ReviewStepCorrect, ReviewStepTests:
 	default:
-		progress.Step = ReviewStepReview
+		normalized.Step = ReviewStepReview
 	}
-	if progress.Step != ReviewStepReview && progress.Round < 1 {
+	if normalized.Step != ReviewStepReview {
+		normalized.Part = 0
+		normalized.Total = 0
+	}
+	if normalized.Part < 1 || normalized.Total < 1 {
+		normalized.Part = 0
+		normalized.Total = 0
+	}
+	if normalized.Step != ReviewStepReview && normalized.Round < 1 {
 		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
 	}
-	if len(progress.Blockers) == 0 {
-		progress.Blockers = nil
+	if len(normalized.Blockers) == 0 {
+		normalized.Blockers = nil
 	}
-	return progress
+	return normalized
 }
 
-func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, blockers []string) {
-	if round < 0 {
-		round = 0
+func normalizedReviewProgress(run *RunState) ReviewProgressState {
+	if run == nil {
+		return normalizeReviewProgressState(nil)
 	}
-	switch step {
-	case ReviewStepReview, ReviewStepCorrect, ReviewStepTests:
+	return normalizeReviewProgressState(run.ReviewProgress)
+}
+
+// ReviewStageLabel formata o rótulo exibido para runs no estágio review.
+// O chamador deve consultá-lo apenas quando o estágio for review.
+func ReviewStageLabel(progress *ReviewProgressState) string {
+	normalized := normalizeReviewProgressState(progress)
+	switch normalized.Step {
+	case ReviewStepCorrect:
+		return fmt.Sprintf("review#%d:fixing", normalized.Round)
+	case ReviewStepTests:
+		return fmt.Sprintf("review#%d:testing", normalized.Round)
 	default:
-		step = ReviewStepReview
+		label := fmt.Sprintf("review#%d", normalized.Round+1)
+		if normalized.Part >= 1 && normalized.Total >= 1 {
+			label += fmt.Sprintf(":%d/%d", normalized.Part, normalized.Total)
+		}
+		return label
 	}
-	if step != ReviewStepReview && round < 1 {
-		round = 0
-		step = ReviewStepReview
-	}
-	run.ReviewProgress = &ReviewProgressState{Round: round, Step: step}
-	if len(blockers) > 0 {
-		run.ReviewProgress.Blockers = append([]string(nil), blockers...)
-	}
+}
+
+func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, part, total int, blockers []string) {
+	normalized := normalizeReviewProgressState(&ReviewProgressState{
+		Round:    round,
+		Step:     step,
+		Part:     part,
+		Total:    total,
+		Blockers: blockers,
+	})
+	run.ReviewProgress = &normalized
 	if st != nil {
-		st.Rounds = round
+		st.Rounds = normalized.Round
 	}
 	p.save(run, p.runDir(run))
 }
