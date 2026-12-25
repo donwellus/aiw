@@ -16,6 +16,11 @@ A leitura de CI (parser de URL, resolução de job, status do run e `gh run view
 --log-failed`) vivia em `internal/pipeline/ci_fix.go`, acoplada ao fluxo de
 remediação e sem interface testável.
 
+A captura por `gh run view <run> --job <id> --log-failed` é recusada pelo
+GitHub enquanto qualquer job do mesmo workflow run ainda está em andamento,
+mesmo que o job falho já tenha concluído; isso mantinha o delivery alternando
+`waiting_ci`/`remediating` sem capturar o log.
+
 ## Decisão
 
 1. **Pacote `internal/ci` provider-agnóstico.** Nova camada única para leitura
@@ -23,7 +28,11 @@ remediação e sem interface testável.
    - erros sentinela `ErrTransient`/`ErrPermanent`;
    - contrato `LogProvider` e tipos `LogRequest`, `LogMetadata`, `LogResult`;
    - implementação GitHub (`GitHubProvider`) que interpreta `CheckURL`, resolve
-     run/job e executa `gh run view --log-failed`;
+     run/job e captura o log preferencialmente por `gh api
+     repos/<owner>/<repo>/actions/jobs/<jobID>/logs`, com fallback para
+     `gh run view <run> --log-failed [--job <id>]` (API indisponível/log
+     vazio/owner-repo ausente); sem job id, mantém o status do run e só baixa o
+     log quando concluído;
    - `RunRef`/`ParseRunRef` exportados para o rerun continuar em
      `internal/pipeline` sem duplicar regex.
    PR/merge/review/rerun permanecem em `internal/pipeline`; a fronteira é
@@ -40,10 +49,13 @@ remediação e sem interface testável.
    provider-agnósticos (`provider`, `provider_run_id`, `provider_job_id`,
    `url`, `conclusion`, `path`). O caminho canônico é o espelho em `RunsDir`;
    `<worktree>/.aiw-run/` permanece como fallback de leitura.
-4. **Transitório vs. pausa.** “Run still in progress” e timeouts são
-   transitórios: o loop aguarda até `delivery.ci_timeout` sem contar rodada e
-   pausa como `timeout` ao esgotar o deadline. Erros permanentes pausam de
-   imediato. A pausa por limite de rodada também persiste o log antes de gravar
+4. **Transitório vs. pausa.** “Run still in progress”, log ainda indisponível e
+   timeouts são transitórios: o loop aguarda com backoff exponencial limitado e
+   limite finito de tentativas (`4 × max_ci_fix_rounds`, default 12) além de
+   `delivery.ci_timeout` (o que ocorrer primeiro), sem contar rodada e mantendo
+   o status de delivery estável; ao esgotar, pausa uma única vez como `timeout`.
+   Erros permanentes (incluindo HTTP 410/log expirado) pausam de imediato. A
+   pausa por limite de rodada também persiste o log antes de gravar
    `ci-blockers.md`.
 5. **Ferramenta dedicada `aiw_ci_log` (read-only).** Expõe `run_id`, `check`,
    `provider`, `provider_run_id`, `provider_job_id`, `url`, `conclusion`,

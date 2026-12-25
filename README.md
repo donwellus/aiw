@@ -470,10 +470,19 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   auditável e enfileira rerun; não é possível dispensar download de imagem real.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
-  evidência da spec e guardrails. A remediação aguarda o workflow estabilizar
-  respeitando `delivery.ci_timeout`/`ci_poll_interval`, usa `gh run view --job
-  <id> --log-failed` quando o job é identificável e só pausa por falha real,
-  erro permanente (URL/auth/404) ou timeout, nunca apenas por log ainda
+  evidência da spec e guardrails. A remediação captura o log preferencialmente
+  pela API de logs do job (`gh api
+  repos/<owner>/<repo>/actions/jobs/<jobID>/logs`), que funciona mesmo com
+  outros jobs do workflow em andamento, e cai no fallback `gh run view <run>
+  --job <id> --log-failed`; sem job id, consulta o status do run e só baixa o
+  log quando concluído. Enquanto o log estiver transitóriamente indisponível,
+  o loop mantém o status de delivery estável (sem alternar
+  `waiting_ci`/`remediating`/`manual_review`), aplica backoff exponencial
+  limitado por `delivery.ci_poll_interval` (teto de 8×) e um limite finito de
+  `4 × delivery.max_ci_fix_rounds` tentativas por check (default 12), além de
+  `delivery.ci_timeout`; ao esgotar limite ou deadline, pausa uma única vez com
+  `ci.fix.blocked` `kind=timeout` e `ci-blockers.md`. Só pausa por falha real,
+  erro permanente (URL/auth/404/410) ou timeout, nunca apenas por log ainda
   indisponível. Cada entrada de `delivery.ci_fix_checks` é um
   literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
   com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa

@@ -130,25 +130,46 @@ type CILogState struct {
 	CapturedAt    time.Time `json:"captured_at,omitempty"`
 }
 
+// CILogWaitState registra a indisponibilidade transitória consecutiva do log
+// de um check falho (chave = nome do check em CIFixState.CILogWaits). É o
+// estado que dá backoff e limite finito ao loop de remediação sem novo knob de
+// configuração; zera no sucesso, na mudança de alvo (URL do check/head) e em
+// retomada humana.
+type CILogWaitState struct {
+	Check          string    `json:"check,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	Head           string    `json:"head,omitempty"`
+	ProviderRunID  string    `json:"provider_run_id,omitempty"`
+	ProviderJobID  string    `json:"provider_job_id,omitempty"`
+	Attempts       int       `json:"attempts,omitempty"`
+	FirstAttemptAt time.Time `json:"first_attempt_at,omitempty"`
+	NextAttemptAt  time.Time `json:"next_attempt_at,omitempty"`
+	LastError      string    `json:"last_error,omitempty"`
+	Paused         bool      `json:"paused,omitempty"`
+	PauseReason    string    `json:"pause_reason,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at,omitempty"`
+}
+
 type CIFixState struct {
-	Rounds          int                   `json:"rounds,omitempty"`
-	LastCheck       string                `json:"last_check,omitempty"`
-	LastHead        string                `json:"last_head,omitempty"`
-	LastHeadSource  string                `json:"last_head_source,omitempty"`
-	LastDecision    string                `json:"last_decision,omitempty"`
-	LastError       string                `json:"last_error,omitempty"`
-	BlockersPath    string                `json:"blockers_path,omitempty"`
-	Provider        string                `json:"provider,omitempty"`
-	LastRunID       string                `json:"last_run_id,omitempty"`
-	LastJobID       string                `json:"last_job_id,omitempty"`
-	LastRefreshSHA  string                `json:"last_refresh_sha,omitempty"`
-	LastRefreshAt   time.Time             `json:"last_refresh_at,omitempty"`
-	LastRefreshKind string                `json:"last_refresh_kind,omitempty"`
-	LastRerunSHA    string                `json:"last_rerun_sha,omitempty"`
-	LastRerunAt     time.Time             `json:"last_rerun_at,omitempty"`
-	LastRerunRunID  string                `json:"last_rerun_run_id,omitempty"`
-	CILogs          map[string]CILogState `json:"ci_logs,omitempty"`
-	UpdatedAt       time.Time             `json:"updated_at,omitempty"`
+	Rounds          int                       `json:"rounds,omitempty"`
+	LastCheck       string                    `json:"last_check,omitempty"`
+	LastHead        string                    `json:"last_head,omitempty"`
+	LastHeadSource  string                    `json:"last_head_source,omitempty"`
+	LastDecision    string                    `json:"last_decision,omitempty"`
+	LastError       string                    `json:"last_error,omitempty"`
+	BlockersPath    string                    `json:"blockers_path,omitempty"`
+	Provider        string                    `json:"provider,omitempty"`
+	LastRunID       string                    `json:"last_run_id,omitempty"`
+	LastJobID       string                    `json:"last_job_id,omitempty"`
+	LastRefreshSHA  string                    `json:"last_refresh_sha,omitempty"`
+	LastRefreshAt   time.Time                 `json:"last_refresh_at,omitempty"`
+	LastRefreshKind string                    `json:"last_refresh_kind,omitempty"`
+	LastRerunSHA    string                    `json:"last_rerun_sha,omitempty"`
+	LastRerunAt     time.Time                 `json:"last_rerun_at,omitempty"`
+	LastRerunRunID  string                    `json:"last_rerun_run_id,omitempty"`
+	CILogs          map[string]CILogState     `json:"ci_logs,omitempty"`
+	CILogWaits      map[string]CILogWaitState `json:"ci_log_waits,omitempty"`
+	UpdatedAt       time.Time                 `json:"updated_at,omitempty"`
 }
 
 // PRJSONRetryState marca que a regeneração única do `.aiw-run/pr.json` já foi

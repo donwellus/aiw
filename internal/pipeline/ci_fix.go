@@ -191,17 +191,72 @@ func (p *Pipeline) pauseCancelledCIFix(run *RunState, status prStatus) error {
 	return p.pauseCIFixKind(run, label, "cancelled", reason, "")
 }
 
+const (
+	// Limite de tentativas transitórias por check = max_ci_fix_rounds * fator
+	// (default 3*4 = 12). Finito e conservador, sem novo knob (ADR 037).
+	ciTransientAttemptsFactor = 4
+	// Teto do backoff exponencial = ci_poll_interval * fator (default 80s).
+	ciTransientBackoffMaxFactor = 8
+)
+
+func (p *Pipeline) ciMaxFixRounds() int {
+	if p != nil && p.Cfg != nil && p.Cfg.Delivery.MaxCIFixRounds > 0 {
+		return p.Cfg.Delivery.MaxCIFixRounds
+	}
+	return 3
+}
+
+func (p *Pipeline) ciTransientAttemptLimit() int {
+	return p.ciMaxFixRounds() * ciTransientAttemptsFactor
+}
+
+func (p *Pipeline) ciPollInterval() time.Duration {
+	if p != nil && p.Cfg != nil {
+		if d := p.Cfg.Delivery.CIPollInterval.Std(); d > 0 {
+			return d
+		}
+	}
+	return 10 * time.Second
+}
+
+func (p *Pipeline) ciTimeout() time.Duration {
+	if p != nil && p.Cfg != nil {
+		if d := p.Cfg.Delivery.CITimeout.Std(); d > 0 {
+			return d
+		}
+	}
+	return 30 * time.Minute
+}
+
+// ciTransientBackoff devolve poll * 2^(attempt-1), com teto poll*8.
+func (p *Pipeline) ciTransientBackoff(attempt int) time.Duration {
+	base := p.ciPollInterval()
+	max := base * ciTransientBackoffMaxFactor
+	d := base
+	for i := 1; i < attempt && d < max; i++ {
+		d *= 2
+	}
+	if d > max {
+		d = max
+	}
+	return d
+}
+
 func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, budget float64) (bool, error) {
 	state := p.ciFixState(run)
-	maxRounds := p.Cfg.Delivery.MaxCIFixRounds
-	if maxRounds <= 0 {
-		maxRounds = 3
-	}
+	maxRounds := p.ciMaxFixRounds()
 	checkLabel := checkName(check)
 	if state.Rounds >= maxRounds {
 		reason := fmt.Sprintf("check %s excedeu %d rodada(s) de correção automática", checkLabel, maxRounds)
 		logResult, _ := p.captureCIFailureLog(ctx, run, check)
 		return false, p.pauseCIFix(run, checkLabel, reason, logResult.Log)
+	}
+	if reason, blocked := p.ciLogWaitBlocked(run, check); blocked {
+		return false, fmt.Errorf("%w: %s", ErrCITransient, reason)
+	}
+	if wait, pending := p.ciLogWaitBackoffPending(run, check, time.Now()); pending {
+		return false, fmt.Errorf("%w: aguardando backoff do log do CI do check %s (%s)",
+			ErrCITransient, checkLabel, wait.Round(time.Second))
 	}
 
 	logResult, err := p.captureCIFailureLog(ctx, run, check)
@@ -210,19 +265,27 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 			return false, netErr
 		}
 		if errors.Is(err, ci.ErrTransient) {
+			p.recordCILogTransient(run, check)
 			return false, fmt.Errorf("%w: %w", ErrCITransient, err)
 		}
 		return false, p.pauseCIFixKind(run, checkLabel, "permanent",
 			"não foi possível obter o log do CI (permanente): "+err.Error(), "")
 	}
+	previousStatus := deliveryStatusOf(run)
+	p.setDeliveryStatus(run, "remediating")
 	next := state.Rounds + 1
 	round, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.CIFix),
 		fmt.Sprintf("ci-failure-round-%d.log", next), fmt.Sprintf("ci-fix-round-%d.md", next), "test.log")
 	if err != nil {
+		p.restoreDeliveryStatusSilent(run, previousStatus)
 		return false, err
 	}
 	fixed, err := p.runCIFixRound(ctx, run, trace, wt, check, logResult.Log, budget)
-	return fixed, round.settle(ctx, err)
+	settled := round.settle(ctx, err)
+	if errors.Is(settled, ErrPauseRequested) {
+		p.restoreDeliveryStatusSilent(run, previousStatus)
+	}
+	return fixed, settled
 }
 
 func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, logText string, budget float64) (bool, error) {
@@ -547,7 +610,213 @@ func (p *Pipeline) captureCIFailureLog(ctx context.Context, run *RunState, check
 	state.CILogs[label] = entry
 	p.updateCILogHints(state, req, entry)
 	p.save(run, p.runDir(run))
+	// Log obtido com sucesso zera o contador transitório e o backoff do alvo.
+	p.clearCILogTransient(run, check)
 	return res, nil
+}
+
+// ciLogWaitEntry devolve a entrada de espera do check somente quando existe e
+// ainda corresponde ao alvo atual (URL do check + LastHead).
+func (p *Pipeline) ciLogWaitEntry(run *RunState, check prCheck) (CILogWaitState, bool) {
+	if run == nil || run.CIFix == nil {
+		return CILogWaitState{}, false
+	}
+	entry, ok := run.CIFix.CILogWaits[checkName(check)]
+	if !ok {
+		return CILogWaitState{}, false
+	}
+	if entry.URL != ciCheckURL(check) || entry.Head != strings.TrimSpace(run.CIFix.LastHead) {
+		return CILogWaitState{}, false
+	}
+	return entry, true
+}
+
+// recordCILogTransient incrementa a tentativa transitória do check para o alvo
+// atual (URL do check + LastHead), atualiza next_attempt_at com o backoff e
+// persiste em CIFixState.CILogWaits. Retorna o total de tentativas.
+func (p *Pipeline) recordCILogTransient(run *RunState, check prCheck) int {
+	state := p.ciFixState(run)
+	if state.CILogWaits == nil {
+		state.CILogWaits = map[string]CILogWaitState{}
+	}
+	label := checkName(check)
+	url := ciCheckURL(check)
+	head := strings.TrimSpace(state.LastHead)
+	now := time.Now().UTC()
+	entry := state.CILogWaits[label]
+	if entry.URL != url || entry.Head != head || entry.FirstAttemptAt.IsZero() {
+		entry = CILogWaitState{Check: label, URL: url, Head: head, FirstAttemptAt: now}
+	}
+	entry.Check = label
+	entry.Attempts++
+	entry.ProviderRunID = firstNonEmpty(state.LastRunID, entry.ProviderRunID)
+	entry.ProviderJobID = firstNonEmpty(state.LastJobID, entry.ProviderJobID)
+	entry.LastError = strings.TrimSpace(state.LastError)
+	entry.NextAttemptAt = now.Add(p.ciTransientBackoff(entry.Attempts))
+	entry.UpdatedAt = now
+	entry.Paused = false
+	entry.PauseReason = ""
+	state.CILogWaits[label] = entry
+	p.save(run, p.runDir(run))
+	return entry.Attempts
+}
+
+func (p *Pipeline) clearCILogTransient(run *RunState, check prCheck) {
+	if run == nil || run.CIFix == nil || len(run.CIFix.CILogWaits) == 0 {
+		return
+	}
+	label := checkName(check)
+	if _, ok := run.CIFix.CILogWaits[label]; !ok {
+		return
+	}
+	delete(run.CIFix.CILogWaits, label)
+	if len(run.CIFix.CILogWaits) == 0 {
+		run.CIFix.CILogWaits = nil
+	}
+	p.save(run, p.runDir(run))
+}
+
+func (p *Pipeline) resetCILogWaits(run *RunState) {
+	if run == nil || run.CIFix == nil || len(run.CIFix.CILogWaits) == 0 {
+		return
+	}
+	run.CIFix.CILogWaits = nil
+	p.save(run, p.runDir(run))
+}
+
+// pruneCILogWaits remove entradas de checks que deixaram de estar falhando no
+// status atual (voltou a passar ou desapareceu).
+func (p *Pipeline) pruneCILogWaits(run *RunState, status prStatus) {
+	if run == nil || run.CIFix == nil || len(run.CIFix.CILogWaits) == 0 {
+		return
+	}
+	changed := false
+	for label := range run.CIFix.CILogWaits {
+		failed := false
+		for _, check := range status.StatusChecks {
+			if checkName(check) == label && checkFailed(check) {
+				failed = true
+				break
+			}
+		}
+		if !failed {
+			delete(run.CIFix.CILogWaits, label)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if len(run.CIFix.CILogWaits) == 0 {
+		run.CIFix.CILogWaits = nil
+	}
+	p.save(run, p.runDir(run))
+}
+
+func (p *Pipeline) ciLogWaitBackoffPending(run *RunState, check prCheck, now time.Time) (time.Duration, bool) {
+	entry, ok := p.ciLogWaitEntry(run, check)
+	if !ok || entry.Paused || entry.NextAttemptAt.IsZero() || !now.Before(entry.NextAttemptAt) {
+		return 0, false
+	}
+	return entry.NextAttemptAt.Sub(now), true
+}
+
+// ciLogWaitBlocked indica que o check já pausou por esgotar limite/deadline;
+// polls seguintes não repetem ci.fix.blocked.
+func (p *Pipeline) ciLogWaitBlocked(run *RunState, check prCheck) (string, bool) {
+	entry, ok := p.ciLogWaitEntry(run, check)
+	if !ok || !entry.Paused {
+		return "", false
+	}
+	reason := strings.TrimSpace(entry.PauseReason)
+	if reason == "" {
+		reason = p.ciTimeoutReason(run, check)
+	}
+	return reason, true
+}
+
+// ciLogWaitExhausted informa se o check esgotou o limite finito de tentativas
+// transitórias ou o deadline próprio (FirstAttemptAt + ci_timeout).
+func (p *Pipeline) ciLogWaitExhausted(run *RunState, check prCheck, now time.Time) (string, bool, bool) {
+	entry, ok := p.ciLogWaitEntry(run, check)
+	if !ok {
+		return "", false, false
+	}
+	limit := entry.Attempts >= p.ciTransientAttemptLimit()
+	expired := !entry.FirstAttemptAt.IsZero() && now.After(entry.FirstAttemptAt.Add(p.ciTimeout()))
+	if !limit && !expired {
+		return "", false, true
+	}
+	reason := p.ciTimeoutReason(run, check)
+	if limit {
+		reason += fmt.Sprintf(" (limite de %d tentativas transitórias)", p.ciTransientAttemptLimit())
+	}
+	return reason, limit, true
+}
+
+// ciTransientWait decide a espera (backoff limitado pelo deadline) ou a pausa
+// por timeout/limite. deadline zero usa só FirstAttemptAt+ci_timeout (poll
+// periódico). A pausa é emitida no máximo uma vez por esgotamento (Paused).
+func (p *Pipeline) ciTransientWait(run *RunState, check prCheck, deadline time.Time) (time.Duration, error) {
+	now := time.Now().UTC()
+	entry, ok := p.ciLogWaitEntry(run, check)
+	if !ok {
+		p.recordCILogTransient(run, check)
+		entry, ok = p.ciLogWaitEntry(run, check)
+		if !ok {
+			return p.ciPollInterval(), nil
+		}
+	}
+
+	effectiveDeadline := deadline
+	if !entry.FirstAttemptAt.IsZero() {
+		own := entry.FirstAttemptAt.Add(p.ciTimeout())
+		if effectiveDeadline.IsZero() || own.Before(effectiveDeadline) {
+			effectiveDeadline = own
+		}
+	}
+	reason, limit, _ := p.ciLogWaitExhausted(run, check, now)
+	exhaustedByDeadline := !effectiveDeadline.IsZero() && now.After(effectiveDeadline)
+	if reason != "" || exhaustedByDeadline {
+		if reason == "" {
+			reason = p.ciTimeoutReason(run, check)
+			if limit {
+				reason += fmt.Sprintf(" (limite de %d tentativas transitórias)", p.ciTransientAttemptLimit())
+			}
+		}
+		if entry.Paused {
+			return 0, fmt.Errorf("%w: %s", ErrDeliveryPending, entry.PauseReason)
+		}
+		entry.Paused = true
+		entry.PauseReason = reason
+		entry.NextAttemptAt = time.Time{}
+		entry.UpdatedAt = now
+		state := p.ciFixState(run)
+		if state.CILogWaits == nil {
+			state.CILogWaits = map[string]CILogWaitState{}
+		}
+		state.CILogWaits[checkName(check)] = entry
+		p.save(run, p.runDir(run))
+		return 0, p.pauseCIFixKind(run, checkName(check), "timeout", reason, "")
+	}
+
+	wait := p.ciPollInterval()
+	if entry.NextAttemptAt.After(now) {
+		wait = entry.NextAttemptAt.Sub(now)
+	}
+	if !effectiveDeadline.IsZero() {
+		remaining := effectiveDeadline.Sub(now)
+		if remaining <= 0 {
+			remaining = 0
+		}
+		if wait > remaining {
+			wait = remaining
+		}
+	}
+	if wait < 0 {
+		wait = 0
+	}
+	return wait, nil
 }
 
 func (p *Pipeline) updateCILogHints(state *CIFixState, req ci.LogRequest, entry CILogState) {
@@ -687,11 +956,22 @@ func rerunCIFailure(ctx context.Context, run *RunState, check prCheck) error {
 func (p *Pipeline) ciTimeoutReason(run *RunState, check prCheck) string {
 	state := p.ciFixState(run)
 	runID := strings.TrimSpace(state.LastRunID)
+	jobID := strings.TrimSpace(state.LastJobID)
+	if runID == "" || jobID == "" {
+		if ref, err := ci.ParseRunRef(ciCheckURL(check)); err == nil {
+			if runID == "" {
+				runID = strings.TrimSpace(ref.RunID)
+			}
+			if jobID == "" {
+				jobID = strings.TrimSpace(ref.JobID)
+			}
+		}
+	}
 	if runID == "" {
 		runID = "desconhecido"
 	}
 	reason := fmt.Sprintf("timeout aguardando conclusão/log do CI: run %s check %s", runID, checkName(check))
-	if jobID := strings.TrimSpace(state.LastJobID); jobID != "" {
+	if jobID != "" {
 		reason += " job " + jobID
 	}
 	return reason

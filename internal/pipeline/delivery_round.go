@@ -122,3 +122,17 @@ func (p *Pipeline) restoreStatusIfPaused(run *RunState, previous string, err err
 	run.Delivery.Status = ""
 	p.save(run, p.runDir(run))
 }
+
+// restoreDeliveryStatusSilent desfaz uma transição transitória (remediating)
+// sem emitir delivery.status; usado no rollback de rodada interrompida por
+// pausa e no início de rodada que falhou antes do engine.
+func (p *Pipeline) restoreDeliveryStatusSilent(run *RunState, previous string) {
+	if run == nil || run.Delivery == nil {
+		return
+	}
+	if run.Delivery.Status == previous {
+		return
+	}
+	run.Delivery.Status = previous
+	p.save(run, p.runDir(run))
+}
