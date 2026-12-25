@@ -57,6 +57,12 @@ type Data struct {
 	ExternalFeedback       string
 	ExternalPath           string
 	ExternalRound          int
+	HumanDecisions         string
+	ReviewDecisionFeedback string
+	ProportionalDiff       string
+	ReviewDecisionSpec     string
+	ReviewDecisionPlan     string
+	AmendmentID            string
 	ConflictFiles          string
 	ConflictPath           string
 	ConflictRound          int

@@ -275,6 +275,8 @@ Controle:
 | `aiw_answer` | publica resposta na fonte e enfileira rerun (só `needs_input`) — confirmação no OpenCode |
 | `aiw_refine_preview` | prévia read-only do feedback/impacto do refine |
 | `aiw_refine` | refina gate pausado; exige `preview_id` e confirmação |
+| `aiw_review_decision_preview` | prévia read-only de decisões por item (`ACCEPT`/`REJECT`/`DEFER`) de review externo; persiste preview com diffs/escopo |
+| `aiw_review_decision` | aplica preview de review decision; exige `preview_id`, `confirm=true` e daemon ativo — confirmação no OpenCode |
 | `aiw_scope_preview` | prévia read-only de emenda de escopo no review (bloqueadores, diff, paths fora de escopo, partes/checkpoints e reset) |
 | `aiw_scope_apply` | aplica emenda de escopo em run pausada em review com `preview_id`, `feedback`, `paths` e `confirm=true`, daemon ativo — confirmação no OpenCode |
 | `aiw_sources` | lista fontes configuradas, fonte ativa e suporte a criação |
@@ -860,15 +862,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   externo e CI, mantendo a task em `manual_review`; o merge continua humano no
   host. `resume` força uma passagem imediata e `aiw_merge` só reconcilia PR já
   `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`). Feedback
-  em `pending_decision` não é reanalisado pela passagem; `resume` reanalisa.
+  em `pending_decision` não é reanalisado pela passagem nem por `resume`/`aiw_merge`;
+  a decisão humana é registrada pelo fluxo `review-decision-preview`/`review-decision`.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
   fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
   cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
   auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
   são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
   responder busy e o coordinator deve aguardar a operação atual. Com item em
-  `pending_decision`, a passagem não arma o auto-merge; `resume`/`aiw_merge`
-  reanalisam.
+  `pending_decision`, a passagem não arma o auto-merge e `resume`/`aiw_merge`
+  retornam pendência até a decisão humana via `review-decision`.
 - Atualização da branch quando a base avança (`delivery.base_update.default_branch`
   para base principal e `.stacked` para pai empilhado aberto; valores `wait`,
   `on_advance`, `when_approved`; ausência/`null`/`{}` mantém o legado):
@@ -976,9 +979,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   não desatualizada vira **um único** item com todos os comentários em ordem,
   incluindo respostas anteriores do aiw com o rótulo `[resposta do aiw]`. Resposta
   do aiw por último encerra a pendência, exceto se a thread estiver em
-  `pending_decision`: aí ela continua aguardando decisão até ser resolvida, ficar
-  desatualizada ou receber desfecho. Réplica externa posterior reabre com o ID do
-  último comentário.
+  `pending_decision`: aí ela continua aguardando decisão humana registrada via
+  CLI/MCP `review-decision` (resolver/ficar desatualizada no host ou comentar no PR
+  não registra decisão). Réplica externa posterior não substitui o ID pendente
+  enquanto a decisão não for aplicada.
 - O corretor responde por item com
   `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED`
   publicam; `SKIP` fica em silêncio e marca o item como processado; item sem
@@ -1003,36 +1007,127 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
   reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
   conflito/limite **não** marcam e continuam pendentes. Item que aguarda decisão
-  humana não é reanalisado pela passagem periódica; volta ao corretor com
-  feedback novo no PR ou com `aiw_resume` (no `delegated`, também `aiw_merge`),
-  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` é freado por
+  humana não é reanalisado pela passagem periódica nem por `resume`/`aiw_merge`
+  (no `delegated`); feedback novo no PR tampouco libera a pendência: só o fluxo
+  `review-decision-preview`/`review-decision` decide (`ACCEPT`/`REJECT`/`DEFER`).
+  Item comum sem `ITEM_REPLY` é freado por
   `run.external_review.no_progress[ID]` (teto = `max_fix_rounds` efetivo): cada
   `NO_ACTION` sem desfecho reconhecido incrementa o contador e, ao atingir o teto,
   o item entra em `pending_decision`; o freio só barra a passagem periódica e a
-  entrada em `pending_decision`, e `aiw_resume`/`aiw_merge` com
-  `rounds < max_fix_rounds` reanalisam itens ainda não `processed`, inclusive os
-  retidos pelo freio. A numeração dos artefatos
+  entrada em `pending_decision` (itens fora de `pending_decision` ainda são
+  reanalisados por `aiw_resume`/`aiw_merge` com `rounds < max_fix_rounds`, e
+  itens em `pending_decision` só saem pelo fluxo `review-decision`). A numeração
+  dos artefatos
   `external-review-round-N.md`/`external-review-feedback-round-N.md` é própria da
   análise (`analysis_seq`), separada de `rounds`; runs antigas derivam o próximo
-  número de `max(rounds, maior sufixo) + 1` sem migração manual.
+  número de `max(rounds, maior sufixo) + 1` sem migração manual. Os itens
+  pendentes de decisão humana ficam em `run.external_review.pending_decision`
+  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
+  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
 - No limite (`rounds >= max_fix_rounds`), feedback novo (fora de
   `pending_decision`) passa por triagem/resposta no mesmo corretor com instrução
   para não editar código, não rodar testes, não commitar e não fazer push;
   `NO_ACTION`/conflito respondem sem consumir rodada e `FIXED` grava
   `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem
-  feedback novo, a passagem periódica é curto-circuitada e
-  `aiw_resume`/`aiw_merge` mantêm o caminho de limite sem engine. Os itens
-  pendentes de decisão humana ficam em `run.external_review.pending_decision`
-  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
-  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
+  feedback novo (`allRegistered`), a passagem periódica é curto-circuitada e
+  `aiw_resume`/`aiw_merge` mantêm o caminho de limite sem engine.
 - Com itens em `pending_decision` e sem feedback novo, a passagem periódica
   termina pendente com o motivo `feedback externo aguardando decisão humana`, sem
-  chamar a engine, gastar rodada nem repetir resposta. Para liberar: responder no
-  PR, resolver a thread, `aiw_resume` ou merge humano no host. Review formal e
-  comentário de topo não têm thread: descartar o review ou apagar o comentário.
+  chamar a engine, gastar rodada nem repetir resposta. Review formal e comentário
+  de topo não têm thread: descartar o review ou apagar o comentário.
   Com `max_fix_rounds` atingido e sem feedback novo, `aiw_resume` não reanalisa;
-  com feedback novo, faz triagem. Se a publicação da mensagem falhar, a passagem
-  periódica não tenta de novo.
+  com feedback novo fora de `pending_decision`, faz triagem. Se a publicação da
+  mensagem falhar, a passagem periódica não tenta de novo.
+- Decisão humana por item e emenda de spec/plano (#187): comentário/resposta no
+  PR, mesmo com texto de aprovação, **não** é decisão e não altera
+  `spec.md`/`plan.md`, `pending_decision` nem `decisions`; a decisão só é
+  registrada por CLI/MCP com `preview_id` confirmado. Para run `paused` em
+  `deliver` com `external_review: consume|require` e itens em
+  `pending_decision`, o fluxo é `aiw review-decision-preview` (MCP read-only
+  `aiw_review_decision_preview`) → mostrar preview/diffs/escopo ao humano →
+  confirmação explícita → `aiw review-decision --preview-id <rd-...> --confirm`
+  (MCP `aiw_review_decision` com `confirm=true`) → daemon ativo enfileira a
+  operação dedicada `review_decision`, que aplica sob lease/lock por run e
+  revalida o preview antes de enfileirar e de qualquer efeito. O preview valida
+  payload (`item_id` único em `pending_decision`, sem decisão prévia,
+  `ACCEPT|REJECT|DEFER` com justificativa), lê o review vivo do host, calcula o
+  fingerprint `ff-<sha256>` de todo `Feedback`/`Threads`, resolve os itens sem
+  mutar estado e persiste
+  `<runs_dir>/<run_id>/previews/review-decision/<preview_id>.json` com TTL de
+  30 min, uso único, hash canônico `rd-<16 hex>` (inclui conteúdo proposto,
+  diffs, escopo/motivo e fingerprint de feedback), `state_fingerprint` e lock
+  `.apply.lock`. Com ao menos um `ACCEPT`, o modelo (`prompts/review-decision-preview.md`,
+  role `correct`) roda isolado em diretório temporário fora do worktree e devolve
+  `scope` (`OK`|`SCOPE_CHANGE`), motivo e conteúdo completo proposto de
+  `spec.md`/`plan.md`; os diffs são calculados localmente. O preview não escreve
+  no worktree, `.aiw-run`, `run.json` nem `events.jsonl`; o apply nunca chama o
+  modelo, grava exatamente os bytes salvos e recusa preview ausente, expirado,
+  adulterado, de outra run, com `SCOPE_CHANGE`, fingerprint/feedback alterado
+  (`feedback_changed`), leitura do host falha (`feedback_read_failed`) ou hash
+  de spec/plano/estado divergente (`preview_invalid`). O apply também aplica
+  exatamente os diffs/bytes propostos e em sucesso grava o histórico da emenda
+  em `<runs_dir>/<run_id>/amendments/<amd-...>/` (`spec.before.md`,
+  `plan.before.md`, `spec.after.md`, `plan.after.md`, `spec.diff`, `plan.diff`,
+  `amendment.json`, `amendment.md`), com rollback byte a byte de
+  `spec.md`/`plan.md` e sem estado parcial em falha. `REJECT`/`DEFER` saem de
+  `pending_decision`, entram em `Processed`, viram `rejected`/`deferred` e
+  respondem com a justificativa conforme `external_reply` (`auto` e
+  `auto_unless_conflict` publicam; `never` não publica), sem emenda,
+  `amendment_id`, histórico ou `decision_resume`. Com `ACCEPT`, o apply grava
+  `decisions` (snapshot completo em `decisions[].feedback`), `amendments` e
+  `decision_resume` (`phase=pending_correction`, `amendment_id`,
+  `accepted_item_ids`, `baseline_head`) antes de acionar o corretor; itens não
+  decididos permanecem em `pending_decision` (decisão parcial) e mantêm a
+  entrega pendente, sem reanálise/auto-merge mesmo após a retomada dos `ACCEPT`
+  concluir. A retomada reutiliza o corretor externo (`prompts/external-correct.md`)
+  com a spec/plano emendados, feedback dos `ACCEPT` de `decisions[].feedback`,
+  bloco `HumanDecisions` de todo o lote e worktree preservado (inclusive
+  alterações não commitadas/untracked, sem reset/checkout/stash/clean), sem
+  reexecutar estágios `done` e sem incrementar `ExternalReview.Rounds`/consumir
+  `max_fix_rounds` (`external_review.decision_correction` com
+  `consumes_max_fix_rounds: false`). Só `FIXED` com `ITEM_REPLY FIXED` para
+  todos os `ACCEPT` avança para `validating`; `CONFLICT`,
+  `NEEDS_CLARIFICATION`, `NO_ACTION`, veredito inválido/ausente, `FIXED`
+  incompleto ou `COMMIT:` inválido após o retry único bloqueiam em
+  `correction_blocked` (`last_verdict`/`last_error`, artefato
+  `external-review-decision-*.md`, evento
+  `external_review.decision_correction_blocked`), sem commit/push/resposta e
+  mantendo `decisions[].status=accepted_pending_correction` e os itens fora de
+  `pending_decision`. Em `validating`, a validação proporcional roda testes
+  (com retry existente) e revisão (`prompts/proportional-review.md`, role
+  `review`) do diff `baseline_head → worktree` (incluindo não commitados e
+  untracked) contra a spec/plano emendados, sem o diff completo do PR; só com
+  testes verdes e `APPROVED` cria commit, faz push, publica respostas `ACCEPT`
+  com emenda e `Corrigido em <sha>`, marca `Processed`, grava `fixed_sha` e
+  limpa `decision_resume`. Testes falhos, veredito inválido ou bloqueadores vão
+  para `proportional_blocked` (`proportional_attempts`, `last_error`, artefato
+  `external-review-proportional-blocked.md`, evento
+  `external_review.proportional_blocked`) sem commit/push/resposta. Em
+  `correction_blocked`/`proportional_blocked`, a passagem periódica não
+  reexecuta nem arma auto-merge; `aiw resume` explícito executa exatamente uma
+  nova rodada de correção (`correction_blocked`, sem reaplicar emenda e sem
+  consumir `max_fix_rounds`) ou exatamente a validação proporcional
+  (`proportional_blocked`, sem chamar o corretor), incrementando a tentativa e
+  atualizando artefato/evento em nova falha. Enquanto `decision_resume` estiver
+  ativo (`pending_correction`, `validating`, `proportional_blocked`,
+  `correction_blocked`), qualquer novo preview ou apply de `review-decision` é
+  recusado citando `amendment_id`/fase e com `pending_decision`, `decisions` e
+  `decision_resume` intactos; itens restantes só podem ser decididos após a
+  conclusão/limpeza de `decision_resume`. A recuperação após restart enfileira
+  `resume` apenas para fases `pending_correction`/`validating`, respeitando
+  pausa/drain/idle. Eventos em `events.jsonl`: `external_review.decision_recorded`,
+  `amendment_applied`, `amendment_refused` (`scope_change`, `preview_invalid`,
+  `preview_expired`, `feedback_changed`, `feedback_read_failed`, `apply_failed`),
+  `amendment_rollback`, `decision_correction`,
+  `decision_correction_blocked`, `proportional_approved`,
+  `proportional_blocked`, `proportional_resumed`, `decision_items_fixed` e
+  `reply_failed`. `run_show` (MCP e `aiw run-show`) e `aiw_situation`
+  (`external_review_pending`, `external_review_decisions`,
+  `external_review_amendments` e `decision_resume`) exibem decisões
+  (ação/motivo/decisor/horário/status/fixed_sha), emendas (decisor/horário/itens/
+  escopo/caminho do histórico) e estado da retomada
+  (fase/`amendment_id`/tentativas/`last_error`/artefato) sem consultar o host ao
+  vivo.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em

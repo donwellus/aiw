@@ -342,6 +342,14 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	}
 	opts.SyncBase = true
 	opts.ResumeMode = true
+	if run.ExternalReview != nil && run.ExternalReview.DecisionResume != nil {
+		if ActiveDecisionResume(run) || run.ExternalReview.DecisionResume.Phase == DecisionResumePhaseCompleted {
+			opts.SyncBase = false
+		}
+		if run.ExternalReview.DecisionResume.Phase == DecisionResumePhaseCompleted {
+			run.ExternalReview.DecisionResume = nil
+		}
+	}
 	_ = os.Remove(filepath.Join(dir, PauseMarker))
 	_ = os.Remove(filepath.Join(dir, CancelMarker))
 	if opts.EngineOverride == "" {
@@ -2075,6 +2083,34 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 		span.End(nil, err)
 		return err
 	}
+	if run.ExternalReview != nil && run.ExternalReview.DecisionResume != nil {
+		handled, resumeErr := p.runDecisionResume(ctx, run, trace, opts, budget)
+		if resumeErr != nil {
+			span.End(nil, resumeErr)
+			return resumeErr
+		}
+		if handled {
+			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+				pendingErr := externalDecisionPendingError()
+				span.End(nil, pendingErr)
+				return pendingErr
+			}
+			diff, err = p.snapshotDiff(run)
+			if err != nil {
+				span.End(nil, err)
+				return err
+			}
+			if err := p.checkDeliverySize(run, diff); err != nil {
+				span.End(nil, err)
+				return err
+			}
+		}
+	}
+	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		pendingErr := externalDecisionPendingError()
+		span.End(nil, pendingErr)
+		return pendingErr
+	}
 	changed, err := wt.Changed(ctx)
 	if err != nil {
 		span.End(nil, err)
@@ -2222,6 +2258,12 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	if p.deliveryMerged(run) {
 		_, err := p.recordPRMerged(ctx, run, prStatus{})
 		return err
+	}
+	if ActiveDecisionResume(run) {
+		return decisionResumeActiveError(run)
+	}
+	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		return externalDecisionPendingError()
 	}
 	if resume {
 		// Retomada humana recomeça o orçamento de tentativas transitórias

@@ -56,11 +56,10 @@ fi
 `, scriptDir)
 	installExternalRoundsEngine(t, cfg, engineDir, "guidance-engine", body)
 	run.ExternalReview = &ExternalReviewState{
-		Rounds:          1,
-		AnalysisSeq:     1,
-		NoProgress:      map[string]int{"pr-comment:A": 1},
-		PendingDecision: []string{"pr-comment:A"},
-		PendingRetry:    true,
+		Rounds:       1,
+		AnalysisSeq:  1,
+		NoProgress:   map[string]int{"pr-comment:A": 1},
+		PendingRetry: true,
 	}
 	setGuidanceForTest(run, "Priorize compatibilidade e não altere a spec.", 1, 0.5)
 	run.Usage.CostUSD = 1.25
@@ -174,29 +173,29 @@ func TestExternalReviewGuidanceConflictBlocksForcedResumeUntilNewGuidanceOrFeedb
 		t.Fatalf("engine chamado %d vez(es) no resume bloqueado, esperado 1", got)
 	}
 
-	// Nova orientação liga PendingRetry (como control.Guide) e reabilita.
+	// Nova orientação não reabre item em pending_decision: pelo contrato do
+	// fluxo review-decision, só decisão humana registrada via CLI/MCP o retira.
 	setGuidanceForTest(run, "orientação nova", 1, 0)
 	run.ExternalReview.PendingRetry = true
 	_, err = callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passRequested)
-	if !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("CONFLICT após nova orientação deveria pausar: %v", err)
+	if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) {
+		t.Fatalf("CONFLICT após nova orientação deveria aguardar decisão humana: %v", err)
 	}
-	if got := retryCounter(engineDir, "engine"); got != 2 {
-		t.Fatalf("engine chamado %d vez(es) após nova orientação, esperado 2", got)
+	if got := retryCounter(engineDir, "engine"); got != 1 {
+		t.Fatalf("engine chamado %d vez(es) após nova orientação com pending_decision, esperado 1", got)
 	}
-	if run.ExternalReview.PendingRetry {
-		t.Fatal("PendingRetry deveria ter sido limpo na nova análise")
-	}
+	assertIDs(t, run.ExternalReview.PendingDecision, []string{"pr-comment:A"})
 
-	// Feedback novo (allRegistered falso) reabilita mesmo sem nova orientação.
+	// Feedback novo (allRegistered falso) tampouco libera pending_decision.
 	fresh := []source.PullRequestFeedback{roundsFeedback("pr-comment:A"), roundsFeedback("pr-comment:B")}
 	_, err = callExternalRounds(t, context.Background(), p, run, wt, reviewer, fresh, passRequested)
-	if !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("CONFLICT com feedback novo deveria pausar: %v", err)
+	if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) {
+		t.Fatalf("CONFLICT com feedback novo deveria aguardar decisão humana: %v", err)
 	}
-	if got := retryCounter(engineDir, "engine"); got != 3 {
-		t.Fatalf("engine chamado %d vez(es) com feedback novo, esperado 3", got)
+	if got := retryCounter(engineDir, "engine"); got != 1 {
+		t.Fatalf("engine chamado %d vez(es) com feedback novo e pending_decision, esperado 1", got)
 	}
+	assertIDs(t, run.ExternalReview.PendingDecision, []string{"pr-comment:A"})
 }
 
 func TestGuidancePromptIsolationAndLatestOnly(t *testing.T) {

@@ -275,10 +275,6 @@ func ghLogContains(t *testing.T, path, fragment string) bool {
 func assertExternalReviewFlow(t *testing.T, sourceName string) {
 	t.Helper()
 	p, cfg, run, stub, logPath, reviewFile := externalReviewFixture(t, "run-external-review-"+sourceName, sourceName, externalReviewFeedbackFixture)
-	run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"thread-comment:C_external"}}
-	if err := SaveRun(cfg, run); err != nil {
-		t.Fatal(err)
-	}
 
 	res, err := p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
 	if !errors.Is(err, ErrDeliveryPending) {
@@ -660,11 +656,11 @@ func TestExternalReviewConflictResumesNextRound(t *testing.T) {
 	if loaded.ExternalReview.Rounds != 0 {
 		t.Fatalf("Rounds = %d; conflito não consome rodada de correção", loaded.ExternalReview.Rounds)
 	}
-	if loaded.ExternalReview.AnalysisSeq != 2 {
-		t.Fatalf("AnalysisSeq = %d; esperado 2 (a fila não pode ser ignorada)", loaded.ExternalReview.AnalysisSeq)
+	if loaded.ExternalReview.AnalysisSeq != 1 {
+		t.Fatalf("AnalysisSeq = %d; esperado 1 (pendência de decisão não pode reanalisar)", loaded.ExternalReview.AnalysisSeq)
 	}
-	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); err != nil {
-		t.Fatalf("nova análise não foi gerada: %v", err)
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); !os.IsNotExist(err) {
+		t.Fatalf("nova rodada não deveria ser gerada com pending_decision: %v", err)
 	}
 	if len(loaded.ExternalReview.Processed) != 0 {
 		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
