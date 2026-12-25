@@ -37,15 +37,17 @@ func TestInstallOpencodeFirstRunOutput(t *testing.T) {
 		t.Fatalf("install falhou: %v\n%s", err, out)
 	}
 	want := "agente: " + filepath.Join(root, ".opencode", "agents", "aiw-coordinator.md") + " (atualizado)\n" +
+		"agente de pesquisa: " + filepath.Join(root, ".opencode", "agents", "aiw-research.md") + " (atualizado)\n" +
 		"instruções: " + filepath.Join(root, ".opencode", "aiw-agents.md") + " (atualizado)\n" +
 		"config: " + filepath.Join(root, "opencode.jsonc") + " (criado/atualizado)\n" +
 		"coordinator instalado\n" +
-		"commite .opencode/agents/aiw-coordinator.md, .opencode/aiw-agents.md e opencode.jsonc no repositório\n"
+		"commite .opencode/agents/aiw-coordinator.md, .opencode/agents/aiw-research.md, .opencode/aiw-agents.md e opencode.jsonc no repositório\n"
 	if out != want {
 		t.Fatalf("saída divergente\n--- got ---\n%s--- want ---\n%s", out, want)
 	}
 	for _, path := range []string{
 		filepath.Join(root, ".opencode", "agents", "aiw-coordinator.md"),
+		filepath.Join(root, ".opencode", "agents", "aiw-research.md"),
 		filepath.Join(root, ".opencode", "aiw-agents.md"),
 		filepath.Join(root, "opencode.jsonc"),
 	} {
@@ -69,6 +71,7 @@ func TestInstallOpencodeIdempotent(t *testing.T) {
 	}
 	paths := []string{
 		filepath.Join(root, ".opencode", "agents", "aiw-coordinator.md"),
+		filepath.Join(root, ".opencode", "agents", "aiw-research.md"),
 		filepath.Join(root, ".opencode", "aiw-agents.md"),
 		filepath.Join(root, "opencode.jsonc"),
 	}
@@ -83,10 +86,11 @@ func TestInstallOpencodeIdempotent(t *testing.T) {
 		t.Fatalf("segunda execução: %v\n%s", err, out)
 	}
 	want := "agente: " + paths[0] + " (já estava atualizado)\n" +
-		"instruções: " + paths[1] + " (já estava atualizado)\n" +
-		"config: " + paths[2] + " (preservado)\n" +
+		"agente de pesquisa: " + paths[1] + " (já estava atualizado)\n" +
+		"instruções: " + paths[2] + " (já estava atualizado)\n" +
+		"config: " + paths[3] + " (preservado)\n" +
 		"coordinator instalado\n" +
-		"commite .opencode/agents/aiw-coordinator.md, .opencode/aiw-agents.md e opencode.jsonc no repositório\n"
+		"commite .opencode/agents/aiw-coordinator.md, .opencode/agents/aiw-research.md, .opencode/aiw-agents.md e opencode.jsonc no repositório\n"
 	if out != want {
 		t.Fatalf("saída idempotente divergente\n--- got ---\n%s--- want ---\n%s", out, want)
 	}
@@ -311,6 +315,7 @@ func TestInstallForceReplacesDivergentFiles(t *testing.T) {
 	root := t.TempDir()
 	paths := []string{
 		filepath.Join(root, ".opencode", "agents", "aiw-coordinator.md"),
+		filepath.Join(root, ".opencode", "agents", "aiw-research.md"),
 		filepath.Join(root, ".opencode", "aiw-agents.md"),
 		filepath.Join(root, "opencode.jsonc"),
 	}

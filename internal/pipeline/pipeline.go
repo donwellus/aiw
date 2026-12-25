@@ -2755,6 +2755,57 @@ func (p *Pipeline) callEngine(ctx context.Context, run *RunState, trace telemetr
 	return p.callEngineNamed(ctx, run, trace, stage, stage, engineName, model, prompt, budget)
 }
 
+type stageExecution struct {
+	Agent       string
+	Profile     string
+	MCP         []string
+	Restricted  bool
+	Unavailable []string
+}
+
+// resolveStageExecution resolve agente, perfil e allowlist efetiva de MCP para
+// o estágio/engine informado. Nomes ausentes ou desabilitados no engine
+// efetivo viram Unavailable sem falhar a run (ex.: override --engine).
+func (p *Pipeline) resolveStageExecution(stage, engineName string) (stageExecution, error) {
+	exec := stageExecution{
+		Agent:      p.Cfg.StageAgentForEngine(stage, engineName),
+		Profile:    config.StageProfile(stage),
+		Restricted: false,
+	}
+	allow, restricted := p.Cfg.StageMCPAllowlist(stage)
+	exec.Restricted = restricted
+	ec, err := p.Cfg.EngineConfig(engineName)
+	if err != nil {
+		return exec, err
+	}
+	activeNames, err := engine.ActiveMCPNames(engineName, ec)
+	if err != nil {
+		return exec, err
+	}
+	if !restricted {
+		exec.MCP = append([]string{}, activeNames...)
+		return exec, nil
+	}
+	active := make(map[string]bool, len(activeNames))
+	for _, name := range activeNames {
+		active[name] = true
+	}
+	effective := make([]string, 0, len(allow))
+	unavailable := make([]string, 0)
+	for _, name := range allow {
+		if active[name] {
+			effective = append(effective, name)
+		} else {
+			unavailable = append(unavailable, name)
+		}
+	}
+	exec.MCP = effective
+	if len(unavailable) > 0 {
+		exec.Unavailable = unavailable
+	}
+	return exec, nil
+}
+
 func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace telemetry.Trace, billingStage, displayName, engineName, model, prompt string, budget float64) (engine.Result, error) {
 	if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 		return engine.Result{}, err
@@ -2772,18 +2823,30 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	}
 	defer release()
 
+	exec, err := p.resolveStageExecution(billingStage, engineName)
+	if err != nil {
+		return engine.Result{}, err
+	}
 	eng, err := p.Engines.Get(engineName)
 	if err != nil {
 		return engine.Result{}, err
 	}
 	span := trace.Span("stage."+displayName, prompt)
 	start := time.Now()
+	var allowlist []string
+	if exec.Restricted {
+		allowlist = append([]string{}, exec.MCP...)
+	}
 	res, err := eng.Run(ctx, engine.Request{
-		Stage:   displayName,
-		Prompt:  prompt,
-		Workdir: run.Worktree,
-		Model:   model,
-		Timeout: p.Cfg.Defaults.Timeout.Std(),
+		Stage:         displayName,
+		Prompt:        prompt,
+		Workdir:       run.Worktree,
+		Model:         model,
+		Timeout:       p.Cfg.Defaults.Timeout.Std(),
+		Agent:         exec.Agent,
+		Profile:       exec.Profile,
+		MCPAllowlist:  allowlist,
+		MCPRestricted: exec.Restricted,
 	})
 	end := time.Now()
 	effectiveModel := res.Model
@@ -2798,6 +2861,24 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if err != nil {
 		level = "ERROR"
 	}
+	generationMetadata := map[string]any{
+		"engine":      engineName,
+		"command":     res.Command,
+		"duration_ms": res.Duration.Milliseconds(),
+		"profile":     exec.Profile,
+	}
+	if exec.Agent != "" {
+		generationMetadata["agent"] = exec.Agent
+	}
+	if exec.Restricted || len(exec.MCP) > 0 {
+		generationMetadata["mcp"] = append([]string{}, exec.MCP...)
+	}
+	if exec.Restricted {
+		generationMetadata["mcp_restricted"] = true
+	}
+	if len(exec.Unavailable) > 0 {
+		generationMetadata["mcp_unavailable"] = append([]string{}, exec.Unavailable...)
+	}
 	span.Generation(telemetry.Generation{
 		Name:   displayName,
 		Model:  effectiveModel,
@@ -2808,20 +2889,29 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 			OutputTokens: res.Usage.OutputTokens,
 			CostUSD:      res.Usage.CostUSD,
 		},
-		Metadata: map[string]any{
-			"engine":      engineName,
-			"command":     res.Command,
-			"duration_ms": res.Duration.Milliseconds(),
-		},
-		Level: level,
-		Start: start,
-		End:   end,
+		Metadata: generationMetadata,
+		Level:    level,
+		Start:    start,
+		End:      end,
 	})
 	span.End(res.Output, err)
 	run.Usage = run.Usage.Add(res.Usage)
 	if st := run.stage(billingStage); st != nil {
 		st.Engine = engineName
 		st.Model = effectiveModel
+		st.Agent = exec.Agent
+		st.Profile = exec.Profile
+		if len(exec.MCP) > 0 {
+			st.MCP = append([]string{}, exec.MCP...)
+		} else {
+			st.MCP = nil
+		}
+		st.MCPRestricted = exec.Restricted
+		if len(exec.Unavailable) > 0 {
+			st.MCPUnavailable = append([]string{}, exec.Unavailable...)
+		} else {
+			st.MCPUnavailable = nil
+		}
 		st.CostUSD += res.Usage.CostUSD
 	}
 	p.save(run, p.runDir(run))
@@ -2834,6 +2924,22 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		"input_tokens":  res.Usage.InputTokens,
 		"output_tokens": res.Usage.OutputTokens,
 		"duration_ms":   res.Duration.Milliseconds(),
+		"profile":       exec.Profile,
+	}
+	if exec.Agent != "" {
+		meta["agent"] = exec.Agent
+	}
+	if exec.Restricted || len(exec.MCP) > 0 {
+		meta["mcp"] = append([]string{}, exec.MCP...)
+		if meta["mcp"] == nil || len(exec.MCP) == 0 {
+			meta["mcp"] = []string{}
+		}
+	}
+	if exec.Restricted {
+		meta["mcp_restricted"] = true
+	}
+	if len(exec.Unavailable) > 0 {
+		meta["mcp_unavailable"] = append([]string{}, exec.Unavailable...)
 	}
 	if effectiveVariant != "" {
 		meta["model_variant"] = effectiveVariant
@@ -2876,6 +2982,7 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		DiffPath:       p.workArtifact(run, "diff.patch"),
 		TestLogPath:    p.workArtifact(run, "test.log"),
 		PRPath:         p.workArtifact(run, "pr.md"),
+		ResearchPath:   p.workArtifact(run, "research.md"),
 		TestCommands:   p.Cfg.TestCommands(),
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
