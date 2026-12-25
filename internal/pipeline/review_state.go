@@ -35,6 +35,7 @@ const (
 	reviewReasonNoState      = "sem_estado_anterior"
 	reviewReasonInvalidState = "estado_invalido"
 	reviewReasonRefine       = "refine"
+	reviewReasonScopeAmend   = "scope_amend"
 	reviewReasonBaseChanged  = "base_alterada"
 	reviewReasonSpecChanged  = "spec_alterada"
 	reviewReasonPlanChanged  = "plano_alterado"
@@ -46,6 +47,7 @@ var reviewReasonOrder = []string{
 	reviewReasonNoState,
 	reviewReasonInvalidState,
 	reviewReasonRefine,
+	reviewReasonScopeAmend,
 	reviewReasonBaseChanged,
 	reviewReasonSpecChanged,
 	reviewReasonPlanChanged,
@@ -194,7 +196,10 @@ func (p *Pipeline) specPlanHashes(run *RunState) (string, string) {
 	return reviewContentHash(specFound, specData), reviewContentHash(planFound, planData)
 }
 
-func (p *Pipeline) reviewStateInvalidated(run *RunState) bool {
+// reviewStateInvalidatedReason lê o primeiro marcador existente e devolve o
+// motivo correspondente. Marcadores ausentes/ilegíveis preservam o fallback
+// histórico de refine; scope_amend é distinguido pelo campo reason.
+func (p *Pipeline) reviewStateInvalidatedReason(run *RunState) string {
 	paths := []string{reviewStateInvalidatedWorkPath(run)}
 	if runDir := p.reviewRunDir(run); runDir != "" {
 		paths = append(paths,
@@ -203,11 +208,22 @@ func (p *Pipeline) reviewStateInvalidated(run *RunState) bool {
 		)
 	}
 	for _, path := range paths {
-		if _, err := os.Stat(path); err == nil {
-			return true
+		if _, err := os.Stat(path); err != nil {
+			continue
 		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return reviewReasonRefine
+		}
+		var marker struct {
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(data, &marker); err == nil && marker.Reason == reviewReasonScopeAmend {
+			return reviewReasonScopeAmend
+		}
+		return reviewReasonRefine
 	}
-	return false
+	return ""
 }
 
 func orderedReviewReasons(reasons []string) []string {
@@ -253,8 +269,8 @@ func (p *Pipeline) decideReviewMode(ctx context.Context, run *RunState, round in
 			}
 		}
 	}
-	if p.reviewStateInvalidated(run) {
-		reasons = append(reasons, reviewReasonRefine)
+	if reason := p.reviewStateInvalidatedReason(run); reason != "" {
+		reasons = append(reasons, reason)
 	}
 	if len(reasons) == 0 {
 		decision.Mode = ReviewModeDifference
