@@ -324,9 +324,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `failed` trazem `stage`, `error` e `run_id` e não são retomados
   automaticamente. Entradas de `active` e de cada bucket de `aiw_situation` cuja
   run tem operação de controle `queued` expõem os campos aditivos
-  `control_queued_position` (posição global 1-based, inteiro real mesmo ≥10),
-  `control_queued_action` e `control_queued_operation_id`; sem operação, os três
-  campos são omitidos.
+  `control_queued_position` (posição global 1-based, inteiro real mesmo ≥10,
+  recalculada pela ordem canônica da fila),
+  `control_queued_action`, `control_queued_operation_id` e
+  `control_queued_priority` (inteiro omitido quando 0); sem operação, os campos
+  são omitidos.
 - `aiw_situation` distingue fila `queued`, runs ativas, pausas com gate/blockers,
   `needs_approval` (autor/motivo) e demais buckets,
   operações de controle e capacidade real (`worker_slots` × runs ativas).
@@ -344,9 +346,27 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`, `release`,
   `clean_apply`, `config_apply`, `sync_branch`, `close_issue`, `approve_issue`,
   `create_issue`, `approve`, `answer` e `ci_decision` pedem confirmação no
-  OpenCode; `pause`, `resume`, `cancel`, `operation_cancel`, `hold`, `unhold`,
-  `set_dependencies` e `ignore_visual_reference` são diretos. `clean_apply` e
-  `config_apply` também exigem `confirm=true`.
+  OpenCode; `pause`, `resume`, `cancel`, `operation_cancel`,
+  `operation_priority`, `hold`, `unhold`, `set_dependencies` e
+  `ignore_visual_reference` são diretos. `clean_apply` e `config_apply` também
+  exigem `confirm=true`.
+- A fila de operações ordena por `priority` desc, `requested_at` asc e `id`
+  asc (empates mantêm FIFO). `aiw_resume {run_id, priority}` aplica `priority`
+  opcional (default 0); `all=true` não propaga prioridade às filhas (ficam com
+  0). Para promover uma operação `queued` já enfileirada use
+  `aiw_operation_priority {operation_id, priority}` (sem `confirm` e sem exigir
+  daemon ativo; só altera `queued`, preserva `requested_at`):
+
+  ```text
+  aiw_operation_priority {operation_id: "op-...", priority: 10}
+  → status: queued
+  → priority: 10
+  ```
+
+  `priority` aparece em `aiw_operations`/`aiw_operation_show`/`control_operations`
+  e `control_queued_priority` por task (`0` é omitido). Não há preempção de
+  operação `running` nem política de justiça/starvation: prioridades altas
+  contínuas podem adiar as demais; negativos ficam abaixo do default 0.
 - `aiw_create_issue` cria na fonte ativa do daemon. O coordinator recebe o
   pedido em texto livre, estrutura os campos, chama `aiw_prepare_issue` e só
   cria com o `preview_id`; o draft exato fica no cache do MCP, sem reenviar os
@@ -1043,7 +1063,7 @@ engines:
 ### Engines
 
 - `claude`: modo headless `claude -p --output-format json`; custo/tokens vêm do JSON.
-- `opencode`: `opencode run --format json --dir <worktree>`; parsing tolerante de eventos NDJSON.
+- `opencode`: `opencode run --format json` com o worktree como `cwd` do processo; parsing tolerante de eventos NDJSON.
   - Custo e tokens são **somados** de todos os eventos `step_finish` emitidos (não é usado máximo nem um total final). Se o `step_finish` final não for emitido, o total fica parcial.
   - O provider/OpenCode pode reportar custo `0` (assinatura, promoção ou preço ausente); o AIW copia esse `0` fielmente.
   - `engines.opencode.pricing.<modelo>.input_per_mtok/output_per_mtok` é **opt-in** e só se aplica quando o custo reportado é exatamente `0`, com a fórmula `(input/1e6)*input_per_mtok + (output/1e6)*output_per_mtok`. Custo reportado `> 0` é preservado.
@@ -1066,7 +1086,7 @@ tasks:
   repo_path: ../app          # checkout local correspondente
   state: open
   labels: [aiw]
-  exclude_labels: [aiw:running, aiw:done, aiw:failed]
+  exclude_labels: [aiw:running, aiw:done, aiw:failed, aiw:hold]
   comment: true
   webhook_secret_env: GITHUB_WEBHOOK_SECRET
   # Política de coleta por autor (opcional; sem o bloco coleta tudo que
@@ -1087,6 +1107,7 @@ aiw daemon --source github --interval 60s
 ```
 
 - Lê issues via `gh` (precisa estar autenticado): título, corpo, labels, assignee e comentários entram no contexto.
+- `aiw:hold` é ignorada nativamente pela coleta em **qualquer** fonte (inclusive com `force`), então listá-la em `exclude_labels` é opcional/redundante; `hold`/`unhold` funcionam em GitHub e Linear, e a label também bloqueia a passagem periódica de delivery.
 - Itens `- [ ]`/`- [x]` do corpo viram critérios de aceite.
 - Write-back: `aiw:running` no claim; `aiw:done`/`aiw:failed` ao final, com comentário de run/branch/PR/custo; ao concluir, a issue é fechada.
 - O modo resolvido decide a entrega: `pr` inclui `Closes #N` no PR (a issue só fecha no merge); `local` conclui após integração e push verificado no remote configurado (inclusive GitLab ou outro host não-GitHub); `none` não entrega nem abre PR.
@@ -1160,6 +1181,15 @@ aiw daemon --source linear --interval 60s
   e-mail ou nome para resolver o assignee.
 - `Caps.Create`: a fonte cria issues pelo fluxo `aiw_prepare_issue` →
   `aiw_create_issue` do coordinator/MCP (`source.TaskCreator`).
+- `hold`/`unhold` (`aiw_hold`/`aiw_unhold`) funcionam também no Linear e
+  `approve_issue` também passa a funcionar, adicionando/removendo `aiw:hold` ou
+  labels de aprovação via atualização parcial (`addedLabelIds`/`removedLabelIds`)
+  sem substituir as demais labels. Labels existentes do time ou do workspace são
+  reaproveitadas; labels ausentes são criadas no time ao adicionar e nunca ao
+  remover.
+- `aiw:hold` impede a coleta da issue em qualquer fonte (inclusive com `force`;
+  use `unhold` para voltar a coletar) e bloqueia a passagem periódica de
+  delivery; removida a label, a issue volta a ser candidata.
 - Resolução na criação: `team` é a **key** obrigatória; `project` é opcional e
   resolvido pelo nome dentro do time (match exato e, só se não houver, fallback
   case-insensitive); labels são nomes (ausentes são criados no time via
@@ -1373,9 +1403,12 @@ Contribuições seguem o modelo inbound = outbound sob a mesma licença; veja [C
 - Review externo exige codebase GitHub (não apenas a source da tarefa) e ocupa o worker enquanto aguarda aprovação; `consume|require` com codebase `local`/`unsupported` é erro de configuração.
 - Runs antigas com PR aberto precisam de `aiw merge` ou reconciliação; o guard só age nas coletas novas.
 - Auto-merge valida CI pelo aiw porque o repo de exemplo não tem branch protection; não usa `--admin`.
-- Prioridade e notificações proativas ainda não estão expostas ao coordenador;
-  dependências são same-source. Sincronização automática de base é limitada a
-  estágios pré-implementação com worktree limpo.
+- Existe prioridade por operação de controle (`aiw_resume` com `priority` ou
+  `aiw_operation_priority`), mas não prioridade por issue/run/config; sem
+  preempção de `running` e sem política de justiça/starvation. Notificações
+  proativas ainda não estão expostas ao coordenador; dependências são
+  same-source. Sincronização automática de base é limitada a estágios
+  pré-implementação com worktree limpo.
 - Pausa vale na próxima chamada de engine; não há checkpoint dentro de uma chamada. Retomada de paused/canceladas é explícita (`aiw resume <id>` ou `aiw resume --all`); runs `manual` em `manual_review` e `delegated` em `pr_review`/`auto_merge_enabled` também têm a passagem periódica do daemon, e `resume` continua sendo o caminho explícito/pesado com sync de base.
 - Daemon processa uma máquina/clone por vez; claim entre máquinas depende de `doing`/fonte compartilhada ou conector remoto.
 - Worktrees/branches locais podem ser removidos automaticamente após entrega merged com `cleanup.enabled: true` (ADR 055); sem isso, use `aiw clean`. Branches remotas/PRs não são apagadas.
