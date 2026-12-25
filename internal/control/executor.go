@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -343,6 +344,8 @@ func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[
 		return e.runRerun(ctx, operation)
 	case ActionRefine:
 		return e.runRefine(ctx, operation)
+	case ActionScopeAmend:
+		return e.runScopeAmend(ctx, operation)
 	case ActionMerge:
 		return e.runMerge(ctx, operation)
 	case ActionSyncBranch:
@@ -476,6 +479,56 @@ func (e *Executor) runRefine(ctx context.Context, operation *Operation) (map[str
 		return result, ctx.Err()
 	}
 	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
+		return result, runErr
+	}
+	return result, nil
+}
+
+// stringSliceArg lê uma lista de strings dos args, aceitando []string ou []any
+// de strings após round-trip JSON.
+func stringSliceArg(args map[string]any, key string) ([]string, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, fmt.Errorf("args.%s ausente", key)
+	}
+	switch value := raw.(type) {
+	case []string:
+		return append([]string(nil), value...), nil
+	case []any:
+		out := make([]string, 0, len(value))
+		for i, item := range value {
+			text, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("args.%s[%d] não é string", key, i)
+			}
+			out = append(out, text)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("args.%s tipo inválido: %T", key, raw)
+	}
+}
+
+func (e *Executor) runScopeAmend(ctx context.Context, operation *Operation) (map[string]any, error) {
+	feedback, _ := operation.Args["feedback"].(string)
+	previewID, _ := operation.Args["preview_id"].(string)
+	paths, err := stringSliceArg(operation.Args, "paths")
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID, "preview_id": previewID}, err
+	}
+	_, applied, err := ApplyScopeAmend(e.cfg, operation.RunID, feedback, paths, previewID)
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID, "preview_id": previewID}, err
+	}
+	outcome, runErr := e.runner.Resume(ctx, operation.RunID, e.options(operation.Args))
+	result := outcomeResult(outcome, runErr)
+	result["preview_id"] = applied.PreviewID
+	result["paths"] = applied.Paths
+	result["round"] = applied.Round
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	if outcome.RunID == "" && runErr != nil {
 		return result, runErr
 	}
 	return result, nil
