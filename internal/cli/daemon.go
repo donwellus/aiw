@@ -164,6 +164,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			printConfigWarnings(cmd, cfg)
+			if err := cfg.ValidateEnvFile(); err != nil {
+				return err
+			}
 			resolvedDrainTimeout, drainOrigin := resolveDrainTimeout(
 				cmd.Flags().Changed("drain-timeout"), drainTimeout, cfg)
 			set, err := loadPromptSet(cmd, cfg, repoFlag)

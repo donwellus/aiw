@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -67,7 +66,7 @@ func (e *Exec) Run(ctx context.Context, req Request) (Result, error) {
 
 	cmd := exec.CommandContext(cctx, e.cfg.Command[0], args...)
 	cmd.Dir = req.Workdir
-	cmd.Env = append(os.Environ(), req.Env...)
+	cmd.Env = commandEnv(req.Env)
 	if promptVia == "stdin" {
 		cmd.Stdin = strings.NewReader(req.Prompt)
 	}

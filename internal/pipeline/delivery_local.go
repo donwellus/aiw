@@ -199,6 +199,11 @@ func (p *Pipeline) MergeRun(ctx context.Context, runID string) (*RunState, error
 	if err != nil {
 		return nil, err
 	}
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		return nil, envErr
+	}
 	dir := p.runDir(run)
 	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
 		return nil, err
@@ -229,6 +234,11 @@ func (p *Pipeline) MergeLocal(ctx context.Context, runID string) (*RunState, err
 	run, err := LoadRun(p.Cfg, runID)
 	if err != nil {
 		return nil, err
+	}
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		return nil, envErr
 	}
 	dir := p.runDir(run)
 	// backfill de codebase ANTES de inferir o modo em runs antigas.

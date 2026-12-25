@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/donwellus/aiw/internal/envfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -719,6 +720,9 @@ type Config struct {
 	Cleanup       CleanupConfig           `yaml:"cleanup"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
+	// EnvFile é o caminho relativo à raiz do arquivo de variáveis de ambiente
+	// repassadas a testes e engines. Vazio desliga o recurso.
+	EnvFile string `yaml:"env_file,omitempty"`
 
 	// Warnings acumula avisos de chaves desconhecidas do YAML e de
 	// migração/normalização. Não é serializado e não é editável pelo
@@ -1030,6 +1034,9 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if _, err := envfile.NormalizePath(c.EnvFile); err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
 	if _, ok := c.Engines[c.Defaults.Engine]; !ok {
 		return fmt.Errorf("engine padrão %q não está configurado", c.Defaults.Engine)
 	}
@@ -1282,6 +1289,40 @@ func (c *Config) StageModel(stage string) string {
 	return ec.Model
 }
 
+// EnvFileEnabled informa se env_file está configurado.
+func (c *Config) EnvFileEnabled() bool {
+	return c != nil && strings.TrimSpace(c.EnvFile) != ""
+}
+
+// LoadEnvFile lê e valida o env_file uma única vez, devolvendo um snapshot
+// imutável. Sem env_file devolve nil, nil.
+func (c *Config) LoadEnvFile() (*envfile.Snapshot, error) {
+	if c == nil || !c.EnvFileEnabled() {
+		return nil, nil
+	}
+	return envfile.Load(c.Root, c.EnvFile)
+}
+
+// ResolveEnvFilePath devolve o caminho absoluto do env_file configurado.
+func (c *Config) ResolveEnvFilePath() string {
+	if c == nil || !c.EnvFileEnabled() {
+		return ""
+	}
+	return filepath.Join(c.Root, c.EnvFile)
+}
+
+// ValidateEnvFile valida existência, leitura e sintaxe do env_file, se
+// configurado. Permissões e git ficam a cargo do aiw doctor.
+func (c *Config) ValidateEnvFile() error {
+	if c == nil || !c.EnvFileEnabled() {
+		return nil
+	}
+	if _, err := c.LoadEnvFile(); err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
+	return nil
+}
+
 func (c *Config) ResolvePath(p string) string {
 	if p == "" {
 		return ""
@@ -1450,6 +1491,7 @@ tasks:
   #   # key_env: TRELLO_KEY
   #   # token_env: TRELLO_TOKEN
 
+# env_file: .aiw/env   # arquivo opcional CHAVE=valor (relativo à raiz)
 codebase:
   path: .
   # remote: origin

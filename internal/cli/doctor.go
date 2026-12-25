@@ -50,6 +50,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			for _, warning := range cfg.Warnings {
 				warn("config: %s", warning)
 			}
+			checkEnvFile(cmd.Context(), cfg, ok, fail)
 			resolved, resolveErr := codebase.Resolve(cmd.Context(), cfg, nil, "")
 			if resolveErr != nil {
 				fail("codebase: %v", resolveErr)

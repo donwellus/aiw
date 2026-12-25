@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/donwellus/aiw/internal/envfile"
 )
 
 // Normalize migra campos legados, aplica defaults e materializa a projeção
@@ -13,6 +15,11 @@ import (
 // loader (builders de teste, eval) e idempotente: projeção estrutural +
 // espelhamento de Tasks + dedupe de warnings por texto.
 func (c *Config) Normalize() error {
+	normalized, err := envfile.NormalizePath(c.EnvFile)
+	if err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
+	c.EnvFile = normalized
 	if err := c.normalizeTasks(); err != nil {
 		return err
 	}

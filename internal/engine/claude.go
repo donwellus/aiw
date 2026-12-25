@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -52,7 +51,7 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 
 	cmd := exec.CommandContext(cctx, c.cfg.Bin, args...)
 	cmd.Dir = req.Workdir
-	cmd.Env = append(os.Environ(), req.Env...)
+	cmd.Env = commandEnv(req.Env)
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

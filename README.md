@@ -733,6 +733,86 @@ quando `mode` está ausente (`true`→`pr`, `false`→`local`); modo explícito
 vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 `warn config:`.
 
+### Variáveis de ambiente para testes e engines (`env_file`)
+
+`env_file` é um campo opcional de topo do `.aiw/config.yaml` que fixa por
+projeto as variáveis repassadas aos comandos de `codebase.test_commands` e às
+engines (em runs novas, retomadas e operações de controle). O caminho é relativo
+à raiz do projeto (`cfg.Root`); caminho absoluto ou que escape da raiz (ex.:
+`../fora`) é erro de config. `${VAR}` no valor continua sendo expandido pelo
+carregamento do YAML antes da resolução contra a raiz. Sem `env_file` o
+comportamento é idêntico ao anterior (o ambiente é apenas herdado).
+
+```yaml
+# .aiw/config.yaml
+env_file: .aiw/env
+```
+
+Exemplo de `.aiw/env` (arquivo ignorado pelo git e com permissão `0600`):
+
+```text
+# comentário de linha inteira
+DATABASE_URL=postgres://user:pass@localhost:5432/db_test
+SESSION_SECRET=valor com espaços, =, 'aspas' e $ sem expansão
+FLAG=1
+FLAG=2   # a última ocorrência vence; este comentário faz parte do valor
+```
+
+Formato aceito (parser próprio, sem shell):
+
+- leitura linha a linha, aceitando `\n` e `\r\n`; a última linha sem `\n` vale;
+- linhas vazias ou só com espaços são ignoradas;
+- comentários apenas de linha inteira: o primeiro caractere não branco é `#`
+  (não há comentário inline: `#` no meio do valor faz parte do valor);
+- cada linha válida tem `CHAVE=valor`: a chave é aparada e precisa casar com
+  `[A-Za-z_][A-Za-z0-9_]*`;
+- o valor é tudo após o primeiro `=`, preservado literalmente, inclusive
+  espaços à esquerda/direita, `=`, aspas simples/duplas, `$`, `#` e `\"`; não há
+  remoção de aspas, escapes, expansão de variáveis, `export`, shell,
+  interpolação nem multilinha;
+- chave duplicada: a última ocorrência vence;
+- linha sem `=` ou chave inválida invalida o arquivo; erros apontam arquivo,
+  linha e, quando disponível, o nome da chave — nunca o valor ou a linha crua.
+
+Precedência e propagação:
+
+- o arquivo sobrescreve variáveis de mesmo nome herdadas do processo do
+  daemon; variáveis herdadas não citadas continuam disponíveis; o ambiente final
+  é deduplicado (sem chaves duplicadas);
+- o arquivo é lido uma vez no início de cada execução (run nova, `resume`,
+  operação de controle que chama engine/testes), gerando um snapshot imutável
+  em memória para todas as engines/testes daquela execução; o snapshot não é
+  gravado em `run.json` nem em artefatos;
+- editar o arquivo durante uma execução não altera os valores em andamento; a
+  execução seguinte relê o arquivo e usa os novos valores sem reiniciar o
+  daemon; `resume` relê do zero;
+- falhas: `aiw daemon`, `aiw daemon start` e `aiw daemon restart` validam
+  existência e sintaxe antes de subir (no restart, antes de derrubar o daemon
+  antigo, que permanece vivo); em runtime, a run fica `paused` com o motivo e
+  nenhuma engine/teste é chamado e nenhum contador/rodada é consumido; em
+  operação de controle a operação falha com erro claro e a run alvo fica
+  `paused`.
+
+Privacidade e observabilidade:
+
+- logs, eventos (`events.jsonl`), `run.json`, artefatos, erros, saída do
+  `aiw doctor` e telemetria nunca contêm os valores do arquivo;
+- no sucesso, log/evento (`env_file.loaded`) registram apenas o caminho relativo
+  e a lista ordenada dos **nomes** das variáveis; no erro (`env_file.error`)
+  apenas caminho, linha/chave quando segura e a mensagem;
+
+`aiw doctor` valida, quando `env_file` está configurado: arquivo existente,
+sintaxe válida, não rastreado pelo git, ignorado pelo git (quando a raiz está
+em repositório git) e permissão sem bits de leitura para grupo/outros
+(`mode & 0o044 != 0`), recomendando `0600`. Corrija com `chmod 600 .aiw/env` e
+adicionando `.aiw/env` ao `.gitignore`. Sem `env_file`, o check não imprime nada.
+
+> **Aviso:** o agente e os processos filhos conseguem ler os valores do
+> `env_file`. Ele não é um cofre de segredos: use apenas para variáveis de
+> teste/desenvolvimento, nunca para segredo de produção. O `aiw` não registra os
+> valores, mas comandos de teste/engines podem imprimir o que quiserem no
+> próprio log; evite imprimir segredos nesses comandos.
+
 ### Codebase (resolução, remote e base)
 
 - `codebase.path` é a **fonte de resolução** do repo. `--repo` é o **único
