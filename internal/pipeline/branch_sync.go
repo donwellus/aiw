@@ -367,7 +367,7 @@ func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *workt
 			}
 		}
 		if p.resolveConflictsEnabled() {
-			state := &ConflictState{Attempts: 1, BaseRef: baseRef, BaseCommit: baseCommit, Files: append([]string(nil), conflicts...)}
+			state := &ConflictState{Attempts: 1, RoundSeq: p.conflictRoundSeqForCurrentAttempt(run, 1), BaseRef: baseRef, BaseCommit: baseCommit, Files: append([]string(nil), conflicts...)}
 			onFail := func(failErr error) (bool, error) {
 				_ = wt.AbortMergeAndReset(ctx, oldHead)
 				result.Result = "conflict"

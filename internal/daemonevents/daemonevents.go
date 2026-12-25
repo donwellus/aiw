@@ -18,6 +18,7 @@ import (
 const (
 	EventDraining       = "daemon.draining"
 	EventDrainTimeout   = "daemon.drain_timeout"
+	EventDrainCanceled  = "daemon.drain_canceled"
 	EventStopped        = "daemon.stopped"
 	EventStarted        = "daemon.started"
 	EventCleanupDone    = "cleanup.done"

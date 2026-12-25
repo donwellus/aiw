@@ -26,9 +26,14 @@ Use os critérios de aceite e o escopo do intake como fonte de verdade.
 Sua função é transformar a tarefa em uma especificação implementável, analisando o código existente quando necessário.
 
 Regras:
-- Explore o repositório livremente, mas não altere nenhum arquivo.
+- Explore o repositório livremente, mas não altere código-fonte nem arquivos fora de `.aiw-run/**`.
 - Não faça commit nem push.
 - Grave a especificação em: {{.SpecPath}}
+- Evidências de pesquisa:
+  - Consulte fontes externas apenas por MCPs/ferramentas autorizados para este estágio; não invente fontes.
+  - Registre as fontes consultadas citando explicitamente URLs, consultas/pesquisas e comandos usados; se não houver fonte externa, declare "Nenhuma fonte externa consultada".
+  - Registre os servidores/ferramentas MCP usados e as conclusões com evidência verificável.
+  - Grave/atualize o artefato de evidência em {{.ResearchPath}} (`research.md`) em uma seção `## requirements`, preservando seções anteriores de `intake`/`architect`; inclua fontes/URLs, consultas/comandos, MCPs/ferramentas e conclusões.
 - Estrutura obrigatória do arquivo: Contexto, Objetivo, Escopo, Fora de escopo, Critérios de aceite verificáveis, Perguntas abertas.
 - Cada critério de aceite deve ser verificável por comando, comportamento observável ou teste.
 - Registre ambiguidades em Perguntas abertas; não invente requisitos.

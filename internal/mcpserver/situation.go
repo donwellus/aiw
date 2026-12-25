@@ -71,6 +71,7 @@ type situationTask struct {
 	Status                   string                         `json:"status"`
 	Stage                    string                         `json:"stage,omitempty"`
 	Delivery                 string                         `json:"delivery,omitempty"`
+	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
 	BaseCommit               string                         `json:"base_commit,omitempty"`
 	BaseBranch               string                         `json:"base_branch,omitempty"`
@@ -88,6 +89,7 @@ type situationTask struct {
 	PRURL                    string                         `json:"pr_url,omitempty"`
 	CILogs                   map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
 	ExternalReviewPending    []string                       `json:"external_review_pending,omitempty"`
+	GuidanceSummary          *pipeline.GuidanceSummary      `json:"guidance_summary,omitempty"`
 	CostUSD                  float64                        `json:"cost_usd"`
 	LastEventAt              time.Time                      `json:"last_event_at,omitempty"`
 	ElapsedSeconds           int64                          `json:"elapsed_seconds,omitempty"`
@@ -96,6 +98,7 @@ type situationTask struct {
 	ControlQueuedPosition    int                            `json:"control_queued_position,omitempty"`
 	ControlQueuedAction      string                         `json:"control_queued_action,omitempty"`
 	ControlQueuedOperationID string                         `json:"control_queued_operation_id,omitempty"`
+	ControlQueuedPriority    int                            `json:"control_queued_priority,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -155,6 +158,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 			entry.ControlQueuedPosition = info.Position
 			entry.ControlQueuedAction = info.Action
 			entry.ControlQueuedOperationID = info.OperationID
+			entry.ControlQueuedPriority = info.Priority
 		}
 		switch task.Status {
 		case "queued":
@@ -326,6 +330,12 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			result.Gate = escalatedGate(run)
 			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
 				result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+			}
+			result.GuidanceSummary = pipeline.BuildGuidanceSummary(run)
+			if run.ReviewProgress != nil {
+				progress := *run.ReviewProgress
+				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
+				result.ReviewProgress = &progress
 			}
 			if result.Network == nil {
 				result.Network = run.Network

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,18 +34,23 @@ func (s *deliverScenario) do(ctx context.Context) error {
 
 // roundState reúne o que uma rodada interrompida não pode deixar diferente.
 type roundState struct {
-	Head, Status, Diff string
-	Artifacts          []string
-	CIRounds           int
-	CIDecision         string
-	CIError            string
-	ExternalRounds     int
-	ExternalDecision   string
-	Conflict           ConflictState
-	BaseSync           BaseSyncState
-	PRJSONRetry        bool
-	DeliveryStatus     string
-	BaseCommit         string
+	Head, Status, Diff      string
+	Artifacts               []string
+	CIRounds                int
+	CIDecision              string
+	CIError                 string
+	ExternalRounds          int
+	ExternalDecision        string
+	ExternalAnalysisSeq     int
+	ExternalNoProgress      map[string]int
+	ExternalProcessed       []string
+	ExternalPendingDecision []string
+	ExternalLastFeedback    time.Time
+	Conflict                ConflictState
+	BaseSync                BaseSyncState
+	PRJSONRetry             bool
+	DeliveryStatus          string
+	BaseCommit              string
 }
 
 func (s *deliverScenario) state(t *testing.T, run *RunState) roundState {
@@ -57,7 +64,7 @@ func (s *deliverScenario) state(t *testing.T, run *RunState) roundState {
 		PRJSONRetry:    run.PRJSONRetry != nil && run.PRJSONRetry.Attempted,
 	}
 	for _, dir := range []string{filepath.Join(run.Worktree, ".aiw-run"), s.p.runDir(run)} {
-		for _, pattern := range []string{"*-round-*", "conflict*.md", "pr.md", "test.log"} {
+		for _, pattern := range []string{"*-round-*", "conflict*.md", "pr.md", "test.log", "external-review-conflict.md", "external-review-limit.md", "external-review-blocked.md"} {
 			matches, err := filepath.Glob(filepath.Join(dir, pattern))
 			if err != nil {
 				t.Fatal(err)
@@ -69,7 +76,18 @@ func (s *deliverScenario) state(t *testing.T, run *RunState) roundState {
 		out.CIRounds, out.CIDecision, out.CIError = run.CIFix.Rounds, run.CIFix.LastDecision, run.CIFix.LastError
 	}
 	if run.ExternalReview != nil {
-		out.ExternalRounds, out.ExternalDecision = run.ExternalReview.Rounds, run.ExternalReview.LastDecision
+		out.ExternalRounds = run.ExternalReview.Rounds
+		out.ExternalDecision = run.ExternalReview.LastDecision
+		out.ExternalAnalysisSeq = run.ExternalReview.AnalysisSeq
+		out.ExternalLastFeedback = run.ExternalReview.LastFeedbackAt
+		if len(run.ExternalReview.NoProgress) > 0 {
+			out.ExternalNoProgress = make(map[string]int, len(run.ExternalReview.NoProgress))
+			for id, count := range run.ExternalReview.NoProgress {
+				out.ExternalNoProgress[id] = count
+			}
+		}
+		out.ExternalProcessed = append([]string(nil), run.ExternalReview.Processed...)
+		out.ExternalPendingDecision = append([]string(nil), run.ExternalReview.PendingDecision...)
 	}
 	if run.Conflict != nil {
 		out.Conflict = *run.Conflict
@@ -302,7 +320,27 @@ func TestDeliverPauseUndoFailureIsNotPause(t *testing.T) {
 	}
 }
 
-func TestCIFixCompletesWhenNoCallLeft(t *testing.T) {
+func installGitPauseHook(t *testing.T, action, marker string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arm := filepath.Join(t.TempDir(), "arm")
+	if err := os.WriteFile(arm, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\n%s \"$@\"\ncode=$?\nif [ $code -eq 0 ] && [ \"$1\" = %q ] && [ -f \"$AIW_PAUSE_ARM\" ]; then\n  rm -f \"$AIW_PAUSE_ARM\"\n  : > \"$AIW_PAUSE_MARKER\"\nfi\nexit $code\n", realGit, action)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIW_PAUSE_ARM", arm)
+	t.Setenv("AIW_PAUSE_MARKER", marker)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestDeliverPauseCheckpointsBeforeCommit(t *testing.T) {
 	cases := []struct {
 		name     string
 		span     string
@@ -312,7 +350,7 @@ func TestCIFixCompletesWhenNoCallLeft(t *testing.T) {
 	}{
 		{"ci", "stage.ci-correct", "ci-fix-round-1.md", `DECISION: FIX_CODE\nCOMMIT: fix(ci): completa\nDETAILS: ok\n`,
 			func(t *testing.T) *deliverScenario { return ciFixScenario(t, "run-complete-ci") }},
-		{"review externo", "stage.external-review", "external-review-round-1.md", `DECISION: FIXED\nCOMMIT: fix(review): completa\nREPLY: ok\n`,
+		{"review externo", "stage.external-review", "external-review-round-1.md", `DECISION: FIXED\nCOMMIT: fix(review): completa\nREPLY: ok\nITEM_REPLY: pr-comment:IC_external | FIXED | ok\n`,
 			func(t *testing.T) *deliverScenario { return externalScenario(t, "run-complete-ext") }},
 	}
 	for _, tc := range cases {
@@ -320,16 +358,172 @@ func TestCIFixCompletesWhenNoCallLeft(t *testing.T) {
 			s := tc.build(t)
 			twoPhaseEngine(t, s.cfg, tc.artifact, tc.first, "")
 			sw := newPauseSwitch(t, "run", s.cfg, s.run.ID)
+			ctx := WithPauseSources(context.Background(), sw.sources())
+			before := s.state(t, s.run)
 			s.probe.during(tc.span+"#1", sw.on)
-			if err := s.do(WithPauseSources(context.Background(), sw.sources())); err != nil {
-				t.Fatalf("correção completa deveria terminar testes, commit e push: %v", err)
+			if err := s.do(ctx); !errors.Is(err, ErrPauseRequested) {
+				t.Fatalf("err = %v; esperado ErrPauseRequested no checkpoint antes do commit", err)
+			}
+			if got := s.probe.count(tc.span); got != 1 {
+				t.Fatalf("engine chamada %d vez(es); esperado 1", got)
 			}
 			if got := s.probe.count("stage.test"); got != 1 {
-				t.Fatalf("testes = %d", got)
+				t.Fatalf("testes = %d; deveriam terminar antes do checkpoint", got)
+			}
+			s.assertUndone(t, before)
+			if got := s.probe.count("stage.test"); got != 1 {
+				t.Fatalf("testes refeitos no rollback: %d", got)
+			}
+			sw.off()
+		})
+	}
+}
+
+func TestDeliverPauseBeforePushUndoesLocalCommit(t *testing.T) {
+	cases := []struct {
+		name     string
+		artifact string
+		first    string
+		second   string
+		subject  string
+		build    func(t *testing.T) *deliverScenario
+	}{
+		{
+			"ci", "ci-fix-round-1.md",
+			`DECISION: FIX_CODE\nCOMMIT: fix(ci): primeira\nDETAILS: ok\n`,
+			`DECISION: FIX_CODE\nCOMMIT: fix(ci): refeita\nDETAILS: ok\n`,
+			"fix(ci): refeita",
+			func(t *testing.T) *deliverScenario { return ciFixScenario(t, "run-pause-push-ci") },
+		},
+		{
+			"review externo", "external-review-round-1.md",
+			`DECISION: FIXED\nCOMMIT: fix(review): primeira\nREPLY: ok\nITEM_REPLY: pr-comment:IC_external | FIXED | ok\n`,
+			`DECISION: FIXED\nCOMMIT: fix(review): refeita\nREPLY: ok\nITEM_REPLY: pr-comment:IC_external | FIXED | ok\n`,
+			"fix(review): refeita",
+			func(t *testing.T) *deliverScenario { return externalScenario(t, "run-pause-push-ext") },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.build(t)
+			twoPhaseEngine(t, s.cfg, tc.artifact, tc.first, tc.second)
+			initialHead := strings.TrimSpace(runTestGit(t, s.run.Worktree, "rev-parse", "HEAD"))
+			remoteBefore, err := worktreeRemoteSHA(t, filepath.Join(s.cfg.Root, "demo"), "origin", s.run.Branch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(s.cfg.RunsDir(), s.run.ID, PauseMarker)
+			installGitPauseHook(t, "commit", marker)
+			ctx := WithPauseSources(context.Background(), PauseSources{RunMarker: true})
+			before := s.state(t, s.run)
+			if err := s.do(ctx); !errors.Is(err, ErrPauseRequested) {
+				t.Fatalf("err = %v; esperado ErrPauseRequested no checkpoint antes do push", err)
+			}
+			s.assertUndone(t, before)
+			if head := strings.TrimSpace(runTestGit(t, s.run.Worktree, "rev-parse", "HEAD")); head != initialHead {
+				t.Fatalf("commit local não foi desfeito: head=%s inicial=%s", head, initialHead)
+			}
+			remoteAfter, err := worktreeRemoteSHA(t, filepath.Join(s.cfg.Root, "demo"), "origin", s.run.Branch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(remoteAfter) != strings.TrimSpace(remoteBefore) {
+				t.Fatalf("remote mudou: %q -> %q", remoteBefore, remoteAfter)
+			}
+			if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+
+			if err := s.do(ctx); err != nil {
+				t.Fatalf("análise refeita: %v", err)
+			}
+			if got := strings.TrimSpace(runTestGit(t, s.run.Worktree, "log", "-1", "--format=%s")); got != tc.subject {
+				t.Fatalf("commit = %q; esperado %q", got, tc.subject)
 			}
 			head := strings.TrimSpace(runTestGit(t, s.run.Worktree, "rev-parse", "HEAD"))
-			if remote := runTestGit(t, s.run.Worktree, "ls-remote", "origin", "refs/heads/"+s.run.Branch); !strings.HasPrefix(remote, head) {
-				t.Fatalf("head %s não publicado: %q", head, remote)
+			remoteAfter, err = worktreeRemoteSHA(t, filepath.Join(s.cfg.Root, "demo"), "origin", s.run.Branch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(remoteAfter) != head {
+				t.Fatalf("head remoto = %q; esperado %q", remoteAfter, head)
+			}
+			loaded, err := LoadRun(s.cfg, s.run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "review externo" {
+				if loaded.ExternalReview.AnalysisSeq != 1 {
+					t.Fatalf("AnalysisSeq = %d; esperado 1 (mesma análise)", loaded.ExternalReview.AnalysisSeq)
+				}
+				if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-1.md")); err != nil {
+					t.Fatalf("artefato da análise refeita ausente: %v", err)
+				}
+			} else if loaded.CIFix.Rounds != 1 {
+				t.Fatalf("CIFix.Rounds = %d; esperado 1", loaded.CIFix.Rounds)
+			}
+		})
+	}
+}
+
+func TestDeliverPauseAfterPushConcludesAnalysis(t *testing.T) {
+	cases := []struct {
+		name     string
+		artifact string
+		first    string
+		build    func(t *testing.T) *deliverScenario
+	}{
+		{"ci", "ci-fix-round-1.md", `DECISION: FIX_CODE\nCOMMIT: fix(ci): completa\nDETAILS: ok\n`,
+			func(t *testing.T) *deliverScenario { return ciFixScenario(t, "run-pause-after-push-ci") }},
+		{"review externo", "external-review-round-1.md", `DECISION: FIXED\nCOMMIT: fix(review): completa\nREPLY: ok\nITEM_REPLY: pr-comment:IC_external | FIXED | ok\n`,
+			func(t *testing.T) *deliverScenario { return externalScenario(t, "run-pause-after-push-ext") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.build(t)
+			twoPhaseEngine(t, s.cfg, tc.artifact, tc.first, "")
+			marker := filepath.Join(s.cfg.RunsDir(), s.run.ID, PauseMarker)
+			installGitPauseHook(t, "push", marker)
+			ctx := WithPauseSources(context.Background(), PauseSources{RunMarker: true})
+			if err := s.do(ctx); err != nil {
+				t.Fatalf("pausa após push não pode desfazer a análise: %v", err)
+			}
+			head := strings.TrimSpace(runTestGit(t, s.run.Worktree, "rev-parse", "HEAD"))
+			remoteAfter, err := worktreeRemoteSHA(t, filepath.Join(s.cfg.Root, "demo"), "origin", s.run.Branch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(remoteAfter) != head {
+				t.Fatalf("head remoto = %q; esperado %q", remoteAfter, head)
+			}
+			loaded, err := LoadRun(s.cfg, s.run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "review externo" {
+				if loaded.ExternalReview.AnalysisSeq != 1 || loaded.ExternalReview.Rounds != 1 {
+					t.Fatalf("estado = %+v", loaded.ExternalReview)
+				}
+				if len(loaded.ExternalReview.Processed) != 1 || loaded.ExternalReview.Processed[0] != "pr-comment:IC_external" {
+					t.Fatalf("Processed = %+v", loaded.ExternalReview.Processed)
+				}
+				events := findPRJSONEvent(prJSONDeliveryEvents(t, s.cfg, s.run.ID), "external_review.fixed")
+				if len(events) != 1 || events[0]["counted"] != true {
+					t.Fatalf("external_review.fixed = %+v", events)
+				}
+			} else {
+				if loaded.CIFix.Rounds != 1 || loaded.CIFix.LastHead != head {
+					t.Fatalf("CIFix = %+v", loaded.CIFix)
+				}
+				if countEvents(t, s.cfg, s.run.ID, "ci.fix.pushed") != 1 {
+					t.Fatal("ci.fix.pushed ausente")
+				}
+			}
+			if err := s.p.stopRequested(ctx, s.p.runDir(s.run)); !errors.Is(err, ErrPauseRequested) {
+				t.Fatalf("pausa ativa não seria observada no próximo checkpoint: %v", err)
+			}
+			if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
 			}
 		})
 	}

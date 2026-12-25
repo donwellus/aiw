@@ -88,11 +88,13 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.CorrectionPath |
 | prompts.Data.DiffPath |
 | prompts.Data.TestLogPath |
+| prompts.Data.ResearchPath |
 | prompts.Data.TestLog |
 | prompts.Data.Diff |
 | prompts.Data.PRPath |
 | prompts.Data.Feedback |
 | prompts.Data.HumanFeedback |
+| prompts.Data.Guidance |
 | prompts.Data.ReviewRound |
 | prompts.Data.ExternalFeedback |
 | prompts.Data.ExternalPath |
@@ -115,12 +117,58 @@ Os 12 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.ReviewPartNumber |
 | prompts.Data.ReviewPartTotal |
 | prompts.Data.ReviewPartFiles |
+| prompts.Data.ReviewDiffPath |
+| prompts.Data.ReviewDiffIndex |
+| prompts.Data.PreviousReviewPath |
+| prompts.Data.ReviewSupportFiles |
+| prompts.Data.ReviewPreviousBlockers |
+| prompts.Data.ReviewMode |
 | prompts.Data.TestLogTruncated |
 | prompts.Data.TestLogShownBytes |
 | prompts.Data.TestLogTotalBytes |
 
 Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
 .Task.Description e .Task.ExternalID.
+
+## Re-revisão no prompt review
+
+O prompt review recebe .ReviewMode com um destes valores:
+
+- completa: revisão do diff completo contra BaseCommit; todos os arquivos são
+  numerados na cobertura e .Diff recebe o diff completo (ou fica omitido acima
+  do limite, com .DiffPath e .DiffIndex);
+- diferenca: re-revisão restrita à diferença real entre a árvore da última
+  revisão concluída e a árvore atual. .ReviewDiffPath aponta para
+  review-diff.patch, .ReviewDiffIndex lista os arquivos da diferença,
+  .DiffPath/.DiffIndex continuam apontando o diff completo (consulta),
+  .PreviousReviewPath aponta review-round-<n-1>.md quando existe,
+  .ReviewPreviousBlockers lista os bloqueios da revisão anterior e
+  .ReviewSupportFiles lista arquivos não alterados de apoio (fora da diferença
+  e das partes). Quando cabe no limite, .Diff recebe a diferença; na revisão por
+  partes, apenas arquivos da diferença entram em .ReviewPartFiles;
+- verificacao: chamada dedicada para conferir bloqueios anteriores em arquivos
+  fora da diferença, com .ReviewPreviousBlockers e .ReviewSupportFiles.
+
+A tabela de cobertura distingue arquivos revisados nesta rodada (número da
+parte) de arquivos revisados anteriormente ("anterior"). Campos novos são
+strings/slices com valor zero; prompts customizados que não os usem continuam
+válidos com missingkey=zero. Em modo diferenca, .Diff carrega a diferença quando
+cabe no limite; prompts customizados que esperem .Diff como diff completo devem
+consultar .DiffPath.
+
+## Evidência de pesquisa e research.md
+
+Os estágios de investigação (intake, requirements e architect) recebem
+{{.ResearchPath}}, que aponta para .aiw-run/research.md. Os prompts
+instruem o agente a consultar apenas MCPs/ferramentas autorizados, citar URLs,
+consultas/pesquisas e comandos usados (ou declarar "Nenhuma fonte externa
+consultada"), registrar os MCPs/ferramentas usados e as conclusões com
+evidência, e gravar/atualizar uma seção do estágio preservando as seções dos
+estágios anteriores. O pipeline não fabrica evidência: se o agente não gravar o
+arquivo, ele apenas não existirá. Quando presente, .aiw-run/research.md é
+espelhado em .aiw/runs/<run-id>/research.md e registrado em run.artifacts.
+Prompts customizados antigos continuam válidos com missingkey=zero (o campo
+ausente renderiza vazio).
 
 ## Campos de prompts.JudgeData
 
