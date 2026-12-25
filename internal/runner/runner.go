@@ -65,6 +65,11 @@ func New(cfg *config.Config, store *state.Store, pipe *pipeline.Pipeline) *Runne
 
 func (r *Runner) Check(task *source.Task, force bool) (Outcome, bool) {
 	out := Outcome{TaskID: task.ExternalID, Title: task.Title}
+	if source.HasLabel(task.Labels, source.HoldLabel) {
+		out.Status = "skipped"
+		out.Reason = fmt.Sprintf("em hold (%s)", source.HoldLabel)
+		return out, true
+	}
 	if force {
 		return out, false
 	}
