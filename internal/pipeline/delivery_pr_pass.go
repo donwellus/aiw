@@ -123,6 +123,17 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return out, nil
 	}
 
+	if ActiveDecisionResume(run) {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = decisionResumePendingReason(run)
+		return out, fmt.Errorf("%w: %s", ErrDeliveryPending, out.Reason)
+	}
+	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = externalDecisionPendingReason
+		return out, fmt.Errorf("%w: %s", ErrDeliveryPending, out.Reason)
+	}
+
 	if resume {
 		recheck, err := p.applyResumePolicy(ctx, run, status, trace)
 		if err != nil {

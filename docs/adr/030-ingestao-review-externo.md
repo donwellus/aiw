@@ -261,6 +261,47 @@ ficava em `pending_decision`, mas a lista era só observabilidade. Com isso:
 - `delivery.merge: auto` não usa as threads nem o novo retorno de `NO_ACTION`.
 - Auto-merge já armado no host não é desarmado quando surge um conflito.
 
+## Atualização #187 — decisão humana por item e emenda de spec/plano
+
+### Contexto
+
+`CONFLICT`/`NEEDS_CLARIFICATION` pausavam a run sem caminho para uma pessoa
+decidir item por item e emendar apenas `spec.md`/`plan.md`, preservando o
+worktree e retomando a mesma run sem refazer os estágios concluídos.
+
+### Decisão
+
+1. A decisão humano por item fica no run (`external_review.decisions`), com
+   `ACCEPT`/`REJECT`/`DEFER`, justificativa, `decided_by`, `decided_at`, status,
+   `preview_id`, `amendment_id`, `fixed_sha` e snapshot `feedback`.
+2. O fluxo é `aiw_review_decision_preview` → confirmação humana →
+   `aiw_review_decision` (`preview_id` + `confirm=true`), com equivalentes CLI
+   `aiw review-decision-preview`/`aiw review-decision`. O preview é persistido
+   em `previews/review-decision/`, tem TTL de 30 minutos, uso único, lock de
+   apply, fingerprint `ff-<sha256>` do review vivo e `preview_id` hash do
+   payload. O modelo de emenda roda em diretório temporário isolado e nunca no
+   worktree. Comentário no PR não é decisão.
+3. `ACCEPT` emenda `spec.md`/`plan.md` atomicamente (histórico em
+   `amendments/<amendment_id>/`, rollback completo em falha,
+   `SCOPE_CHANGE` sempre recusado) e cria `decision_resume` para retomar no
+   corretor externo sem consumir `max_fix_rounds`. `REJECT`/`DEFER` publicam a
+   justificativa conforme `external_reply`, saem de `pending_decision` e vão para
+   `Processed`; itens sem decisão continuam em `pending_decision` e bloqueiam
+   entrega/auto-merge.
+4. A retomada exige `FIXED` com `ITEM_REPLY FIXED` para todos os `ACCEPT`, roda
+   testes e revisão proporcional (`prompts/proportional-review.md`) do diff
+   `baseline_head → worktree` contra a spec emendada antes de commit/push/resposta
+   com SHA. Bloqueios vão para `correction_blocked` ou `proportional_blocked`;
+   `aiw resume` explícito concede uma nova tentativa e a passagem periódica não
+   reexecuta nem arma auto-merge. Novas decisões são recusadas enquanto
+   `decision_resume` está ativo.
+5. Eventos `external_review.*` cobrem decisão, emenda aplicada/recusada/rollback,
+   correção excepcional, bloqueios, validação proporcional, itens corrigidos e
+   falha de resposta; `run_show`/`situation` expõem decisões, emendas e
+   `decision_resume`.
+
+Detalhes completos em `docs/adr/064-decisao-review-externo-emenda-spec.md`.
+
 ## Atualização #196 — rodada de correção versus análise
 
 ### Contexto
