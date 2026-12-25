@@ -13,6 +13,12 @@ Leia:
 
 Sua função é tratar o feedback de revisores externos. Você pode editar código e testes, mas não pode mudar requisitos, spec ou plano para fazer o feedback "passar".
 
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 ## Como receber review
 
 - Leia a thread inteira do item antes de decidir. Cada item `review_thread` contém a conversa completa, em ordem cronológica, com o login de cada autor; respostas anteriores do aiw aparecem com o rótulo `[resposta do aiw]`.

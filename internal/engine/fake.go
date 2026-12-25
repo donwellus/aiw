@@ -146,6 +146,15 @@ PART P2: Integração
 		return Result{Output: "implementação simulada criada em " + name + "\n"}, nil
 	case "review":
 		return Result{Output: "APROVADO\n\nRevisão simulada pelo engine fake.\n"}, nil
+	case "external-sync":
+		lowerPrompt := strings.ToLower(req.Prompt)
+		if strings.Contains(lowerPrompt, "external-sync-conflict") {
+			return Result{Output: "DECISION: CONFLICT\nREASON: commits externos contrariam a especificação\nSUMMARY: commits externos desfazem parte da entrega\n"}, nil
+		}
+		if strings.Contains(lowerPrompt, "external-sync-invalid") {
+			return Result{Output: "sem decisão válida\n"}, nil
+		}
+		return Result{Output: "DECISION: ABSORB\nREASON: compatível com spec/plano\nSUMMARY: commits externos compatíveis com a entrega\n"}, nil
 	case "pr":
 		if strings.Contains(req.Prompt, "Regeneração obrigatória do pr.json") {
 			return fakePRJSONRetry(req.Workdir)

@@ -678,3 +678,92 @@ func TestExternalSyncPushUsesNoForce(t *testing.T) {
 		t.Fatalf("nenhum push registrado no wrapper: %q", data)
 	}
 }
+
+func TestExternalSyncIsBaseOnlyExternalUpdateMatrix(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fast_forward_apenas_commits_da_base", func(t *testing.T) {
+		dir, bare, wt := newExtWorktreeRemoteRepo(t)
+		oldHead := extRunGit(t, dir, "rev-parse", "HEAD^")
+		mainHead := extAdvanceMain(t, bare, 2)
+		if err := wt.Fetch(ctx, "origin", "main"); err != nil {
+			t.Fatalf("fetch main: %v", err)
+		}
+		baseOnly, err := wt.IsBaseOnlyExternalUpdate(ctx, oldHead, mainHead, mainHead)
+		if err != nil {
+			t.Fatalf("IsBaseOnlyExternalUpdate: %v", err)
+		}
+		if !baseOnly {
+			t.Fatalf("fast-forward para base (%s..%s) deveria ser base-only", oldHead, mainHead)
+		}
+	})
+	t.Run("merge_com_resolucao_manual", func(t *testing.T) {
+		dir, wt, _, _, mainHead, pLocal := extBuildBaseMergeScenario(t, 2)
+		extRunGit(t, dir, "reset", "--hard", pLocal)
+		conflicts, err := wt.MergeNoCommit(ctx, mainHead)
+		if err != nil || len(conflicts) != 0 {
+			t.Fatalf("MergeNoCommit: conflicts=%v err=%v", conflicts, err)
+		}
+		// Altera a árvore do merge além do resultado automático da base.
+		if err := os.WriteFile(filepath.Join(dir, "resolucao-manual.txt"), []byte("manual\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := wt.CommitMerge(ctx); err != nil {
+			t.Fatalf("CommitMerge: %v", err)
+		}
+		manualMerge := extRunGit(t, dir, "rev-parse", "HEAD")
+		baseOnly, err := wt.IsBaseOnlyExternalUpdate(ctx, pLocal, manualMerge, mainHead)
+		if err != nil {
+			t.Fatalf("IsBaseOnlyExternalUpdate: %v", err)
+		}
+		if baseOnly {
+			t.Fatalf("merge com resolução manual (%s) não pode ser base-only", manualMerge)
+		}
+	})
+}
+
+func TestExternalSyncAnalysisGitHelpers(t *testing.T) {
+	ctx := context.Background()
+	t.Run("commits_e_diff", func(t *testing.T) {
+		dir, bare, wt := newExtWorktreeRemoteRepo(t)
+		oldHead := extRunGit(t, dir, "rev-parse", "HEAD")
+		mainHead := extAdvanceMain(t, bare, 1)
+		remote := extPushFeatureCommit(t, bare, "external.txt", "external\n")
+		if err := wt.Fetch(ctx, "origin", "feature"); err != nil {
+			t.Fatalf("fetch: %v", err)
+		}
+		extRunGit(t, dir, "fetch", "origin")
+		commits, err := wt.CommitsInRange(ctx, oldHead, remote, mainHead)
+		if err != nil {
+			t.Fatalf("CommitsInRange: %v", err)
+		}
+		if len(commits) != 1 || commits[0].SHA != remote || commits[0].Base || commits[0].Author != "Test" || commits[0].Email != "test@example.com" || len(commits[0].Files) != 1 || commits[0].Files[0] != "external.txt" {
+			t.Fatalf("commits = %+v", commits)
+		}
+		diff, err := wt.RangeDiff(ctx, oldHead, remote, 0)
+		if err != nil || !strings.Contains(diff, "external.txt") {
+			t.Fatalf("RangeDiff = %q err=%v", diff, err)
+		}
+		truncated, err := wt.RangeDiff(ctx, oldHead, remote, 10)
+		if err != nil || !strings.HasSuffix(truncated, "\n...(diff truncado)\n") || len(truncated) > 10+len("\n...(diff truncado)\n") {
+			t.Fatalf("RangeDiff truncado = %q err=%v", truncated, err)
+		}
+		if baseOnly, err := wt.IsBaseOnlyExternalUpdate(ctx, oldHead, remote, mainHead); err != nil || baseOnly {
+			t.Fatalf("commit próprio não deveria ser base-only: baseOnly=%v err=%v", baseOnly, err)
+		}
+	})
+	t.Run("merge_limpo_da_base", func(t *testing.T) {
+		dir, wt, mergeHead, remote, mainHead, pLocal := extBuildBaseMergeScenario(t, 2)
+		_ = dir
+		baseOnly, err := wt.IsBaseOnlyExternalUpdate(ctx, pLocal, mergeHead, mainHead)
+		if err != nil || !baseOnly {
+			t.Fatalf("merge limpo da base deveria ser base-only: baseOnly=%v err=%v", baseOnly, err)
+		}
+		// O head externo remoto tem commit próprio; não é base-only.
+		if bo, err := wt.IsBaseOnlyExternalUpdate(ctx, pLocal, remote, mainHead); err != nil || bo {
+			t.Fatalf("commit externo próprio não deveria ser base-only: bo=%v err=%v", bo, err)
+		}
+		if tree, ok, err := wt.MergeTree(ctx, pLocal, mainHead); err != nil || !ok || !baseMergeSHARe.MatchString(tree) {
+			t.Fatalf("MergeTree = %q ok=%v err=%v", tree, ok, err)
+		}
+	})
+}

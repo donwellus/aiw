@@ -10,12 +10,39 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
+// CommitInfo descreve um commit externo coletado para análise da absorção.
+type CommitInfo struct {
+	SHA     string
+	Author  string
+	Email   string
+	Subject string
+	Body    string
+	Parents []string
+	Files   []string
+	Base    bool
+	Merge   bool
+}
+
+const externalPromptDataToken = "DADOS_NAO_CONFIAVEIS_COMMITS_EXTERNOS"
+
 var (
-	baseMergeSHARe = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
-	baseMergeLine  = regexp.MustCompile(`^AIW-Base-Merge: base=([0-9a-f]{40,64})$`)
+	baseMergeSHARe            = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+	baseMergeLine             = regexp.MustCompile(`^AIW-Base-Merge: base=([0-9a-f]{40,64})$`)
+	externalPromptDataTokenRe = regexp.MustCompile(`(?i)` + externalPromptDataToken)
 )
+
+// NeutralizeExternalPromptMarkers impede que conteúdo externo não confiável
+// contenha os delimitadores fixos do bloco de dados do prompt, fechando o
+// bloco e injetando instruções fora da área declarada como dados.
+func NeutralizeExternalPromptMarkers(s string) string {
+	if !strings.Contains(strings.ToUpper(s), externalPromptDataToken) {
+		return s
+	}
+	return externalPromptDataTokenRe.ReplaceAllString(s, externalPromptDataToken+"_NEUTRALIZADO")
+}
 
 // FastForwardTo avança o worktree por fast-forward até ref. Não cria commit de
 // merge e falha sem alterar HEAD quando o fast-forward não é possível.
@@ -64,14 +91,15 @@ func (w *Worktree) DiscardTo(ctx context.Context, ref string) error {
 }
 
 // DiffNames lista os caminhos alterados entre dois commits, normalizados e
-// ordenados.
+// ordenados. Usa --no-renames para reportar origem e destino de renomes/e
+// remoções, evitando omitir caminhos protegidos como .github/workflows/.
 func (w *Worktree) DiffNames(ctx context.Context, from, to string) ([]string, error) {
 	from = strings.TrimSpace(from)
 	to = strings.TrimSpace(to)
 	if from == "" || to == "" {
 		return nil, errors.New("diff names: from e to obrigatórios")
 	}
-	out, err := git(ctx, w.Path, "diff", "--name-only", from+".."+to)
+	out, err := git(ctx, w.Path, "diff", "--no-renames", "--name-only", from+".."+to)
 	if err != nil {
 		return nil, err
 	}
@@ -289,4 +317,215 @@ func (w *Worktree) commitMergeWithMessageFile(ctx context.Context, trailers []st
 		return fmt.Errorf("git commit -F %s: %w: %s", tmpName, err, strings.TrimSpace(stderr))
 	}
 	return nil
+}
+
+// CommitsInRange coleta os commits externos em from..to com metadados de
+// autor, mensagem e arquivos alterados. Commits alcançáveis por baseTip são
+// marcados como Base (incorporados da base, não alteração própria).
+func (w *Worktree) CommitsInRange(ctx context.Context, from, to, baseTip string) ([]CommitInfo, error) {
+	from = strings.TrimSpace(from)
+	to = strings.TrimSpace(to)
+	baseTip = strings.TrimSpace(baseTip)
+	if from == "" || to == "" {
+		return nil, errors.New("commits in range: from e to obrigatórios")
+	}
+	out, err := git(ctx, w.Path, "rev-list", "--reverse", from+".."+to)
+	if err != nil {
+		return nil, err
+	}
+	var shas []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			shas = append(shas, line)
+		}
+	}
+	commits := make([]CommitInfo, 0, len(shas))
+	for _, sha := range shas {
+		raw, err := git(ctx, w.Path, "show", "-s", "--format=%an%x00%ae%x00%P%x00%B", sha)
+		if err != nil {
+			return nil, err
+		}
+		parts := strings.SplitN(raw, "\x00", 4)
+		if len(parts) < 4 {
+			return nil, fmt.Errorf("metadados inesperados para commit %s", sha)
+		}
+		body := strings.TrimRight(parts[3], "\n")
+		subject := ""
+		if idx := strings.Index(body, "\n"); idx >= 0 {
+			subject = strings.TrimSpace(body[:idx])
+		} else {
+			subject = strings.TrimSpace(body)
+		}
+		parents := strings.Fields(parts[2])
+		files, err := w.commitFiles(ctx, sha)
+		if err != nil {
+			return nil, err
+		}
+		baseFlag := false
+		if baseTip != "" {
+			baseFlag, err = w.isAncestor(ctx, sha, baseTip)
+			if err != nil {
+				return nil, err
+			}
+		}
+		commits = append(commits, CommitInfo{
+			SHA:     sha,
+			Author:  strings.TrimSpace(parts[0]),
+			Email:   strings.TrimSpace(parts[1]),
+			Subject: subject,
+			Body:    body,
+			Parents: parents,
+			Files:   files,
+			Base:    baseFlag,
+			Merge:   len(parents) > 1,
+		})
+	}
+	return commits, nil
+}
+
+func (w *Worktree) commitFiles(ctx context.Context, sha string) ([]string, error) {
+	out, err := git(ctx, w.Path, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-m", "-z", sha)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	files := make([]string, 0)
+	for _, raw := range strings.Split(out, "\x00") {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		normalized := path.Clean(filepath.ToSlash(value))
+		if normalized == "." || normalized == "" || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		files = append(files, normalized)
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+// RangeDiff devolve o diff de from..to truncado deterministicamente em
+// maxBytes (maxBytes <= 0 desliga a truncagem).
+func (w *Worktree) RangeDiff(ctx context.Context, from, to string, maxBytes int) (string, error) {
+	from = strings.TrimSpace(from)
+	to = strings.TrimSpace(to)
+	if from == "" || to == "" {
+		return "", errors.New("range diff: from e to obrigatórios")
+	}
+	out, err := git(ctx, w.Path, "diff", "--no-color", "--no-ext-diff", "--no-renames", from+".."+to)
+	if err != nil {
+		return "", err
+	}
+	out = NeutralizeExternalPromptMarkers(out)
+	if maxBytes <= 0 || len(out) <= maxBytes {
+		return out, nil
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	return out[:cut] + "\n...(diff truncado)\n", nil
+}
+
+// IsBaseOnlyExternalUpdate informa de forma determinística se os commits
+// externos em oldHead..newHead apenas incorporam a base (sem alteração
+// própria). Merge com resolução manual ou conflito não é base-only.
+func (w *Worktree) IsBaseOnlyExternalUpdate(ctx context.Context, oldHead, newHead, baseTip string) (bool, error) {
+	oldHead = strings.TrimSpace(oldHead)
+	newHead = strings.TrimSpace(newHead)
+	baseTip = strings.TrimSpace(baseTip)
+	if oldHead == "" || newHead == "" || baseTip == "" {
+		return false, nil
+	}
+	noMergeOut, err := git(ctx, w.Path, "rev-list", "--no-merges", oldHead+".."+newHead, "^"+baseTip)
+	if err != nil {
+		return false, err
+	}
+	if len(strings.Fields(noMergeOut)) > 0 {
+		return false, nil
+	}
+	allOut, err := git(ctx, w.Path, "rev-list", oldHead+".."+newHead)
+	if err != nil {
+		return false, err
+	}
+	all := strings.Fields(allOut)
+	if len(all) == 0 {
+		return false, nil
+	}
+	for _, sha := range all {
+		baseCommit, err := w.isAncestor(ctx, sha, baseTip)
+		if err != nil {
+			return false, err
+		}
+		if baseCommit {
+			continue
+		}
+		parentsOut, err := git(ctx, w.Path, "rev-list", "--parents", "-n", "1", sha)
+		if err != nil {
+			return false, err
+		}
+		fields := strings.Fields(parentsOut)
+		if len(fields) != 3 {
+			return false, nil
+		}
+		var baseParent, otherParent string
+		baseCount := 0
+		for _, parent := range fields[1:] {
+			isBase, err := w.isAncestor(ctx, parent, baseTip)
+			if err != nil {
+				return false, err
+			}
+			if isBase {
+				baseCount++
+				baseParent = parent
+			} else {
+				otherParent = parent
+			}
+		}
+		if baseCount != 1 || baseParent == "" || otherParent == "" {
+			return false, nil
+		}
+		mergedTree, ok, err := w.MergeTree(ctx, otherParent, baseParent)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, nil
+		}
+		treeOut, err := git(ctx, w.Path, "rev-parse", sha+"^{tree}")
+		if err != nil {
+			return false, err
+		}
+		if strings.TrimSpace(treeOut) != mergedTree {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// MergeTree executa o merge limpo de dois commits via git merge-tree
+// --write-tree e devolve a árvore resultante. conflito/indisponibilidade
+// retorna (","", "", false, nil).
+func (w *Worktree) MergeTree(ctx context.Context, a, b string) (string, bool, error) {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return "", false, nil
+	}
+	out, _, err := gitOutput(ctx, w.Path, "merge-tree", "--write-tree", "--no-messages", a, b)
+	if err != nil {
+		return "", false, nil
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) == 0 {
+		return "", false, nil
+	}
+	tree := strings.TrimSpace(lines[0])
+	if !baseMergeSHARe.MatchString(tree) {
+		return "", false, nil
+	}
+	return tree, true, nil
 }

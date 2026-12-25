@@ -103,19 +103,34 @@ type PRJSONRetryState struct {
 	Attempted bool `json:"attempted,omitempty"`
 }
 
+type ExternalSyncCommit struct {
+	SHA     string   `json:"sha"`
+	Author  string   `json:"author,omitempty"`
+	Email   string   `json:"email,omitempty"`
+	Login   string   `json:"login,omitempty"`
+	Subject string   `json:"subject,omitempty"`
+	Files   []string `json:"files,omitempty"`
+	Base    bool     `json:"base,omitempty"`
+}
+
 type ExternalSyncState struct {
-	Status           string    `json:"status,omitempty"`
-	Strategy         string    `json:"strategy,omitempty"`
-	OldHead          string    `json:"old_head,omitempty"`
-	NewHead          string    `json:"new_head,omitempty"`
-	RemoteHead       string    `json:"remote_head,omitempty"`
-	ReasonCode       string    `json:"reason_code,omitempty"`
-	Reason           string    `json:"reason,omitempty"`
-	Attempts         int       `json:"attempts,omitempty"`
-	Files            []string  `json:"files,omitempty"`
-	ConflictFiles    []string  `json:"conflict_files,omitempty"`
-	TestsInvalidated bool      `json:"tests_invalidated,omitempty"`
-	UpdatedAt        time.Time `json:"updated_at,omitempty"`
+	Status           string               `json:"status,omitempty"`
+	Strategy         string               `json:"strategy,omitempty"`
+	OldHead          string               `json:"old_head,omitempty"`
+	NewHead          string               `json:"new_head,omitempty"`
+	RemoteHead       string               `json:"remote_head,omitempty"`
+	ReasonCode       string               `json:"reason_code,omitempty"`
+	Reason           string               `json:"reason,omitempty"`
+	Decision         string               `json:"decision,omitempty"`
+	AnalysisMode     string               `json:"analysis_mode,omitempty"`
+	Summary          string               `json:"summary,omitempty"`
+	Commits          []ExternalSyncCommit `json:"commits,omitempty"`
+	Artifact         string               `json:"artifact,omitempty"`
+	Attempts         int                  `json:"attempts,omitempty"`
+	Files            []string             `json:"files,omitempty"`
+	ConflictFiles    []string             `json:"conflict_files,omitempty"`
+	TestsInvalidated bool                 `json:"tests_invalidated,omitempty"`
+	UpdatedAt        time.Time            `json:"updated_at,omitempty"`
 }
 
 type ConflictState struct {
