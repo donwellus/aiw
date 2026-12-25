@@ -65,6 +65,16 @@ func PrepareRefine(cfg *config.Config, runID, target, feedback string) (*pipelin
 				return nil, RefineResult{}, err
 			}
 		}
+		for _, path := range reviewStatePaths(cfg, run) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, RefineResult{}, err
+			}
+		}
+		for _, path := range reviewStateInvalidatedPaths(cfg, run) {
+			if err := writeRefineMarker(path); err != nil {
+				return nil, RefineResult{}, err
+			}
+		}
 	}
 	feedbackDir := filepath.Join(cfg.RunsDir(), run.ID, "feedback")
 	if err := os.MkdirAll(feedbackDir, 0o755); err != nil {
@@ -128,8 +138,16 @@ func PreviewRefine(cfg *config.Config, runID, target, feedback string) (*RefineP
 		currentFeedback = strings.TrimSpace(string(data))
 	}
 	artifacts := append([]string(nil), artifactNames...)
-	if reviewStageReset(stage) && hasReviewCheckpoints(cfg, run) {
-		artifacts = append(artifacts, pipeline.ReviewCheckpointsFile)
+	if reviewStageReset(stage) {
+		if hasReviewCheckpoints(cfg, run) {
+			artifacts = append(artifacts, pipeline.ReviewCheckpointsFile)
+		}
+		if hasAnyReviewArtifact(reviewStatePaths(cfg, run)) {
+			artifacts = append(artifacts, pipeline.ReviewStateFile)
+		}
+		if hasAnyReviewArtifact(reviewStateInvalidatedPaths(cfg, run)) {
+			artifacts = append(artifacts, pipeline.ReviewStateInvalidatedFile)
+		}
 	}
 	preview := &RefinePreview{
 		RunID:           run.ID,
@@ -219,13 +237,55 @@ func reviewCheckpointPaths(cfg *config.Config, run *pipeline.RunState) []string 
 	}
 }
 
+func reviewStatePaths(cfg *config.Config, run *pipeline.RunState) []string {
+	return []string{
+		filepath.Join(run.Worktree, ".aiw-run", pipeline.ReviewStateFile),
+		filepath.Join(cfg.RunsDir(), run.ID, pipeline.ReviewStateFile),
+	}
+}
+
+func reviewStateInvalidatedPaths(cfg *config.Config, run *pipeline.RunState) []string {
+	return []string{
+		filepath.Join(run.Worktree, ".aiw-run", pipeline.ReviewStateInvalidatedFile),
+		filepath.Join(cfg.RunsDir(), run.ID, pipeline.ReviewStateInvalidatedFile),
+	}
+}
+
 func hasReviewCheckpoints(cfg *config.Config, run *pipeline.RunState) bool {
-	for _, path := range reviewCheckpointPaths(cfg, run) {
+	return hasAnyReviewArtifact(reviewCheckpointPaths(cfg, run))
+}
+
+func hasAnyReviewArtifact(paths []string) bool {
+	for _, path := range paths {
 		if _, err := os.Stat(path); err == nil {
 			return true
 		}
 	}
 	return false
+}
+
+func writeRefineMarker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".review-state-invalidated-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write([]byte("{\"reason\":\"refine\"}\n")); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func cloneStringMap(value map[string]string) map[string]string {

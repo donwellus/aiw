@@ -180,7 +180,7 @@ aiw resume <run-id>
 | `aiw daemon [--interval 60s]` | processa continuamente em intervalos |
 | `aiw daemon start [flags]` | inicia o daemon em background e espera o heartbeat |
 | `aiw daemon stop [--force] [--timeout <duração>] [--json\|--quiet]` | encerra o daemon após a chamada de engine em andamento de cada run e lista as runs ativas antes de aguardar; `--timeout` > `defaults.drain_timeout` > 5m (timeout sem `--force` mantém o daemon vivo; `--json`/`--quiet` para automação) |
-| `aiw daemon restart [--force] [--timeout <duração>]` | reinicia drenando; `--timeout` > `defaults.drain_timeout` > 15m no drain; `--force` encerra o antigo imediatamente |
+| `aiw daemon restart [--cancel] [--force] [--timeout <duração>]` | reinicia drenando; `--timeout` > `defaults.drain_timeout` > 15m no drain; `--force` encerra o antigo imediatamente; `--cancel` cancela um restart gracioso em andamento mantendo o daemon atual vivo, sem iniciar outro, e retoma apenas runs pausadas por essa drenagem |
 | `aiw daemon pause` | pausa global: daemon fica **idle** (processo vivo) |
 | `aiw daemon unpause` | remove a pausa global sem retomar runs |
 | `aiw eval --suite <yaml>` | executa tarefas golden e mede sucesso/custo |
@@ -508,10 +508,14 @@ implement → test → review
 - O reviewer lê requisitos/intake, spec, plano, diff e log de testes; **não** lê o resumo do implementador.
 - O corretor é um estágio separado (`correct`), com prompt próprio e configuração de engine independente.
 - O corretor responde a cada blocker com `FIXED`, `DISPUTED` ou `NEEDS_CLARIFICATION`; o reviewer reavalia e só deve aceitar um dispute com evidência.
-- O limite é `max_review_rounds`; ao exceder, a run fica `paused`, não `failed`.
+- A partir da rodada 1, a revisão é restrita à **diferença real** entre a árvore da última revisão concluída e o worktree atual (`.aiw-run/review-diff.patch`, espelhado na run), não ao relato do corretor nem ao diff completo. O estado revisado fica em `.aiw-run/review-state.json` (árvore git, rodada, `base_commit`, hashes de `spec.md`/`plan.md` e arquivos revisados), capturado com índice temporário sem alterar HEAD, branch, index real nem worktree, e só é substituído quando a revisão da rodada conclui. Na entrada de cada rodada emite-se o evento `review.mode` com `round`, `mode` (`completa`/`diferenca`), `reasons`, `current_tree` e, quando há estado anterior, `previous_round`/`previous_tree`.
+- A revisão volta a ser **completa** se não houver estado anterior confiável (`sem_estado_anterior`/`estado_invalido`, inclusive estado corrompido ou árvore coletada pelo git), se `base_commit`, `spec.md` ou `plan.md` mudarem (`base_alterada`, `spec_alterada`, `plano_alterado`) ou após `refine` (marcador `review-state-invalidated.json` com motivo `refine`, removido estado e checkpoints). Os motivos aplicáveis são registrados ordenados no evento `review.mode`.
+- O diff completo contra `base_commit` continua em `.aiw-run/diff.patch` para consulta. Na re-revisão, bloqueios da rodada anterior (`review-round-<n-1>.md`) são sempre apresentados ao revisor; bloqueios em arquivos fora da diferença são conferidos em chamada dedicada (ou na única chamada quando a diferença cabe inline) e, se não resolvidos, continuam produzindo `BLOCKING` e contando para `max_review_rounds`. Arquivos não alterados citados em bloqueios ou revisados antes ficam em `ReviewSupportFiles` apenas como apoio, fora da diferença e das partes.
+- A revisão por partes da re-revisão distribui somente arquivos da diferença; parte sem mudança e sem bloqueio pendente não chama o engine. Sem diferença e sem bloqueios anteriores, a saída é `APROVADO` sem chamada ao engine. A tabela de cobertura distingue arquivo revisado nesta rodada (número da parte) de arquivo revisado anteriormente (`anterior`). Checkpoints versionados incluem modo e árvore de referência no hash, permitindo retomar partes concluídas após interrupção e invalidando apenas conteúdo alterado.
 - O progresso do estágio fica em `run.json` (`review_progress` com `round`, `step`, `part` e `total` separados): a primeira revisão e a primeira correção aparecem como `#1` (`review#1:1/1`, `review#1:fixing`, `review#1:testing`) e um bloqueio gera `#2` (`review#2:1/1`). Runs antigas sem `part`/`total` continuam válidas e exibem `review#<rodada>`.
 - Quando o diff excede `review_max_diff_bytes`, a revisão por partes persiste a parte corrente/total antes de cada parte e reaproveita partes concluídas na retomada por checkpoints; partes reaproveitadas contam no total. O progresso observável durante a chamada da engine reflete a parte corrente, e `correct`/`tests` omitem `part`/`total`.
 - O loop emite `review.part.started` (`round`, `part`, `total`) antes de cada parte (inclusive passada única e reaproveitada), `review.part.reused` (com `files`/`hash`) para partes vindas do checkpoint e `review.part.done` (`round`, `part`, `total`, `result=approved|blocked`, `blockers`) ao concluir cada parte.
+- O limite é `max_review_rounds`; ao exceder, a run fica `paused`, não `failed`. Ficam fora do escopo desta re-revisão revisão externa de PR, paralelismo de partes e opção de forçar revisão completa.
 - Com modo resolvido `pr`, o comportamento vem de `delivery.merge`:
   - `auto`: o worker espera os checks configurados e faz `gh pr merge` apenas com CI verde e PR mergeável (comportamento síncrono);
   - `manual`: o worker abre o PR, marca `manual_review` e retorna pendente; o review/merge acontece no host. O daemon faz uma passagem leve a cada `delivery.poll_interval` (default `5m`; `0` desliga): processa feedback externo, conflito e CI, mas nunca arma auto-merge nem mergeia, e conclui a run quando o PR é mergeado por uma pessoa. `resume` força uma passagem imediata, e `aiw merge` apenas reconcilia um PR já `MERGED`;
@@ -601,6 +605,7 @@ aiw daemon start --status-addr 127.0.0.1:8788
 aiw daemon restart                            # aplica a config atual (drain gracioso)
 aiw daemon restart --workers 3 --interval 30s # overrides explícitos
 aiw daemon restart --force                    # encerra o antigo sem drenar
+aiw daemon restart --cancel                   # cancela um restart gracioso em andamento
 aiw daemon stop                               # espera a chamada de engine em andamento e encerra
 aiw daemon stop --force                       # não aguarda runs (SIGTERM/SIGKILL)
 aiw daemon stop --timeout 30s                 # limita a espera do drain; sem force mantém o daemon vivo
@@ -620,8 +625,9 @@ aiw daemon --status-addr 127.0.0.1:8787       # /healthz e /status em JSON
 - `--json` emite um único objeto com `active_runs`, `queued_tasks`, `transitions` e o resultado final; em timeout sem `--force`, o objeto é emitido antes do erro não-zero. `--quiet` emite somente a linha final. Warnings continuam em stderr.
 - `run.json` ausente, parcial ou inválido não derruba o stop: a run aparece com os dados do store e campos desconhecidos como `-`. `--force` mostra o snapshot com o cabeçalho `parando daemon pid=<pid> (--force)` e não emite transições nem heartbeat.
 - `--timeout` limita o drain com precedência `flag > defaults.drain_timeout > default do caminho` (5m no stop, 15m no restart). Sem `--force`, um timeout **não** derruba o daemon: o estado de draining é removido, `daemon.json` é preservado e o processo volta a coletar/claimar. O drain é reversível e nunca cria/remove `.aiw/PAUSE`.
+- `aiw daemon restart --cancel` (e `aiw_daemon_restart` com `confirm=true`, `cancel=true`) cancela um restart gracioso em andamento: mantém o daemon atual com o mesmo PID e a configuração com que subiu, remove `.aiw/control/draining.json`, não inicia um daemon novo, grava `status: "canceled"`/`finished_at` em `.aiw/control/restarts/<id>.json` e `latest.json` (visível em `daemon_status`), registra `daemon.drain_canceled` com o `request_id` e retoma apenas as runs pausadas por essa drenagem (não toca pausas de usuário/`PAUSE`, pausa global, gate, delivery ou `needs_input`). Recusa sem efeito quando não há restart em andamento, quando a drenagem ativa é de `aiw daemon stop`, quando o daemon antigo já encerrou/concluiu a drenagem ou em conflitos com `--force`, `--timeout` (mesmo explícito) e overrides (`--workers`, `--interval`, `--source`, `--engine`, `--budget`, `--max-tasks`); `--request` é aceito. O cancelamento **não desfaz um `config apply`**: a configuração nova gravada em disco passa a valer apenas no próximo início/restart.
 - `defaults.drain_timeout` (duração > 0 e <= 1h) define o prazo padrão do drain. No `restart` ele afeta apenas o drain; a espera de heartbeat do novo daemon continua em 15m quando não há `--timeout` explícito. Um `--drain-timeout` explícito do processo antigo é preservado pelo restart; sem ele, o novo daemon lê `defaults.drain_timeout`.
-- Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada). `daemon.draining` publica `timeout` e `timeout_origin` (`flag`/`config`/`default`), derivando o prazo de `deadline_at - requested_at` para estados antigos.
+- Eventos `daemon.started`, `daemon.draining`, `daemon.drain_timeout`, `daemon.drain_canceled` e `daemon.stopped` são gravados em `.aiw/control/daemon-events.jsonl` (e na telemetria quando configurada). `daemon.draining` publica `timeout` e `timeout_origin` (`flag`/`config`/`default`), derivando o prazo de `deadline_at - requested_at` para estados antigos.
 - `--drain-poll` (default `1s`) controla a latência de detecção do drain; o menor passo atômico é a chamada de engine.
 - `aiw daemon pause` apenas deixa o daemon idle; `aiw daemon stop` encerra o processo. Para aplicar uma nova configuração, use `aiw daemon restart` (aplica o config atual) ou `stop` → ajuste o config → `start` (ex.: `aiw daemon start --workers N`).
 - Coletor independente faz polling da fonte a cada `--interval` e alimenta um pool fixo de workers; novas tarefas usam slots livres mesmo enquanto tasks longas rodam.
@@ -1025,7 +1031,11 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   YAML são preservados.
 - O apply **não** reinicia o daemon. Use `aiw daemon restart` ou
   `aiw_daemon_restart` separadamente; `restart_required` indica quando o daemon
-  em execução ainda usa o hash antigo.
+  em execução ainda usa o hash antigo. Cancelar um restart em andamento com
+  `aiw daemon restart --cancel` (ou `aiw_daemon_restart` com `cancel=true`) não
+  desfaz o `config apply`: o daemon mantido continua com a configuração
+  carregada no seu início e a configuração nova em disco passa a valer apenas no
+  próximo início/restart.
 - `config get`/`aiw_config_get` sempre mostram o valor efetivo de
   `dependencies.start_after` (default `done` mesmo sem a chave no arquivo,
   valor explícito normalizado em trim/minúsculas e o valor novo após `apply`);

@@ -7,3 +7,10 @@ paths = [
   '''infra/langfuse/compose\.yaml''',
   '''infra/langfuse/\.env\.example''',
 ]
+
+[[allowlists]]
+description = "Fixtures de teste com segredos fake"
+paths = [
+  '''(^|/).*_test\.go$''',
+  '''(^|/)testdata/''',
+]

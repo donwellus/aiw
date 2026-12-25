@@ -156,9 +156,10 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "daemon_restart",
 			"title":       "Reiniciar daemon",
-			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até o fim da chamada de engine em andamento e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m.",
+			"description": "Solicita restart gracioso do daemon. Exige confirm=true; o novo processo só sobe depois que o antigo drenar runs até o fim da chamada de engine em andamento e concluir operações de controle em voo. Use force=true para encerrar o antigo imediatamente, sem drenar; timeout_seconds limita o drain e, sem force, um timeout mantém o daemon antigo vivo. Sem timeout_seconds vale defaults.drain_timeout e, sem ele, 15m. Use cancel=true (com confirm=true) para cancelar um restart gracioso em andamento mantendo o daemon atual vivo: remove o drain, não inicia novo daemon, não desfaz config apply e retoma apenas runs pausadas por essa drenagem. cancel=true não pode ser combinado com force, timeout_seconds ou overrides; recusa sem restart ativo, drain de daemon_stop e daemon antigo já encerrado/concluído.",
 			"inputSchema": objectSchema(map[string]any{
-				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart"},
+				"confirm":          map[string]any{"type": "boolean", "description": "Confirmação explícita do restart (ou do cancelamento)"},
+				"cancel":           map[string]any{"type": "boolean", "description": "Cancela um restart gracioso em andamento mantendo o daemon atual vivo; exige confirm=true e não pode ser combinado com force, timeout_seconds ou overrides"},
 				"workers":          map[string]any{"type": "integer", "minimum": 1, "description": "Workers; default do config"},
 				"interval_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Intervalo; default do config"},
 				"engine":           map[string]any{"type": "string", "description": "Engine para todos os estágios (opcional)"},
@@ -1091,6 +1092,7 @@ func (s *Server) toolUpdateStatus() (any, *rpcError) {
 
 type daemonRestartArgs struct {
 	Confirm         bool    `json:"confirm"`
+	Cancel          bool    `json:"cancel"`
 	Workers         int     `json:"workers"`
 	IntervalSeconds int     `json:"interval_seconds"`
 	Engine          string  `json:"engine"`
@@ -1136,6 +1138,32 @@ func buildDaemonRestartArgv(cfg *config.Config, id string, args daemonRestartArg
 	return argv
 }
 
+func daemonRestartCancelConflict(raw json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return ""
+	}
+	conflicts := []struct {
+		key  string
+		flag string
+	}{
+		{"force", "--force"},
+		{"timeout_seconds", "--timeout"},
+		{"workers", "--workers"},
+		{"interval_seconds", "--interval"},
+		{"source", "--source"},
+		{"engine", "--engine"},
+		{"budget_usd", "--budget"},
+		{"max_tasks", "--max-tasks"},
+	}
+	for _, conflict := range conflicts {
+		if _, ok := fields[conflict.key]; ok {
+			return conflict.flag
+		}
+	}
+	return ""
+}
+
 func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	var args daemonRestartArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -1143,6 +1171,31 @@ func (s *Server) toolDaemonRestart(raw json.RawMessage) (any, *rpcError) {
 	}
 	if !args.Confirm {
 		return toolError("restart exige confirm=true"), nil
+	}
+	if args.Cancel {
+		if flag := daemonRestartCancelConflict(raw); flag != "" {
+			return toolError(fmt.Sprintf("--cancel não pode ser combinado com %s", flag)), nil
+		}
+		result, err := daemonrestart.Cancel(context.Background(), s.cfg, daemonrestart.CancelOptions{})
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		payload := map[string]any{
+			"request_id":   result.RequestID,
+			"restart_id":   result.RequestID,
+			"old_pid":      result.OldPID,
+			"status":       result.Status,
+			"message":      result.Message,
+			"resumed_runs": result.ResumedRuns,
+		}
+		if result.Warning != "" {
+			payload["warning"] = result.Warning
+		}
+		value, err := toolResult(payload)
+		if err != nil {
+			return nil, invalidParams(err)
+		}
+		return value, nil
 	}
 	info, active := control.DaemonActive(s.cfg, 15*time.Second)
 	if !active {
