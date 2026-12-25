@@ -224,6 +224,11 @@ func deliveryPollSummary(cfg *config.Config) string {
 	return fmt.Sprintf("delivery.poll_interval: %s (manual e delegated)", poll)
 }
 
+// deliveryGuidedRoundsSummary descreve o saldo padrão de orientação humana.
+func deliveryGuidedRoundsSummary(cfg *config.Config) string {
+	return fmt.Sprintf("delivery.guided_rounds: %d (default de orientação sem --rounds)", cfg.Delivery.GuidedRoundsValue())
+}
+
 // deliverySizeSummary descreve o limite de linhas adicionadas por entrega.
 func deliverySizeSummary(cfg *config.Config) string {
 	limit := cfg.Delivery.MaxAddedLinesValue()

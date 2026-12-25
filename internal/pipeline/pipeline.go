@@ -607,6 +607,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		}
 		conflict := &ConflictState{
 			Attempts:   base.Attempts,
+			RoundSeq:   p.conflictRoundSeqForCurrentAttempt(run, base.Attempts),
 			BaseRef:    baseRef,
 			BaseCommit: result.NewBase,
 			Files:      append([]string(nil), result.Conflicts...),

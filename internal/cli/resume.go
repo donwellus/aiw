@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -98,58 +100,64 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 			if pause.Active(cfg.DataDir()) {
 				return errors.New("pausa global ativa; use aiw daemon unpause (ou aiw resume --all)")
 			}
-			outcome, runErr := run.Resume(ctx, args[0], pipeline.Options{
-				AutoApprove: auto,
-				BudgetUSD:   budget,
-			})
-			if runErr == nil && outcome.Status == "succeeded" {
-				cleanupAfterSuccess(ctx, cfg, store, outcome.RunID)
-			}
-			switch outcome.Status {
-			case "busy":
-				return fmt.Errorf("tarefa %s está em execução em outro processo", outcome.TaskID)
-			case "skipped":
-				fmt.Fprintf(out, "run %s ignorada: %s\n", outcome.RunID, outcome.Reason)
-				return nil
-			case "waiting_network":
-				fmt.Fprintf(out, "run %s aguardando conectividade de rede\n", outcome.RunID)
-				if outcome.Reason != "" {
-					fmt.Fprintf(out, "%s\n", outcome.Reason)
-				}
-				fmt.Fprintf(out, "será retomada automaticamente; ou use aiw resume %s\n", outcome.RunID)
-				return nil
-			case "paused":
-				fmt.Fprintf(out, "run %s pausada\n", outcome.RunID)
-				fmt.Fprintf(out, "artefatos: %s\n", outcome.RunDir)
-				if outcome.Reason != "" {
-					fmt.Fprintf(out, "%s\n", outcome.Reason)
-				}
-				fmt.Fprintf(out, "aprove gates com: aiw approve %s <intake|spec|plan|size>\n", outcome.RunID)
-				fmt.Fprintf(out, "continue com: aiw resume %s\n", outcome.RunID)
-				return nil
-			case "needs_input":
-				fmt.Fprintf(out, "run %s aguarda input; edite a tarefa na fonte e execute novamente\n", outcome.RunID)
-				return nil
-			case "canceled":
-				fmt.Fprintf(out, "run %s cancelada; use aiw resume para continuar\n", outcome.RunID)
-				return fmt.Errorf("execução cancelada")
-			case "failed":
-				if runErr != nil {
-					return runErr
-				}
-				return fmt.Errorf("run %s falhou", outcome.RunID)
-			}
-			fmt.Fprintf(out, "run %s concluída\n", outcome.RunID)
-			fmt.Fprintf(out, "branch: %s\n", outcome.Branch)
-			fmt.Fprintf(out, "custo: US$ %.4f\n", outcome.CostUSD)
-			if outcome.PRURL != "" {
-				fmt.Fprintf(out, "PR: %s\n", outcome.PRURL)
-			}
-			return nil
+			return resumeSingleRun(ctx, cfg, store, run, args[0], auto, budget, out)
 		},
 	}
 	cmd.Flags().BoolVar(&auto, "auto", false, "aprova gates automaticamente")
 	cmd.Flags().Float64Var(&budget, "budget", 0, "orçamento máximo em USD")
 	cmd.Flags().BoolVar(&all, "all", false, "limpa a pausa global e retoma runs paused/canceled")
 	return cmd
+}
+
+// resumeSingleRun executa a retomada síncrona de uma run e imprime o mesmo
+// relatório usado por aiw resume e aiw guide.
+func resumeSingleRun(ctx context.Context, cfg *config.Config, store *state.Store, run *runner.Runner, runID string, auto bool, budget float64, out io.Writer) error {
+	outcome, runErr := run.Resume(ctx, runID, pipeline.Options{
+		AutoApprove: auto,
+		BudgetUSD:   budget,
+	})
+	if runErr == nil && outcome.Status == "succeeded" {
+		cleanupAfterSuccess(ctx, cfg, store, outcome.RunID)
+	}
+	switch outcome.Status {
+	case "busy":
+		return fmt.Errorf("tarefa %s está em execução em outro processo", outcome.TaskID)
+	case "skipped":
+		fmt.Fprintf(out, "run %s ignorada: %s\n", outcome.RunID, outcome.Reason)
+		return nil
+	case "waiting_network":
+		fmt.Fprintf(out, "run %s aguardando conectividade de rede\n", outcome.RunID)
+		if outcome.Reason != "" {
+			fmt.Fprintf(out, "%s\n", outcome.Reason)
+		}
+		fmt.Fprintf(out, "será retomada automaticamente; ou use aiw resume %s\n", outcome.RunID)
+		return nil
+	case "paused":
+		fmt.Fprintf(out, "run %s pausada\n", outcome.RunID)
+		fmt.Fprintf(out, "artefatos: %s\n", outcome.RunDir)
+		if outcome.Reason != "" {
+			fmt.Fprintf(out, "%s\n", outcome.Reason)
+		}
+		fmt.Fprintf(out, "aprove gates com: aiw approve %s <intake|spec|plan|size>\n", outcome.RunID)
+		fmt.Fprintf(out, "continue com: aiw resume %s\n", outcome.RunID)
+		return nil
+	case "needs_input":
+		fmt.Fprintf(out, "run %s aguarda input; edite a tarefa na fonte e execute novamente\n", outcome.RunID)
+		return nil
+	case "canceled":
+		fmt.Fprintf(out, "run %s cancelada; use aiw resume para continuar\n", outcome.RunID)
+		return fmt.Errorf("execução cancelada")
+	case "failed":
+		if runErr != nil {
+			return runErr
+		}
+		return fmt.Errorf("run %s falhou", outcome.RunID)
+	}
+	fmt.Fprintf(out, "run %s concluída\n", outcome.RunID)
+	fmt.Fprintf(out, "branch: %s\n", outcome.Branch)
+	fmt.Fprintf(out, "custo: US$ %.4f\n", outcome.CostUSD)
+	if outcome.PRURL != "" {
+		fmt.Fprintf(out, "PR: %s\n", outcome.PRURL)
+	}
+	return nil
 }
