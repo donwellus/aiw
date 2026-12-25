@@ -2250,19 +2250,8 @@ retry:
 		if failures := p.failedCIFixChecks(status); len(failures) > 0 {
 			previous := deliveryStatusOf(run)
 			p.setDeliveryStatus(run, "remediating")
-			fixed, fixErr := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
+			fixed, transient, fixErr := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
 			if fixErr != nil {
-				if errors.Is(fixErr, ErrCITransient) {
-					p.setDeliveryStatus(run, "waiting_ci")
-					if time.Now().After(deadline) {
-						reason := p.ciTimeoutReason(run, failures[0])
-						return p.pauseCIFixKind(run, checkName(failures[0]), "timeout", reason, "")
-					}
-					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
-						return err
-					}
-					continue
-				}
 				p.restoreStatusIfPaused(run, previous, fixErr)
 				return fixErr
 			}
@@ -2280,6 +2269,20 @@ retry:
 				p.setDeliveryStatus(run, "waiting_ci")
 				continue
 			}
+			if transient != nil {
+				p.setDeliveryStatus(run, "waiting_ci")
+				if time.Now().After(deadline) {
+					reason := p.ciTimeoutReason(run, *transient)
+					return p.pauseCIFixKind(run, checkName(*transient), "timeout", reason, "")
+				}
+				if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := p.pauseCancelledCIFix(run, status); err != nil {
+			return err
 		}
 		ready, pending, reason := p.evaluatePRStatus(status)
 		if reason != "" {
@@ -2586,10 +2589,39 @@ func checkPassed(check prCheck) bool {
 }
 
 func checkFailed(check prCheck) bool {
-	if check.TypeName == "StatusContext" {
-		return check.State == "FAILURE" || check.State == "ERROR"
+	if strings.EqualFold(strings.TrimSpace(check.TypeName), "StatusContext") {
+		switch strings.ToUpper(strings.TrimSpace(check.State)) {
+		case "FAILURE", "ERROR":
+			return true
+		}
+		return false
 	}
-	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
+	if !strings.EqualFold(strings.TrimSpace(check.Status), "COMPLETED") {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(check.Conclusion)) {
+	case "FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE":
+		return true
+	}
+	return false
+}
+
+func checkCancelled(check prCheck) bool {
+	if strings.EqualFold(strings.TrimSpace(check.TypeName), "StatusContext") {
+		return strings.EqualFold(strings.TrimSpace(check.State), "CANCELLED")
+	}
+	return strings.EqualFold(strings.TrimSpace(check.Conclusion), "CANCELLED")
+}
+
+func checkInProgress(check prCheck) bool {
+	if strings.EqualFold(strings.TrimSpace(check.TypeName), "StatusContext") {
+		switch strings.ToUpper(strings.TrimSpace(check.State)) {
+		case "", "PENDING", "EXPECTED":
+			return true
+		}
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(check.Status), "COMPLETED")
 }
 
 func (p *Pipeline) checkPushPins(ctx context.Context, run *RunState, wt *worktree.Worktree, baseRef string) error {
