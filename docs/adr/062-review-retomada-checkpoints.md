@@ -2,6 +2,9 @@
 
 - Status: aceito
 - Data: 2026-12-19
+- Atualizado por: ADR 068 (a chave lógica do checkpoint passa a incluir o
+  `evidenceDigest` opcional, vazio quando não há evidência aplicável à parte;
+  entradas legadas sem o campo `evidence` continuam válidas)
 
 ## Contexto
 

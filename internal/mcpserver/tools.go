@@ -562,6 +562,20 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			}, "preview_id", "confirm", "reason"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
+		map[string]any{
+			"name":        "evidence",
+			"title":       "Registrar evidência humana",
+			"description": "Registra evidência humana para bloqueios pendentes de review de uma run pausada, sem retomar a execução, sem aprovar bloqueios e sem executar comandos sugeridos. Exige confirmação humana explícita com confirm=true, author, exatamente um entre text e file (texto inline ou arquivo legível) e pelo menos um blocker (ID estável, índice 1-based ou texto).",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":   map[string]any{"type": "string", "description": "ID da run pausada com pendência humana"},
+				"blockers": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "IDs estáveis (b1), índices 1-based ou textos dos bloqueios"},
+				"text":     map[string]any{"type": "string", "description": "Conteúdo inline da evidência"},
+				"file":     map[string]any{"type": "string", "description": "Caminho de arquivo regular legível com o conteúdo"},
+				"author":   map[string]any{"type": "string", "description": "Quem confirmou/forneceu a evidência"},
+				"confirm":  map[string]any{"type": "boolean", "description": "Confirmação humana explícita (deve ser true)"},
+			}, "run_id", "blockers", "author", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
 	)
 }
 
@@ -725,6 +739,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolConfigPreview(params.Arguments)
 	case "config_apply":
 		return s.toolConfigApply(params.Arguments)
+	case "evidence":
+		return s.toolEvidence(params.Arguments)
 	default:
 		return nil, &rpcError{Code: -32602, Message: "unknown tool", Data: params.Name}
 	}
@@ -732,7 +748,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "scope_apply", "review_decision", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "scope_apply", "review_decision", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply", "evidence":
 		return true
 	default:
 		return false
@@ -1536,6 +1552,58 @@ func (s *Server) toolAnswer(ctx context.Context, raw json.RawMessage) (any, *rpc
 		return nil, invalidParams(err)
 	}
 	result, err := control.Answer(ctx, s.cfg, args.RunID, args.Text)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(result)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	return value, nil
+}
+
+func (s *Server) toolEvidence(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID    string   `json:"run_id"`
+		Blockers []string `json:"blockers"`
+		Text     string   `json:"text"`
+		File     string   `json:"file"`
+		Author   string   `json:"author"`
+		Confirm  bool     `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("evidence exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Author) == "" {
+		return nil, invalidParams(errors.New("author obrigatório"))
+	}
+	blockers := make([]string, 0, len(args.Blockers))
+	for _, blocker := range args.Blockers {
+		if trimmed := strings.TrimSpace(blocker); trimmed != "" {
+			blockers = append(blockers, trimmed)
+		}
+	}
+	if len(blockers) == 0 {
+		return nil, invalidParams(errors.New("blockers não vazio é obrigatório"))
+	}
+	hasText := strings.TrimSpace(args.Text) != ""
+	hasFile := strings.TrimSpace(args.File) != ""
+	if hasText == hasFile {
+		return nil, invalidParams(errors.New("informe exatamente um entre text e file"))
+	}
+	result, err := control.RecordEvidence(s.cfg, control.EvidenceInput{
+		RunID:    args.RunID,
+		Blockers: blockers,
+		Text:     args.Text,
+		FilePath: args.File,
+		Author:   args.Author,
+	})
 	if err != nil {
 		return toolError(err.Error()), nil
 	}

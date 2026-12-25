@@ -21,10 +21,11 @@ const ReviewCheckpointsFile = "review-checkpoints.json"
 const reviewCheckpointVersion = 2
 
 type reviewCheckpoint struct {
-	Round   int      `json:"round"`
-	Files   []string `json:"files"`
-	Hash    string   `json:"hash"`
-	Content string   `json:"content"`
+	Round    int      `json:"round"`
+	Files    []string `json:"files"`
+	Hash     string   `json:"hash"`
+	Evidence string   `json:"evidence,omitempty"`
+	Content  string   `json:"content"`
 }
 
 type reviewCheckpointStore struct {
@@ -162,10 +163,14 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmpName, path)
 }
 
-func findReviewCheckpoint(store reviewCheckpointStore, round int, files []string, hash string) (string, bool) {
+func findReviewCheckpoint(store reviewCheckpointStore, round int, files []string, hash string, evidenceDigest ...string) (string, bool) {
+	wantEvidence := ""
+	if len(evidenceDigest) > 0 {
+		wantEvidence = evidenceDigest[0]
+	}
 	wantFiles := sortedCopy(files)
 	for _, entry := range store.Entries {
-		if entry.Round != round || entry.Hash != hash {
+		if entry.Round != round || entry.Hash != hash || entry.Evidence != wantEvidence {
 			continue
 		}
 		if slices.Equal(sortedCopy(entry.Files), wantFiles) {
@@ -176,9 +181,19 @@ func findReviewCheckpoint(store reviewCheckpointStore, round int, files []string
 }
 
 // putReviewCheckpoint grava ou substitui a entrada da chave lógica e descarta
-// entradas de outras rodadas (somente a rodada corrente é útil).
-func putReviewCheckpoint(store *reviewCheckpointStore, round int, files []string, hash, content string) {
+// entradas de outras rodadas (somente a rodada corrente é útil). A assinatura
+// aceita tanto (hash, content) legado quanto (hash, evidenceDigest, content).
+func putReviewCheckpoint(store *reviewCheckpointStore, round int, files []string, hash string, rest ...string) {
 	if store == nil {
+		return
+	}
+	var evidence, content string
+	switch len(rest) {
+	case 1:
+		content = rest[0]
+	case 2:
+		evidence, content = rest[0], rest[1]
+	default:
 		return
 	}
 	canonicalFiles := sortedCopy(files)
@@ -188,16 +203,17 @@ func putReviewCheckpoint(store *reviewCheckpointStore, round int, files []string
 			continue
 		}
 		entryFiles := sortedCopy(entry.Files)
-		if entry.Hash == hash && slices.Equal(entryFiles, canonicalFiles) {
+		if entry.Hash == hash && entry.Evidence == evidence && slices.Equal(entryFiles, canonicalFiles) {
 			continue
 		}
 		entries = append(entries, entry)
 	}
 	entries = append(entries, reviewCheckpoint{
-		Round:   round,
-		Files:   canonicalFiles,
-		Hash:    hash,
-		Content: content,
+		Round:    round,
+		Files:    canonicalFiles,
+		Hash:     hash,
+		Evidence: evidence,
+		Content:  content,
 	})
 	store.Entries = entries
 }

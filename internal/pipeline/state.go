@@ -388,11 +388,18 @@ const (
 // ReviewProgressState persiste a máquina de estados do estágio review para
 // que uma retomada continue da rodada e do passo em que parou.
 type ReviewProgressState struct {
-	Round    int      `json:"round"`
-	Step     string   `json:"step"`
-	Part     int      `json:"part,omitempty"`
-	Total    int      `json:"total,omitempty"`
-	Blockers []string `json:"blockers,omitempty"`
+	Round            int      `json:"round"`
+	Step             string   `json:"step"`
+	Part             int      `json:"part,omitempty"`
+	Total            int      `json:"total,omitempty"`
+	Blockers         []string `json:"blockers,omitempty"`
+	PostEvidence     bool     `json:"post_evidence,omitempty"`
+	AwaitingEvidence bool     `json:"awaiting_evidence,omitempty"`
+	// CorrectionInputs guarda exatamente a lista de bloqueios enviada ao
+	// corretor na rodada corrente, para associar correction-round-N.md sem
+	// reconstruir a partir da revisão completa (que pode incluir pendências
+	// humanas não enviadas).
+	CorrectionInputs []string `json:"correction_inputs,omitempty"`
 }
 
 type RunState struct {
@@ -430,6 +437,7 @@ type RunState struct {
 	ExternalSync        *ExternalSyncState   `json:"external_sync,omitempty"`
 	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
 	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
+	ReviewPending       *ReviewPendingState  `json:"review_pending,omitempty"`
 	Conflict            *ConflictState       `json:"conflict,omitempty"`
 	Guidance            *GuidanceState       `json:"guidance,omitempty"`
 	Network             *NetworkState        `json:"network,omitempty"`
@@ -484,11 +492,14 @@ func normalizeReviewProgressState(progress *ReviewProgressState) ReviewProgressS
 		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
 	}
 	normalized := ReviewProgressState{
-		Round:    progress.Round,
-		Step:     progress.Step,
-		Part:     progress.Part,
-		Total:    progress.Total,
-		Blockers: append([]string(nil), progress.Blockers...),
+		Round:            progress.Round,
+		Step:             progress.Step,
+		Part:             progress.Part,
+		Total:            progress.Total,
+		Blockers:         append([]string(nil), progress.Blockers...),
+		PostEvidence:     progress.PostEvidence,
+		AwaitingEvidence: progress.AwaitingEvidence,
+		CorrectionInputs: append([]string(nil), progress.CorrectionInputs...),
 	}
 	if normalized.Round < 0 {
 		normalized.Round = 0
@@ -507,10 +518,19 @@ func normalizeReviewProgressState(progress *ReviewProgressState) ReviewProgressS
 		normalized.Total = 0
 	}
 	if normalized.Step != ReviewStepReview && normalized.Round < 1 {
-		return ReviewProgressState{Round: 0, Step: ReviewStepReview}
+		return ReviewProgressState{
+			Round:            0,
+			Step:             ReviewStepReview,
+			PostEvidence:     normalized.PostEvidence,
+			AwaitingEvidence: normalized.AwaitingEvidence,
+			CorrectionInputs: normalized.CorrectionInputs,
+		}
 	}
 	if len(normalized.Blockers) == 0 {
 		normalized.Blockers = nil
+	}
+	if len(normalized.CorrectionInputs) == 0 {
+		normalized.CorrectionInputs = nil
 	}
 	return normalized
 }
@@ -540,19 +560,27 @@ func ReviewStageLabel(progress *ReviewProgressState) string {
 	}
 }
 
-func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, part, total int, blockers []string) {
-	normalized := normalizeReviewProgressState(&ReviewProgressState{
-		Round:    round,
-		Step:     step,
-		Part:     part,
-		Total:    total,
-		Blockers: blockers,
-	})
+func (p *Pipeline) persistReviewProgressState(run *RunState, st *StageState, progress ReviewProgressState) {
+	normalized := normalizeReviewProgressState(&progress)
 	run.ReviewProgress = &normalized
 	if st != nil {
 		st.Rounds = normalized.Round
 	}
 	p.save(run, p.runDir(run))
+}
+
+func (p *Pipeline) persistReviewProgress(run *RunState, st *StageState, round int, step string, part, total int, blockers []string) {
+	flags := normalizedReviewProgress(run)
+	p.persistReviewProgressState(run, st, ReviewProgressState{
+		Round:            round,
+		Step:             step,
+		Part:             part,
+		Total:            total,
+		Blockers:         blockers,
+		PostEvidence:     flags.PostEvidence,
+		AwaitingEvidence: flags.AwaitingEvidence,
+		CorrectionInputs: append([]string(nil), flags.CorrectionInputs...),
+	})
 }
 
 func (r *RunState) stage(name string) *StageState {
