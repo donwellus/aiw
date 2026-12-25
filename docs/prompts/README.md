@@ -139,6 +139,11 @@ Os 15 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.TestLogTruncated |
 | prompts.Data.TestLogShownBytes |
 | prompts.Data.TestLogTotalBytes |
+| prompts.Data.ReviewEvidence |
+| prompts.Data.ReviewEvidenceShownBytes |
+| prompts.Data.ReviewEvidenceTotalBytes |
+| prompts.Data.ReviewEvidenceTruncated |
+| prompts.Data.ReviewEvidenceOmittedBytes |
 | prompts.Data.ExternalCommitsSummary |
 | prompts.Data.ExternalSyncPath |
 | prompts.Data.ExternalCommits |

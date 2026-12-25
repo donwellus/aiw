@@ -37,6 +37,11 @@ func NewGitHubProvider() *GitHubProvider {
 	return &GitHubProvider{}
 }
 
+// FetchFailureLog busca o log de falha do check no provider GitHub.
+// Ordem de captura com JobID: API de logs do job (funciona com outros jobs do
+// workflow em andamento) → fallback gh run view --log-failed [--job]. Sem JobID,
+// resolve o job e só baixa o log quando o run está completed. Sucesso passa por
+// redaction e truncamento; falha dupla prefere ErrPermanent.
 func (g *GitHubProvider) FetchFailureLog(ctx context.Context, req LogRequest) (LogResult, error) {
 	provider := strings.TrimSpace(req.Provider)
 	if provider == "" {
@@ -79,11 +84,24 @@ func (g *GitHubProvider) FetchFailureLog(ctx context.Context, req LogRequest) (L
 	}
 
 	if ref.JobID != "" {
-		logText, err := viewLog(ctx, req.Workdir, ref.RunID, ref.JobID)
-		if err != nil {
-			return LogResult{Metadata: metadataFor(req, ref, ""), Transient: errors.Is(err, ErrTransient)}, err
+		// Ordem de captura: API de logs do job (funciona com outros jobs do
+		// mesmo workflow run ainda em andamento) → fallback `gh run view
+		// --log-failed --job`. Só a falha dupla propaga erro; ErrPermanent em
+		// qualquer tentativa vence na classificação final.
+		var jobErr error
+		if ref.Owner != "" && ref.Repo != "" {
+			logText, err := jobLog(ctx, req.Workdir, ref.Owner, ref.Repo, ref.JobID)
+			if err == nil {
+				return buildResult(req, ref, logText, "completed"), nil
+			}
+			jobErr = err
 		}
-		return buildResult(req, ref, logText, "completed"), nil
+		logText, fallbackErr := viewLog(ctx, req.Workdir, ref.RunID, ref.JobID)
+		if fallbackErr == nil {
+			return buildResult(req, ref, logText, "completed"), nil
+		}
+		err := combineLogErrors(jobErr, fallbackErr)
+		return LogResult{Metadata: metadataFor(req, ref, ""), Transient: errors.Is(err, ErrTransient)}, err
 	}
 
 	status, err := runStatus(ctx, req.Workdir, ref.RunID)
@@ -202,6 +220,49 @@ func runStatus(ctx context.Context, workdir, runID string) (string, error) {
 		return "", fmt.Errorf("%w: resposta inválida de gh run view: %v", ErrTransient, err)
 	}
 	return strings.ToLower(strings.TrimSpace(payload.Status)), nil
+}
+
+// jobLog baixa o log de um job específico pela API de logs do GitHub
+// (repos/<owner>/<repo>/actions/jobs/<jobID>/logs). Diferente de
+// `gh run view --log-failed`, a API devolve o log de um job concluído mesmo
+// enquanto outros jobs do mesmo workflow run ainda estão em andamento.
+func jobLog(ctx context.Context, workdir, owner, repo, jobID string) (string, error) {
+	cmd := exec.CommandContext(ctx, "gh", "api",
+		fmt.Sprintf("repos/%s/%s/actions/jobs/%s/logs", owner, repo, jobID))
+	cmd.Dir = workdir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", classifyError(stderr.String(), exitCodeOf(err))
+	}
+	logText := strings.TrimSpace(stdout.String())
+	if logText == "" {
+		return "", fmt.Errorf("%w: log do job vazio", ErrTransient)
+	}
+	return logText, nil
+}
+
+// combineLogErrors aplica a regra determinística quando a API do job e o
+// fallback falham: ErrPermanent em qualquer uma das tentativas torna o erro
+// final permanente; senão o erro é transitório. A mensagem mantém o stderr
+// classificado da tentativa escolhida e menciona a outra tentativa.
+func combineLogErrors(jobErr, fallbackErr error) error {
+	if jobErr == nil {
+		return fallbackErr
+	}
+	jobPerm := errors.Is(jobErr, ErrPermanent)
+	fbPerm := errors.Is(fallbackErr, ErrPermanent)
+	var base, other error
+	switch {
+	case jobPerm && !fbPerm:
+		base, other = jobErr, fallbackErr
+	case fbPerm && !jobPerm:
+		base, other = fallbackErr, jobErr
+	default:
+		base, other = fallbackErr, jobErr
+	}
+	return fmt.Errorf("%w (outra tentativa: %v)", base, other)
 }
 
 func viewLog(ctx context.Context, workdir, runID, jobID string) (string, error) {

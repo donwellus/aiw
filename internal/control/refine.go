@@ -109,6 +109,7 @@ func PrepareRefine(cfg *config.Config, runID, target, feedback string) (*pipelin
 	}
 	if reviewReset {
 		run.ReviewProgress = nil
+		run.ReviewPending = nil
 	}
 	if run.Gates == nil {
 		run.Gates = map[string]string{}

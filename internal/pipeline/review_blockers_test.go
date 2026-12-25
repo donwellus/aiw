@@ -279,7 +279,7 @@ printf '%s\n' '` + strings.Repeat("n", 200) + `' > c/three.txt
 	}
 
 	prompt := readReviewStateFile(t, state, "correct-prompt-1.txt")
-	if got := linesWithPrefix(prompt, "BLOCKING:"); !slices.Equal(got, []string{groupedRepeatedBlocker}) {
+	if got := linesWithPrefix(prompt, "- [B1] "); !slices.Equal(got, []string{"- [B1] " + groupedRepeatedBlocker}) {
 		t.Fatalf("bloqueios no prompt da correção = %q", got)
 	}
 	events := reviewEventsNamed(t, cfg, run.ID, "review.blocking")

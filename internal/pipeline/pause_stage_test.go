@@ -250,7 +250,7 @@ func TestReviewPauseBeforeCorrection(t *testing.T) {
 		probe := probeCalls(p)
 		sw := newPauseSwitch(t, kind, cfg, run.ID)
 		paused := pauseReview(t, p, sw, probe, "stage.review#1")
-		assertReviewProgress(t, paused, ReviewProgressState{Round: 1, Step: ReviewStepCorrect, Blockers: []string{"BLOCKING: [CRITICAL] corrigir parsing"}})
+		assertReviewProgress(t, paused, ReviewProgressState{Round: 1, Step: ReviewStepCorrect, Blockers: []string{"BLOCKING: [CRITICAL] corrigir parsing"}, CorrectionInputs: []string{"BLOCKING: [CRITICAL] corrigir parsing"}})
 		if got := retryCounter(state, "correct-count"); got != 0 {
 			t.Fatalf("correção chamada %d vez(es) com a pausa ligada", got)
 		}
@@ -277,7 +277,7 @@ func TestReviewPauseBeforeTests(t *testing.T) {
 		probe := probeCalls(p)
 		sw := newPauseSwitch(t, kind, cfg, run.ID)
 		paused := pauseReview(t, p, sw, probe, "stage.correction#1")
-		assertReviewProgress(t, paused, ReviewProgressState{Round: 1, Step: ReviewStepTests, Blockers: []string{"BLOCKING: [CRITICAL] corrigir parsing"}})
+		assertReviewProgress(t, paused, ReviewProgressState{Round: 1, Step: ReviewStepTests, Blockers: []string{"BLOCKING: [CRITICAL] corrigir parsing"}, CorrectionInputs: []string{"BLOCKING: [CRITICAL] corrigir parsing"}})
 		if got := probe.count("stage.test"); got != 0 {
 			t.Fatalf("testes executados %d vez(es) com a pausa ligada", got)
 		}

@@ -86,6 +86,13 @@ func validReviewBlockerPath(path string) bool {
 // groupReviewBlockers junta os bloqueios das partes por local e devolve uma
 // linha BLOCKING por grupo, na ordem da primeira ocorrência.
 func groupReviewBlockers(parts []reviewPartBlockers) []string {
+	lines, _ := groupReviewBlockersWithParts(parts)
+	return lines
+}
+
+// groupReviewBlockersWithParts devolve também as partes que reportaram cada
+// linha BLOCKING agrupada.
+func groupReviewBlockersWithParts(parts []reviewPartBlockers) ([]string, map[string][]int) {
 	var blockers []reviewBlocker
 	for _, part := range parts {
 		for _, item := range part.Items {
@@ -112,10 +119,16 @@ func groupReviewBlockers(parts []reviewPartBlockers) []string {
 	}
 
 	lines := make([]string, 0, len(groups))
+	partsByBlocker := map[string][]int{}
 	for _, group := range groups {
-		lines = append(lines, group.render())
+		line := group.render()
+		lines = append(lines, line)
+		if len(group.parts) > 0 {
+			merged := append(partsByBlocker[line], group.parts...)
+			partsByBlocker[line] = sortedUniqueInts(merged)
+		}
 	}
-	return lines
+	return lines, partsByBlocker
 }
 
 // reviewBlockerGroupIDs atribui a cada bloqueio o índice de um representante
