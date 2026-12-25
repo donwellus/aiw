@@ -430,6 +430,141 @@ func readEventLines(t *testing.T, cfg *config.Config, runID string) []map[string
 	return result
 }
 
+func TestEvaluateDependenciesHeldField(t *testing.T) {
+	ctx := context.Background()
+	cfg, store, repo := newGateFixture(t, "done")
+
+	t.Run("sem hold e sem dependencia", func(t *testing.T) {
+		task := &source.Task{Source: "folder", ExternalID: "1"}
+		src := &gateFakeSource{name: "folder", tasks: map[string]*source.Task{"1": task}}
+		gate := evaluateDependencies(ctx, cfg, store, gateRun(repo, task), func(*config.Config, string) (source.Source, error) {
+			return src, nil
+		})
+		if gate.Blocked || gate.Held {
+			t.Fatalf("gate = %+v", gate)
+		}
+	})
+
+	t.Run("com hold e sem dependencia", func(t *testing.T) {
+		task := &source.Task{Source: "folder", ExternalID: "1", Labels: []string{source.HoldLabel}}
+		src := &gateFakeSource{name: "folder", tasks: map[string]*source.Task{"1": task}}
+		gate := evaluateDependencies(ctx, cfg, store, gateRun(repo, task), func(*config.Config, string) (source.Source, error) {
+			return src, nil
+		})
+		if gate.Blocked || !gate.Held {
+			t.Fatalf("gate = %+v", gate)
+		}
+	})
+
+	t.Run("com hold e dependencia pendente", func(t *testing.T) {
+		task := &source.Task{Source: "folder", ExternalID: "1", DependsOn: []string{"2"}, Labels: []string{source.HoldLabel}}
+		src := &gateFakeSource{name: "folder", tasks: map[string]*source.Task{"1": task}}
+		gate := evaluateDependencies(ctx, cfg, store, gateRun(repo, task), func(*config.Config, string) (source.Source, error) {
+			return src, nil
+		})
+		if !gate.Blocked || !gate.Held {
+			t.Fatalf("gate = %+v", gate)
+		}
+	})
+}
+
+func TestCollectPreservesPausedBlockedByWithGuard(t *testing.T) {
+	run, store := newTestRunner(t)
+	first := testTask("1")
+	first.DependsOn = []string{"2"}
+	second := testTask("2")
+	src := fakeDependencySource{tasks: []*source.Task{first, second}}
+	if err := store.Put(state.TaskRecord{
+		Source: "folder", ID: "1", Title: first.Title, Status: "paused", RunID: "run-1",
+		DependsOn: []string{"2"}, BlockedBy: []string{"2"}, BlockedReason: "pendente",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "2", Status: "succeeded", ContentHash: second.ContentHash}); err != nil {
+		t.Fatal(err)
+	}
+	run.SetPausedDependencyGuard(func(state.TaskRecord) bool { return true })
+
+	if _, _, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	record, _ := store.Get("folder", "1")
+	if record.Status != "paused" || len(record.DependsOn) != 1 || record.DependsOn[0] != "2" {
+		t.Fatalf("record = %+v", record)
+	}
+	if len(record.BlockedBy) != 1 || record.BlockedBy[0] != "2" || record.BlockedReason != "pendente" {
+		t.Fatalf("bloqueio não preservado no sync: %+v", record)
+	}
+
+	if _, _, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", true, 0); err != nil {
+		t.Fatal(err)
+	}
+	record, _ = store.Get("folder", "1")
+	if record.Status != "paused" || len(record.BlockedBy) != 1 || record.BlockedBy[0] != "2" || record.BlockedReason != "pendente" {
+		t.Fatalf("bloqueio não preservado no force/clearBlocked: %+v", record)
+	}
+
+	run.SetPausedDependencyGuard(nil)
+	if _, _, err := run.Collect(context.Background(), src, source.Filter{}, "/tmp", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	record, _ = store.Get("folder", "1")
+	if len(record.BlockedBy) != 0 || record.BlockedReason != "" {
+		t.Fatalf("sem guard deveria limpar bloqueio: %+v", record)
+	}
+}
+
+func TestResumeUnblockedEventIdempotency(t *testing.T) {
+	cfg, _, repo := newGateFixture(t, "done")
+	task := &source.Task{Source: "folder", ExternalID: "1", Title: "Tarefa"}
+	run := gateRun(repo, task)
+	run.Stage = "deliver"
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	AppendResumeUnblockedEventOnce(cfg, run, []string{"B", "A", "A"}, []string{"B", "A", "A"}, "op-1")
+	AppendResumeUnblockedEventOnce(cfg, run, []string{"A", "B"}, []string{"A", "B"}, "op-2")
+	AppendResumeUnblockedEventOnce(cfg, run, []string{"A"}, []string{"A"}, "op-3")
+	AppendResumeUnblockedEventOnce(cfg, run, []string{"A"}, []string{"A"}, "op-4")
+	AppendResumeUnblockedEventOnce(cfg, run, []string{"B", "A"}, []string{"B", "A"}, "op-5")
+	events := readEventLines(t, cfg, run.ID)
+	if len(events) != 3 {
+		t.Fatalf("esperava A+B, A, A+B: %+v", events)
+	}
+	for _, event := range events {
+		if event["name"] != ResumeUnblockedEvent || event["run_id"] != run.ID || event["stage"] != "deliver" {
+			t.Fatalf("evento = %+v", event)
+		}
+	}
+	blockedBy, _ := events[0]["blocked_by"].([]any)
+	dependsOn, _ := events[0]["depends_on"].([]any)
+	if len(blockedBy) != 2 || blockedBy[0] != "A" || blockedBy[1] != "B" || len(dependsOn) != 2 || dependsOn[0] != "A" || dependsOn[1] != "B" {
+		t.Fatalf("payload = %+v", events[0])
+	}
+	if events[0]["operation_id"] != "op-1" {
+		t.Fatalf("operation_id = %v", events[0]["operation_id"])
+	}
+	if blockersOf(t, events[1]) != "A" || blockersOf(t, events[2]) != "A,B" {
+		t.Fatalf("sequência inesperada: %+v", events)
+	}
+	pipeline.AppendRunEvent(cfg, run.ID, "run.resume", nil)
+	AppendResumeUnblockedEventOnce(cfg, run, []string{"A"}, []string{"A"}, "op-6")
+	events = readEventLines(t, cfg, run.ID)
+	if len(events) != 5 || events[4]["name"] != ResumeUnblockedEvent || events[4]["operation_id"] != "op-6" {
+		t.Fatalf("após run.resume: %+v", events)
+	}
+}
+
+func blockersOf(t *testing.T, event map[string]any) string {
+	t.Helper()
+	raw, _ := event["blocked_by"].([]any)
+	parts := make([]string, 0, len(raw))
+	for _, value := range raw {
+		parts = append(parts, value.(string))
+	}
+	return strings.Join(parts, ",")
+}
+
 func TestCollectUpdatesPausedDependencyState(t *testing.T) {
 	run, store := newTestRunner(t)
 	first := testTask("1")

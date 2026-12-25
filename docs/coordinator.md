@@ -465,6 +465,29 @@ mudam. A operação termina `succeeded` com `result.status: "blocked"`,
 `TaskRecord` e em `events.jsonl` como `resume.blocked` (idempotente para o
 mesmo conjunto de bloqueadores desde o último `run.resume`).
 
+Auto-retomada por dependência: no ciclo do daemon (inclusive `--once`), antes
+da coleta, um sweep enfileira automaticamente **um** `resume`
+(`dependency_unblocked: true`) para run `paused` cujo `TaskRecord` tinha
+`blocked_by` não vazio e cuja avaliação atual pelo mesmo gate
+(`EvaluateDependencies`/`EvaluateScoped`, com `dependencies.start_after` e
+stack) está desbloqueada. Usa `EnqueueIfIdle` (no máximo uma operação por run;
+se houver operação `queued`/`running` ativa para a run não enfileira e o
+próximo ciclo tenta de novo) e nunca cria nova run/`run_id`: retoma a run
+existente no estágio atual. Ao enfileirar, o `TaskRecord` é relido e
+`blocked_by`/`blocked_reason` são limpos no `prepare` sob o lease da run, antes
+de a operação ficar visível, e é emitido `resume.unblocked` em `events.jsonl`
+(`run_id`, `blocked_by` ordenado/deduplicado, `depends_on`, `stage`,
+`operation_id`), idempotente para o mesmo conjunto desde o último
+`run.resume`. Exceções que suprimem a auto-retomada sem apagar o `blocked_by`:
+pausa global (`PAUSE`), drain, `aiw:hold`, pausa manual da run (`PAUSE` em
+`runs/<id>/`), `run.Status == needs_input`, estados terminais
+(`succeeded|failed|canceled`) e falha de leitura com dependências conhecidas
+(fail-closed). Runs `paused` sem bloqueio de dependência anterior continuam
+exigindo `aiw_resume` explícito, e `aiw work` continua apenas sincronizando o
+estado da run `paused`, sem enfileirar operação. Remover o marcador de pausa
+manual externamente reabilita a auto-retomada no ciclo seguinte (a remoção via
+`aiw resume` é explícita).
+
 A fila de operações ordena pela ordem canônica `priority` desc,
 `requested_at` asc e `id` asc (FIFO preservado em empates; operações sem
 `run_id` continuam consumindo posição global 1-based). Para priorizar um
@@ -733,7 +756,16 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   Falha de leitura/fetch da task com dependências conhecidas é fail-closed com
   motivo `falha ao ler dependências atuais`; sem dependências conhecidas não
   bloqueia. Quando a dependência conclui (ou é liberada por
-  `start_after`/stack), um novo resume retoma a run existente do estágio atual.
+  `start_after`/stack), um novo resume retoma a run existente do estágio atual;
+  no ciclo do daemon (inclusive `--once`), o sweep de auto-retomada usa esse
+  mesmo gate antes da coleta para run `paused` previamente bloqueada
+  (`blocked_by` não vazio), enfileira no máximo um `resume` via
+  `EnqueueIfIdle`, limpa `blocked_by`/`blocked_reason` no `prepare` sob lease e
+  emite `resume.unblocked` idempotente (`run_id`, `blocked_by`, `depends_on`,
+  `stage`, `operation_id`), sem criar nova run. Exceções: `PAUSE` global,
+  drain, `aiw:hold`, pausa manual da run, `needs_input`, estados terminais e
+  falha de leitura (fail-closed); runs `paused` sem bloqueio de dependência
+  anterior exigem `aiw_resume` explícito, e `aiw work` só sincroniza o estado.
   `aiw_run_show` expõe `dependency_state` (`depends_on`, `blocked_by`,
   `blocked_reason`, `blocked`) e `aiw_situation` mantém a task no bucket
   `paused` com `reason == blocked_reason` quando bloqueada.

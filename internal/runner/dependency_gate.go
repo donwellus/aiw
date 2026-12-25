@@ -28,6 +28,8 @@ type DependencyGate struct {
 	Reason    string
 	DependsOn []string
 	Stack     *dependency.StackDecision
+	// Held indica que a task atual tem o label aiw:hold (source.HoldLabel).
+	Held bool
 }
 
 // EvaluateDependencies é o gate único de dependências usado em todos os
@@ -91,6 +93,7 @@ func evaluateDependencies(
 	if task == nil {
 		return readFailure(errors.New("tarefa não retornada pela fonte"))
 	}
+	held := source.HasLabel(task.Labels, source.HoldLabel)
 
 	normalized := source.NormalizeDependencies(task.DependsOn)
 	tasks := map[string]*source.Task{task.ExternalID: task}
@@ -114,6 +117,7 @@ func evaluateDependencies(
 			BlockedBy: append([]string(nil), result.BlockedBy...),
 			Reason:    result.Reason,
 			DependsOn: normalized,
+			Held:      held,
 		}
 	}
 	return DependencyGate{
@@ -122,6 +126,7 @@ func evaluateDependencies(
 		Reason:    "",
 		DependsOn: normalized,
 		Stack:     result.Stack,
+		Held:      held,
 	}
 }
 
@@ -290,6 +295,77 @@ func hasResumeBlockedEvent(path string, blockedBy []string) bool {
 		}
 		// Compara com o resume.blocked mais recente desde o último run.resume:
 		// A→B→A emite A, B, A; repetições consecutivas não duplicam.
+		return slices.Equal(eventBlockedBy, blockedBy)
+	}
+	return false
+}
+
+const ResumeUnblockedEvent = "resume.unblocked"
+
+// AppendResumeUnblockedEventOnce grava resume.unblocked em events.jsonl de
+// forma idempotente por run + conjunto ordenado/deduplicado de blocked_by
+// desde o último run.resume.
+func AppendResumeUnblockedEventOnce(cfg *config.Config, run *pipeline.RunState, blockedBy, dependsOn []string, operationID string) {
+	if cfg == nil || run == nil || strings.TrimSpace(run.ID) == "" {
+		return
+	}
+	blockers := normalizeEventDependencies(blockedBy)
+	deps := normalizeEventDependencies(dependsOn)
+	if hasResumeUnblockedEvent(filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl"), blockers) {
+		return
+	}
+	pipeline.AppendRunEvent(cfg, run.ID, ResumeUnblockedEvent, map[string]any{
+		"run_id":       run.ID,
+		"blocked_by":   blockers,
+		"depends_on":   deps,
+		"stage":        run.Stage,
+		"operation_id": operationID,
+	})
+}
+
+func normalizeEventDependencies(values []string) []string {
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		normalized = append(normalized, value)
+	}
+	sort.Strings(normalized)
+	return slices.Compact(normalized)
+}
+
+func hasResumeUnblockedEvent(path string, blockedBy []string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	events := make([]map[string]any, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			continue
+		}
+		events = append(events, event)
+	}
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
+		name, _ := event["name"].(string)
+		if name == "run.resume" {
+			break
+		}
+		if name != ResumeUnblockedEvent {
+			continue
+		}
+		eventBlockedBy, ok := parseEventBlockedBy(event["blocked_by"])
+		if !ok {
+			continue
+		}
 		return slices.Equal(eventBlockedBy, blockedBy)
 	}
 	return false

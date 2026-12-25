@@ -18,11 +18,12 @@ import (
 )
 
 type Runner struct {
-	cfg        *config.Config
-	store      *state.Store
-	pipe       *pipeline.Pipeline
-	execute    func(context.Context, Request) Outcome
-	openSource func(*config.Config, string) (source.Source, error)
+	cfg                   *config.Config
+	store                 *state.Store
+	pipe                  *pipeline.Pipeline
+	execute               func(context.Context, Request) Outcome
+	openSource            func(*config.Config, string) (source.Source, error)
+	pausedDependencyGuard func(state.TaskRecord) bool
 }
 
 type Request struct {
@@ -62,6 +63,21 @@ type Job struct {
 
 func New(cfg *config.Config, store *state.Store, pipe *pipeline.Pipeline) *Runner {
 	return &Runner{cfg: cfg, store: store, pipe: pipe}
+}
+
+// SetPausedDependencyGuard instala o guard consultado por Collect para
+// preservar blocked_by/blocked_reason de task paused cuja avaliação atual
+// está desbloqueada. O sweep do daemon é o único que limpa o bloqueio ao
+// enfileirar o resume. nil mantém o comportamento legado de limpar.
+func (r *Runner) SetPausedDependencyGuard(guard func(record state.TaskRecord) bool) {
+	r.pausedDependencyGuard = guard
+}
+
+func (r *Runner) preservePausedDependencyBlock(record state.TaskRecord) bool {
+	if len(record.BlockedBy) == 0 || r.pausedDependencyGuard == nil {
+		return false
+	}
+	return r.pausedDependencyGuard(record)
 }
 
 func (r *Runner) Check(task *source.Task, force bool) (Outcome, bool) {
