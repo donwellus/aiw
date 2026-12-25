@@ -912,40 +912,6 @@ func (p *Pipeline) prContainsBase(ctx context.Context, run *RunState, status prS
 	return err == nil && ancestor
 }
 
-// externalHeadPublicationPending informa se há head absorvido ainda não
-// publicado para o estado da run.
-func (p *Pipeline) externalHeadPublicationPending(ctx context.Context, run *RunState, status prStatus) bool {
-	if run == nil || run.ExternalSync == nil || strings.TrimSpace(run.Worktree) == "" {
-		return false
-	}
-	if _, err := os.Stat(run.Worktree); err != nil {
-		return false
-	}
-	st := run.ExternalSync
-	if strings.TrimSpace(st.NewHead) == "" {
-		return false
-	}
-	if strings.TrimSpace(st.RemoteHead) != "" && !strings.EqualFold(st.RemoteHead, st.NewHead) {
-		return true
-	}
-	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
-	head, err := wt.Head(ctx)
-	if err != nil {
-		return false
-	}
-	if !strings.EqualFold(strings.TrimSpace(head), st.NewHead) {
-		return false
-	}
-	if strings.TrimSpace(st.RemoteHead) == "" {
-		if remote := remoteEfetivo(run); remote != "" {
-			if remoteSHA, rerr := wt.RemoteHead(ctx, remote, run.Branch); rerr == nil && strings.TrimSpace(remoteSHA) != "" && !strings.EqualFold(remoteSHA, head) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // statusChecksStaleForHead detecta checks cujo HeadSHA aponta para outro head
 // quando nenhum check tem HeadSHA do head atual. Checks sem HeadSHA são
 // considerados pertencentes ao head do status (compatibilidade com stubs).

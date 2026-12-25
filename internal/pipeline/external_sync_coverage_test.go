@@ -2245,11 +2245,10 @@ func TestExternalSyncSyncBaseConflictResolverWritesTrailer(t *testing.T) {
 	runTestGit(t, repo, "commit", "-m", "main shared")
 	runTestGit(t, repo, "push", "origin", "main")
 	mainHead := strings.TrimSpace(runTestGit(t, repo, "rev-parse", "HEAD"))
-	oldHead := f.head()
 	writeTestFile(t, filepath.Join(f.wt.Path, "shared.txt"), "feature\n")
 	runTestGit(t, f.wt.Path, "add", "-A")
 	runTestGit(t, f.wt.Path, "commit", "-m", "feature shared")
-	oldHead = f.head()
+	oldHead := f.head()
 	f.installResolver(t, map[string]string{"shared.txt": "resolved\n"}, "DECISION: RESOLVED")
 	trace := f.p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: f.run.ID, Name: "test"})
 	if err := f.p.syncBaseWorktree(ctx, f.run, trace, Options{}, 0, false); err != nil {
