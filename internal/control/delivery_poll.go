@@ -21,9 +21,29 @@ import (
 // enfileiramento. É tratada como skip silencioso.
 var errDeliveryPollNotEligible = errors.New("run inelegível para passagem de delivery")
 
+const (
+	argDeliveryReconcile      = "reconcile"
+	deliveryReconcileMergedPR = "merged_pr"
+)
+
+func deliveryReconcileArgs() map[string]any {
+	return map[string]any{argDeliveryReconcile: deliveryReconcileMergedPR}
+}
+
+func isDeliveryReconcileOperation(operation *Operation) bool {
+	if operation == nil || operation.Args == nil {
+		return false
+	}
+	mode, _ := operation.Args[argDeliveryReconcile].(string)
+	return mode == deliveryReconcileMergedPR
+}
+
 // EnqueueDeliveryPolls enfileira no máximo uma passagem de delivery por run
-// manual ou delegated elegível. O next_poll_at é gravado somente no prepare, sob
-// o lease da run e antes de a operação ficar visível ao executor.
+// manual ou delegated elegível, incluindo a reconciliação leve de PR já
+// mergeado em runs pausadas fora dos estados da passagem periódica. O
+// next_poll_at é gravado somente no prepare da passagem periódica, sob o lease
+// da run e antes de a operação ficar visível ao executor; a reconciliação não
+// grava nem altera next_poll_at.
 func EnqueueDeliveryPolls(
 	ctx context.Context,
 	cfg *config.Config,
@@ -63,7 +83,12 @@ func EnqueueDeliveryPolls(
 		if err != nil {
 			continue
 		}
-		if eligible, _ := pipeline.DeliveryPollEligible(run, pollMode); !eligible {
+		pollEligible, _ := pipeline.DeliveryPollEligible(run, pollMode)
+		reconcileEligible := false
+		if !pollEligible {
+			reconcileEligible, _ = pipeline.DeliveryReconcileEligible(run, pollMode)
+		}
+		if !pollEligible && !reconcileEligible {
 			continue
 		}
 		if deliveryPollPaused(cfg, run.ID) {
@@ -75,6 +100,47 @@ func EnqueueDeliveryPolls(
 		// Hold aplicado depois da criação da run: best-effort. Falha de
 		// open/fetch usa somente o cache e não interrompe o tick.
 		if deliveryPollHoldInSource(ctx, cfg, run) {
+			continue
+		}
+		if reconcileEligible {
+			_, ok, err := ops.EnqueueIfIdle(ActionDeliveryPoll, run.ID, deliveryReconcileArgs(), func() error {
+				current, err := pipeline.LoadRun(cfg, run.ID)
+				if err != nil {
+					return err
+				}
+				if pause.Active(cfg.DataDir()) || draining.Active(cfg.DataDir()) {
+					return errDeliveryPollNotEligible
+				}
+				if eligible, _ := pipeline.DeliveryPollEligible(current, pollMode); eligible {
+					return errDeliveryPollNotEligible
+				}
+				if eligible, _ := pipeline.DeliveryReconcileEligible(current, pollMode); !eligible {
+					return errDeliveryPollNotEligible
+				}
+				if deliveryPollPaused(cfg, current.ID) {
+					return errDeliveryPollNotEligible
+				}
+				if source.HasLabel(current.Task.Labels, source.HoldLabel) {
+					return errDeliveryPollNotEligible
+				}
+				if deliveryPollHoldInSource(ctx, cfg, current) {
+					return errDeliveryPollNotEligible
+				}
+				// Reconciliação não grava NextPollAt nem SaveRun.
+				return nil
+			})
+			if err != nil {
+				if errors.Is(err, errDeliveryPollNotEligible) {
+					continue
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if ok {
+				enqueued++
+			}
 			continue
 		}
 		_, ok, err := ops.EnqueueIfIdle(ActionDeliveryPoll, run.ID, nil, func() error {
