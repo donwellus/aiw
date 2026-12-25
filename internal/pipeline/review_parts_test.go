@@ -450,6 +450,7 @@ if [ "$n" -eq 1 ]; then printf 'BLOCKING: a/one.txt: rodada 0\n' > "$target"; el
 `
 	limit := 100
 	p, run, state := newReviewFixture(t, "run-review-rounds", &limit, tail)
+	writeTestFile(t, filepath.Join(run.Worktree, "a", "one.txt"), strings.Repeat("x", 60)+"\n")
 	writeReviewWorkFile(t, run, "diff.patch", reviewDiffSection("a/one.txt", "x"))
 
 	round0, err := callRunReview(t, p, run, "", 0)
@@ -460,19 +461,20 @@ if [ "$n" -eq 1 ]; then printf 'BLOCKING: a/one.txt: rodada 0\n' > "$target"; el
 		t.Fatalf("round 0 inesperado:\n%s", round0)
 	}
 
-	writeReviewWorkFile(t, run, "diff.patch", reviewDiffSection("b/two.txt", "y"))
+	writeTestFile(t, filepath.Join(run.Worktree, "b", "two.txt"), strings.Repeat("y", 60)+"\n")
+	writeReviewWorkFile(t, run, "diff.patch", reviewDiffSection("a/one.txt", "x")+reviewDiffSection("b/two.txt", "y"))
 	round1, err := callRunReview(t, p, run, "", 1)
 	if err != nil {
 		t.Fatalf("runReview round 1: %v", err)
 	}
-	if got := retryCounter(state, "review-count"); got != 2 {
-		t.Fatalf("chamadas ao engine = %d, quer 2", got)
+	if got := retryCounter(state, "review-count"); got != 3 {
+		t.Fatalf("chamadas ao engine = %d, quer 3 (parte rodada 0 + parte diferença + verificação? não)", got)
 	}
 	if !strings.HasPrefix(round1, "APROVADO\n") || !strings.Contains(round1, "| b/two.txt | 1 |") {
 		t.Fatalf("round 1 inesperado:\n%s", round1)
 	}
-	if strings.Contains(round1, "a/one.txt") {
-		t.Fatalf("round 1 não deveria conter arquivo da rodada anterior:\n%s", round1)
+	if strings.Contains(round1, "| a/one.txt | 1 |") || !strings.Contains(round1, "| a/one.txt | anterior |") {
+		t.Fatalf("round 1 deveria marcar a/one.txt como revisado anteriormente:\n%s", round1)
 	}
 	if got := readReviewWorkFile(t, run, "review-part-1.md"); !strings.HasPrefix(got, "APROVADO") {
 		t.Fatalf("review-part-1.md deveria refletir rodada atual: %q", got)

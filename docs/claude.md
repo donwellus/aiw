@@ -35,6 +35,11 @@ continua disponível com `aiw install opencode`.
 | Settings | `<root>/.claude/settings.json` | `~/.claude/settings.json` |
 | MCP | `<root>/.mcp.json` | não é criado |
 
+O `.mcp.json` do projeto é o servidor MCP `aiw` do **coordenador**, instalado por
+`aiw install claude`. Ele é distinto dos arquivos `.aiw/mcp/<engine>-claude.json`
+gerados por engine a partir de `engines.<engine>.mcp.*` (ver “MCP para agentes”
+no README e ADR 066), usados apenas nas runs do pipeline via `--mcp-config`.
+
 No modo projeto, o instalador sugere commitar `.mcp.json`,
 `.claude/settings.json` e `.claude/skills/aiw-coordinator/SKILL.md`. O
 `--global` não emite hint de commit e ignora `--root`.

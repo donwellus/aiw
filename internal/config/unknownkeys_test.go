@@ -271,6 +271,64 @@ codebase:
 			want: "chave desconhecida em engines.fake.mcp.linear.bogus",
 		},
 		{
+			name: "servidor local não gera aviso",
+			document: `engines:
+  fake:
+    driver: fake
+    mcp:
+      fs:
+        type: local
+        command: ["npx", "-y", "server-filesystem", "."]
+        cwd: .
+        environment:
+          API_KEY: valor
+        enabled: true
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+codebase:
+  path: .
+`,
+			want: "",
+		},
+		{
+			name: "chave desconhecida em servidor local",
+			document: `engines:
+  fake:
+    driver: fake
+    mcp:
+      fs:
+        command: ["helper"]
+        bogus: x
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+codebase:
+  path: .
+`,
+			want: "chave desconhecida em engines.fake.mcp.fs.bogus",
+		},
+		{
+			name: "chave desconhecida com sugestão em servidor local",
+			document: `engines:
+  fake:
+    driver: fake
+    mcp:
+      fs:
+        command: ["helper"]
+        comand: ["outro"]
+defaults:
+  engine: fake
+tasks:
+  driver: folder
+codebase:
+  path: .
+`,
+			want: "chave desconhecida em engines.fake.mcp.fs.comand; sugestão: engines.fake.mcp.fs.command",
+		},
+		{
 			name: "engines pricing model",
 			document: `engines:
   fake:
@@ -292,6 +350,12 @@ codebase:
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := parseUnknownKeysConfig(t, tc.document)
+			if tc.want == "" {
+				if warnings := unknownKeyWarnings(cfg); len(warnings) != 0 {
+					t.Fatalf("avisos inesperados: %v", warnings)
+				}
+				return
+			}
 			assertUnknownKeyWarning(t, cfg, tc.want)
 		})
 	}
