@@ -248,7 +248,7 @@ func TestHoldRepeatedDecision(t *testing.T) {
 				f.verdict(t, "DECISION: "+decision, "DETAILS: muda a spec")
 				f.poll(t)
 				first := f.snapshot(t)
-				if first.Calls != 1 || first.Rounds != 1 || first.Conflicts != 1 || first.Pending != "review:R1" {
+				if first.Calls != 1 || first.Rounds != 0 || first.Conflicts != 1 || first.Pending != "review:R1" {
 					t.Fatalf("primeira passagem = %+v", first)
 				}
 				f.assertHeldPoll(t)
@@ -380,10 +380,12 @@ func TestHoldHumanRequestReanalyzes(t *testing.T) {
 func TestHoldLimitPublishesOnce(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-limit")
 	f.cfg.Delivery.MaxFixRounds = 2
-	f.seedPending(t, 2)
+	f.seedPending(t, 2, "review:R1")
 	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
-	f.poll(t)
-	if s := f.snapshot(t); s.Calls != 0 || s.Replies != 1 || s.Limits != 1 || s.Pending != "review:R1" {
+	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
+		t.Fatalf("resume no limite = %v", err)
+	}
+	if s := f.snapshot(t); s.Calls != 0 || s.Replies != 0 || s.Limits != 0 || s.Pending != "review:R1" {
 		t.Fatalf("primeira passagem no limite = %+v", s)
 	}
 	f.assertHeldPoll(t)
@@ -572,7 +574,8 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 func TestHoldAutoModeNoActionKeepsPendingDecision(t *testing.T) {
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-hold-auto", "auto", 0, 3)
 	run.ExternalReview.PendingDecision = []string{"review:R1"}
-	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-1.md"), "DECISION: NO_ACTION\n")
+	run.ExternalReview.AnalysisSeq = 1
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-2.md"), "DECISION: NO_ACTION\n")
 	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer,
 		source.PullRequest{URL: "https://github.com/o/r/pull/1"},
 		externalReviewRequest{Feedback: []source.PullRequestFeedback{reviewItem("review:R1")}}, 0)

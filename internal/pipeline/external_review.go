@@ -47,6 +47,19 @@ const externalAggregateFeedbackID = "external-review:aggregate"
 // veredito não traz DETAILS.
 const externalDecisionRequiredReply = "aiw: este ponto aguarda decisão humana."
 
+// externalTriageInstruction é anexada ao prompt external-correct quando o
+// limite de rodadas de correção já foi atingido e ainda há feedback novo. A
+// chamada é somente de triagem/resposta, sem editar código, testar, commitar ou
+// fazer push.
+const externalTriageInstruction = `ATENÇÃO: o limite de rodadas de correção foi atingido. Esta chamada é apenas de TRIAGEM/RESPOSTA: NÃO edite código nem testes, NÃO execute testes, NÃO faça commit e NÃO faça push. Classifique os itens de feedback e responda com REPLY/ITEM_REPLY. Use DECISION: NO_ACTION (com ITEM_REPLY para os itens reconhecidos), DECISION: CONFLICT ou DECISION: NEEDS_CLARIFICATION; use DECISION: FIXED somente para sinalizar que uma correção seria necessária, pois nenhuma correção será executada nesta chamada.`
+
+type externalReviewMode int
+
+const (
+	externalReviewNormal externalReviewMode = iota
+	externalReviewTriage
+)
+
 // externalConflictReply monta a mensagem global de uma rodada em conflito. O
 // DETAILS do veredito é a fonte principal; o REPLY global não é usado.
 func externalConflictReply(decision, details string) string {
@@ -186,68 +199,113 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
 	}
 	state := p.externalState(run)
-	maxRounds := p.Cfg.Delivery.MaxFixRounds
-	if maxRounds <= 0 {
-		maxRounds = 3
-	}
+	maxRounds := p.externalMaxFixRounds()
+	mode := externalReviewNormal
 	if state.Rounds >= maxRounds {
-		message := externalLimitMessage(maxRounds)
-		path := p.workArtifact(run, "external-review-limit.md")
-		p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
-		state.ConflictPath = path
-		p.setExternalPendingDecision(run, pending)
-		p.save(run, p.runDir(run))
-		p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
-		appendEvent(p.runDir(run), "external_review.limit", map[string]any{"round": state.Rounds, "feedback": len(pending)})
-		p.mirror(run)
-		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
+		if queue.allRegistered() {
+			return p.externalReviewLimitNoAnalysis(ctx, run, reviewer, pr, pending, state, maxRounds)
+		}
+		mode = externalReviewTriage
 	}
 
-	next := state.Rounds + 1
+	seq := p.externalNextAnalysisSeq(run, state)
 	reversible, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.ExternalReview),
-		fmt.Sprintf("external-review-feedback-round-%d.md", next), fmt.Sprintf("external-review-round-%d.md", next), "test.log")
+		fmt.Sprintf("external-review-feedback-round-%d.md", seq),
+		fmt.Sprintf("external-review-round-%d.md", seq),
+		"test.log",
+		"external-review-conflict.md",
+		"external-review-limit.md",
+		"external-review-blocked.md",
+	)
 	if err != nil {
 		return externalReviewOutcome{Handled: true}, err
 	}
-	outcome, err := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, request, queue, budget)
-	return outcome, reversible.settle(ctx, err)
+	state.AnalysisSeq = seq
+	sink := newExternalEventBuffer(p, run)
+	outcome, rawErr := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, request, queue, budget, seq, mode, sink, maxRounds)
+	settled := reversible.settle(ctx, rawErr)
+	if !errors.Is(rawErr, ErrPauseRequested) {
+		sink.flush()
+	}
+	return outcome, settled
 }
 
-func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, queue externalQueue, budget float64) (externalReviewOutcome, error) {
+// externalReviewLimitNoAnalysis mantém o bloqueio duro no limite quando não há
+// feedback novo (passagem forçada com todos os itens já em pending_decision).
+func (p *Pipeline) externalReviewLimitNoAnalysis(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, state *ExternalReviewState, maxRounds int) (externalReviewOutcome, error) {
+	message := externalLimitMessage(maxRounds)
+	path := p.workArtifact(run, "external-review-limit.md")
+	p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
+	state.ConflictPath = path
+	p.setExternalPendingDecision(run, pending)
+	p.save(run, p.runDir(run))
+	p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
+	appendExternalEvent(p.runDir(run), "external_review.limit", map[string]any{"round": state.Rounds, "feedback": len(pending)}, false)
+	p.mirror(run)
+	return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
+}
+
+func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, request externalReviewRequest, queue externalQueue, budget float64, seq int, mode externalReviewMode, sink *externalEventBuffer, maxRounds int) (externalReviewOutcome, error) {
 	pending := queue.Items
 	state := p.externalState(run)
-	state.Rounds++
-	round := state.Rounds
+	triage := mode == externalReviewTriage
 	pendingFeedback := externalFeedbackText(pending)
-	p.writeWork(run, fmt.Sprintf("external-review-feedback-round-%d.md", round), pendingFeedback)
-	if err := p.runExternalCorrection(ctx, run, trace, round, pendingFeedback, budget); err != nil {
+	p.writeWork(run, fmt.Sprintf("external-review-feedback-round-%d.md", seq), pendingFeedback)
+	var err error
+	if triage {
+		err = p.runExternalTriageCorrection(ctx, run, trace, seq, pendingFeedback, budget)
+	} else {
+		err = p.runExternalCorrection(ctx, run, trace, seq, pendingFeedback, budget)
+	}
+	if err != nil {
+		if errors.Is(err, ErrPauseRequested) {
+			return externalReviewOutcome{Handled: true}, err
+		}
+		if triage {
+			p.save(run, p.runDir(run))
+			return externalReviewOutcome{Handled: true}, err
+		}
+		state.Rounds++
+		p.save(run, p.runDir(run))
 		return externalReviewOutcome{Handled: true}, err
 	}
-	verdict := parseExternalVerdict(p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round)))
+	verdict := parseExternalVerdict(p.readWork(run, fmt.Sprintf("external-review-round-%d.md", seq)))
 	state.LastDecision = verdict.Decision
 	state.LastFeedbackAt = time.Now().UTC()
-	if verdict.Decision == "FIXED" {
+	if !triage && verdict.Decision == "FIXED" {
+		state.Rounds++
 		// Até o push concluir, só o grupo 2 continua em espera: o grupo 1 volta
 		// em Feedback na próxima passagem; o grupo 2 sumiria da fila.
 		p.setExternalPendingDecision(run, queue.Held)
 	}
 	p.save(run, p.runDir(run))
 
+	if triage {
+		switch verdict.Decision {
+		case "NO_ACTION":
+			return p.finishExternalReviewNoAction(ctx, run, reviewer, pr, queue, verdict, state, seq, maxRounds, sink, request)
+		case "FIXED":
+			return p.finishExternalReviewTriageFixed(ctx, run, reviewer, pr, pending, verdict, state, seq, maxRounds, sink)
+		default:
+			return p.finishExternalReviewConflict(ctx, run, reviewer, pr, pending, verdict, state, seq, sink)
+		}
+	}
+
 	switch verdict.Decision {
 	case "FIXED":
-		firstText := p.readWork(run, fmt.Sprintf("external-review-round-%d.md", round))
+		firstText := p.readWork(run, fmt.Sprintf("external-review-round-%d.md", seq))
 		subject, failure := externalCommitSubject(verdict)
 		if !failure.ok() {
-			appendEvent(p.runDir(run), "external_review.commit_invalid", map[string]any{
-				"round":    round,
+			sink.emit("external_review.commit_invalid", map[string]any{
+				"round":    seq,
 				"attempt":  1,
 				"reason":   failure.Reason,
 				"detail":   failure.Detail,
 				"blocked":  false,
 				"feedback": len(pending),
-			})
+			}, true)
 			finalVerdict, retrySubject, retryFailure, retryErr := p.retryExternalReviewCommit(
-				ctx, run, trace, round, pendingFeedback, firstText, verdict, failure, budget,
+				ctx, run, trace, seq, pendingFeedback, firstText, verdict, failure, budget,
 			)
 			if retryErr != nil {
 				return externalReviewOutcome{Handled: true}, retryErr
@@ -255,14 +313,14 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			state.LastDecision = finalVerdict.Decision
 			p.save(run, p.runDir(run))
 			if !retryFailure.ok() {
-				return externalReviewOutcome{Handled: true}, p.blockExternalReviewCommit(run, round, retryFailure, pending)
+				return externalReviewOutcome{Handled: true}, p.blockExternalReviewCommit(run, seq, retryFailure, pending, sink)
 			}
 			verdict = finalVerdict
 			subject = retrySubject
 		}
-		ok, log, err := p.runTestsWithRetry(ctx, run, trace, "external-correct", round, func(failedLog string) error {
+		ok, log, err := p.runTestsWithRetry(ctx, run, trace, "external-correct", seq, func(failedLog string) error {
 			feedback := pendingFeedback + "\n\n" + testFailureFeedback(failedLog)
-			return p.runExternalCorrection(ctx, run, trace, round, feedback, budget)
+			return p.runExternalCorrection(ctx, run, trace, seq, feedback, budget)
 		})
 		if err != nil {
 			return externalReviewOutcome{Handled: true}, err
@@ -273,6 +331,9 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: testes falharam após correção de review externo", ErrDeliveryPending)
 		}
 		if _, err := p.snapshotDiff(run); err != nil {
+			return externalReviewOutcome{Handled: true}, err
+		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return externalReviewOutcome{Handled: true}, err
 		}
 		committed, err := wt.Commit(ctx, subject)
@@ -296,40 +357,67 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 		if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}
+		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
+			return externalReviewOutcome{Handled: true}, err
+		}
 		if err := wt.Push(ctx); err != nil {
 			return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: push da correção externa: %v", ErrDeliveryPending, err)
 		}
 		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, sha, false)
-		p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
+		recognized := externalRecognizedFeedback(pending, verdict.ItemOutcomes)
+		p.markExternalProcessed(run, recognized)
+		clearExternalNoProgress(state, recognized)
 		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes))
 		p.save(run, p.runDir(run))
-		appendEvent(p.runDir(run), "external_review.fixed", map[string]any{"round": round, "feedback": len(pending)})
+		sink.emit("external_review.fixed", map[string]any{"round": seq, "feedback": len(pending)}, true)
 		p.mirror(run)
-		p.requestExternalReReview(ctx, run, wt, reviewer, pr, pending, verdict.ItemOutcomes, round)
+		p.requestExternalReReview(ctx, run, wt, reviewer, pr, pending, verdict.ItemOutcomes, seq, sink)
 		return externalReviewOutcome{Handled: true, Fixed: true}, nil
 	case "NO_ACTION":
-		p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, "", false)
-		p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
-		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes))
-		p.save(run, p.runDir(run))
-		appendEvent(p.runDir(run), "external_review.no_action", map[string]any{"round": round, "feedback": len(pending)})
-		p.mirror(run)
-		if request.BlockOnDecision && len(state.PendingDecision) > 0 {
-			return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
-		}
-		return externalReviewOutcome{Handled: true}, nil
+		return p.finishExternalReviewNoAction(ctx, run, reviewer, pr, queue, verdict, state, seq, maxRounds, sink, request)
 	default:
-		message := externalConflictReply(verdict.Decision, verdict.Details)
-		path := p.workArtifact(run, "external-review-conflict.md")
-		p.writeWork(run, "external-review-conflict.md", "# Review externo exige decisão humana\n\nDECISION: "+verdict.Decision+"\n\n"+verdict.Details+"\n\n## Feedback\n\n"+externalFeedbackText(pending)+"\n")
-		state.ConflictPath = path
-		p.setExternalPendingDecision(run, pending)
-		p.save(run, p.runDir(run))
-		p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
-		appendEvent(p.runDir(run), "external_review.conflict", map[string]any{"round": round, "decision": verdict.Decision})
-		p.mirror(run)
-		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: review externo exige mudança de requisitos/spec/plano; veja %s", ErrDeliveryPending, path)
+		return p.finishExternalReviewConflict(ctx, run, reviewer, pr, pending, verdict, state, seq, sink)
 	}
+}
+
+func (p *Pipeline) finishExternalReviewNoAction(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, queue externalQueue, verdict externalVerdict, state *ExternalReviewState, seq, maxRounds int, sink *externalEventBuffer, request externalReviewRequest) (externalReviewOutcome, error) {
+	pending := queue.Items
+	p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, "", false)
+	p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
+	applyExternalNoActionProgress(state, queue, verdict.ItemOutcomes, maxRounds)
+	p.save(run, p.runDir(run))
+	sink.emit("external_review.no_action", map[string]any{"round": seq, "feedback": len(pending)}, false)
+	p.mirror(run)
+	if request.BlockOnDecision && len(state.PendingDecision) > 0 {
+		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
+	}
+	return externalReviewOutcome{Handled: true}, nil
+}
+
+func (p *Pipeline) finishExternalReviewConflict(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, verdict externalVerdict, state *ExternalReviewState, seq int, sink *externalEventBuffer) (externalReviewOutcome, error) {
+	message := externalConflictReply(verdict.Decision, verdict.Details)
+	path := p.workArtifact(run, "external-review-conflict.md")
+	p.writeWork(run, "external-review-conflict.md", "# Review externo exige decisão humana\n\nDECISION: "+verdict.Decision+"\n\n"+verdict.Details+"\n\n## Feedback\n\n"+externalFeedbackText(pending)+"\n")
+	state.ConflictPath = path
+	p.setExternalPendingDecision(run, pending)
+	p.save(run, p.runDir(run))
+	p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
+	sink.emit("external_review.conflict", map[string]any{"round": seq, "decision": verdict.Decision}, false)
+	p.mirror(run)
+	return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: review externo exige mudança de requisitos/spec/plano; veja %s", ErrDeliveryPending, path)
+}
+
+func (p *Pipeline) finishExternalReviewTriageFixed(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, verdict externalVerdict, state *ExternalReviewState, seq, maxRounds int, sink *externalEventBuffer) (externalReviewOutcome, error) {
+	message := externalLimitMessage(maxRounds)
+	path := p.workArtifact(run, "external-review-limit.md")
+	p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
+	state.ConflictPath = path
+	p.setExternalPendingDecision(run, pending)
+	p.save(run, p.runDir(run))
+	p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
+	sink.emit("external_review.limit", map[string]any{"round": seq, "feedback": len(pending)}, false)
+	p.mirror(run)
+	return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
 }
 
 // externalCorrectionPrompt renderiza o prompt `external-correct` da rodada e
@@ -359,6 +447,8 @@ func (p *Pipeline) runExternalCorrection(
 	return p.runExternalCorrectionRound(ctx, run, trace, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "", budget)
 }
 
+// runExternalCorrectionRound executa uma rodada de correção com artefato e
+// bloco HumanDecisions opcionais (usado pela retomada de decisão humana).
 func (p *Pipeline) runExternalCorrectionRound(
 	ctx context.Context,
 	run *RunState,
@@ -369,9 +459,51 @@ func (p *Pipeline) runExternalCorrectionRound(
 	humanDecisions string,
 	budget float64,
 ) error {
+	return p.runExternalCorrectionWithPromptSuffix(ctx, run, trace, round, artifactName, feedback, humanDecisions, "", budget)
+}
+
+// runExternalTriageCorrection usa o mesmo engine e o mesmo prompt base, com a
+// instrução normativa de triagem anexada ao final; não executa correção.
+func (p *Pipeline) runExternalTriageCorrection(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	feedback string,
+	budget float64,
+) error {
+	return p.runExternalCorrectionWithPromptSuffix(ctx, run, trace, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "", "\n\n"+externalTriageInstruction, budget)
+}
+
+func (p *Pipeline) runExternalCorrectionWithSuffix(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	feedback string,
+	budget float64,
+	promptSuffix string,
+) error {
+	return p.runExternalCorrectionWithPromptSuffix(ctx, run, trace, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "", promptSuffix, budget)
+}
+
+func (p *Pipeline) runExternalCorrectionWithPromptSuffix(
+	ctx context.Context,
+	run *RunState,
+	trace telemetry.Trace,
+	round int,
+	artifactName string,
+	feedback string,
+	humanDecisions string,
+	promptSuffix string,
+	budget float64,
+) error {
 	prompt, artifactPath, err := p.externalCorrectionPromptRound(run, round, artifactName, feedback, humanDecisions)
 	if err != nil {
 		return err
+	}
+	if promptSuffix != "" {
+		prompt += promptSuffix
 	}
 	engineName, model := p.engineFor(run, "correct")
 	res, err := p.callEngineNamed(ctx, run, trace, "deliver", "external-review", engineName, model, prompt, budget)
@@ -519,7 +651,14 @@ func externalRecognizedFeedback(feedback []source.PullRequestFeedback, outcomes 
 // `FIXED` desta rodada. Humanos são pedidos em lote via `gh pr edit
 // --add-reviewer`; bots recebem o comando configurado por login como comentário
 // de topo. Falhas nunca bloqueiam a entrega.
-func (p *Pipeline) requestExternalReReview(ctx context.Context, run *RunState, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, outcomes map[string]externalItemOutcome, round int) {
+func (p *Pipeline) requestExternalReReview(ctx context.Context, run *RunState, wt *worktree.Worktree, reviewer source.PullRequestReviewer, pr source.PullRequest, feedback []source.PullRequestFeedback, outcomes map[string]externalItemOutcome, round int, sink *externalEventBuffer) {
+	emit := func(fields map[string]any) {
+		if sink != nil {
+			sink.emit("external_review.rereview", fields, true)
+			return
+		}
+		appendExternalEvent(p.runDir(run), "external_review.rereview", fields, true)
+	}
 	type botRequester struct {
 		login string
 	}
@@ -556,7 +695,7 @@ func (p *Pipeline) requestExternalReReview(ctx context.Context, run *RunState, w
 		} else {
 			fields["status"] = "requested"
 		}
-		appendEvent(p.runDir(run), "external_review.rereview", fields)
+		emit(fields)
 	}
 
 	for _, bot := range bots {
@@ -566,7 +705,7 @@ func (p *Pipeline) requestExternalReReview(ctx context.Context, run *RunState, w
 			p.Log.Warn("bot sem comando de nova revisão configurado", "reviewer", bot.login)
 			fields["status"] = "skipped"
 			fields["reason"] = "bot_command_missing"
-			appendEvent(p.runDir(run), "external_review.rereview", fields)
+			emit(fields)
 			continue
 		}
 		synthetic := source.PullRequestFeedback{ID: "external-review:rereview", Kind: "comment"}
@@ -577,7 +716,7 @@ func (p *Pipeline) requestExternalReReview(ctx context.Context, run *RunState, w
 		} else {
 			fields["status"] = "requested"
 		}
-		appendEvent(p.runDir(run), "external_review.rereview", fields)
+		emit(fields)
 	}
 }
 
@@ -595,16 +734,26 @@ func (p *Pipeline) externalReplyAllowed(conflict bool) bool {
 func (p *Pipeline) markExternalProcessed(run *RunState, feedback []source.PullRequestFeedback) {
 	state := p.externalState(run)
 	existing := make(map[string]bool, len(state.Processed))
+	next := make([]string, 0, len(state.Processed)+len(feedback))
 	for _, id := range state.Processed {
+		if existing[id] {
+			continue
+		}
 		existing[id] = true
+		next = append(next, id)
 	}
 	for _, item := range feedback {
 		if item.ID == "" || existing[item.ID] {
 			continue
 		}
-		state.Processed = append(state.Processed, item.ID)
+		next = append(next, item.ID)
 		existing[item.ID] = true
 	}
+	if len(next) == 0 {
+		state.Processed = nil
+		return
+	}
+	state.Processed = next
 }
 
 // setExternalPendingDecision grava os IDs reais do feedback que aguarda decisão
@@ -747,7 +896,7 @@ func (p *Pipeline) retryExternalReviewCommit(
 
 // blockExternalReviewCommit bloqueia a rodada sem commit/push/resposta e
 // registra o motivo da validação de COMMIT:.
-func (p *Pipeline) blockExternalReviewCommit(run *RunState, round int, failure commitSubjectFailure, pending []source.PullRequestFeedback) error {
+func (p *Pipeline) blockExternalReviewCommit(run *RunState, round int, failure commitSubjectFailure, pending []source.PullRequestFeedback, sink *externalEventBuffer) error {
 	reason := failure.Reason
 	if reason == "" {
 		reason = "invalid"
@@ -766,14 +915,14 @@ func (p *Pipeline) blockExternalReviewCommit(run *RunState, round int, failure c
 	p.writeWork(run, "external-review-blocked.md", builder.String())
 	state := p.externalState(run)
 	state.ConflictPath = p.workArtifact(run, "external-review-blocked.md")
-	appendEvent(p.runDir(run), "external_review.commit_invalid", map[string]any{
+	sink.emit("external_review.commit_invalid", map[string]any{
 		"round":    round,
 		"attempt":  2,
 		"reason":   reason,
 		"detail":   detail,
 		"blocked":  true,
 		"feedback": len(pending),
-	})
+	}, true)
 	p.save(run, p.runDir(run))
 	p.mirror(run)
 	return fmt.Errorf("%w: COMMIT: inválido (%s)", ErrDeliveryPending, reason)
