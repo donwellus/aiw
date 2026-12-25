@@ -1907,7 +1907,6 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 					})
 				}
 				p.persistReviewProgressState(run, st, ReviewProgressState{Round: round, Step: ReviewStepReview})
-				correctionInputs = nil
 				return nil
 			}
 			var outcomes []*CorrectionOutcome
