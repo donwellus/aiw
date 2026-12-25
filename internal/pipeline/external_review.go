@@ -503,18 +503,6 @@ func (p *Pipeline) runExternalTriageCorrection(
 	return p.runExternalCorrectionWithPromptSuffix(ctx, run, trace, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "", "\n\n"+externalTriageInstruction, budget)
 }
 
-func (p *Pipeline) runExternalCorrectionWithSuffix(
-	ctx context.Context,
-	run *RunState,
-	trace telemetry.Trace,
-	round int,
-	feedback string,
-	budget float64,
-	promptSuffix string,
-) error {
-	return p.runExternalCorrectionWithPromptSuffix(ctx, run, trace, round, fmt.Sprintf("external-review-round-%d.md", round), feedback, "", promptSuffix, budget)
-}
-
 func (p *Pipeline) runExternalCorrectionWithPromptSuffix(
 	ctx context.Context,
 	run *RunState,
