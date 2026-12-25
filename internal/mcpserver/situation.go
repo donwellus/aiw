@@ -65,45 +65,49 @@ type situationCapacity struct {
 }
 
 type situationTask struct {
-	ID                       string                         `json:"id"`
-	Title                    string                         `json:"title,omitempty"`
-	Source                   string                         `json:"source,omitempty"`
-	Status                   string                         `json:"status"`
-	Stage                    string                         `json:"stage,omitempty"`
-	Delivery                 string                         `json:"delivery,omitempty"`
-	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
-	ReviewPending            *pipeline.ReviewPendingState   `json:"review_pending,omitempty"`
-	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
-	BaseUpdate               *pipeline.BaseUpdateState      `json:"base_update,omitempty"`
-	BranchSync               *pipeline.BranchSyncState      `json:"branch_sync,omitempty"`
-	BranchSyncAction         string                         `json:"branch_sync_action,omitempty"`
-	BaseCommit               string                         `json:"base_commit,omitempty"`
-	BaseBranch               string                         `json:"base_branch,omitempty"`
-	StackParent              *pipeline.StackParentState     `json:"stack_parent,omitempty"`
-	Network                  *pipeline.NetworkState         `json:"network,omitempty"`
-	Scope                    *pipeline.ScopeState           `json:"scope,omitempty"`
-	RunID                    string                         `json:"run_id,omitempty"`
-	Gate                     string                         `json:"gate,omitempty"`
-	Reason                   string                         `json:"reason,omitempty"`
-	DependsOn                []string                       `json:"depends_on,omitempty"`
-	BlockedBy                []string                       `json:"blocked_by,omitempty"`
-	BlockedReason            string                         `json:"blocked_reason,omitempty"`
-	Author                   string                         `json:"author,omitempty"`
-	ApprovalReason           string                         `json:"approval_reason,omitempty"`
-	Blockers                 []string                       `json:"blockers,omitempty"`
-	PRURL                    string                         `json:"pr_url,omitempty"`
-	CILogs                   map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
-	ExternalReviewPending    []string                       `json:"external_review_pending,omitempty"`
-	GuidanceSummary          *pipeline.GuidanceSummary      `json:"guidance_summary,omitempty"`
-	CostUSD                  float64                        `json:"cost_usd"`
-	LastEventAt              time.Time                      `json:"last_event_at,omitempty"`
-	ElapsedSeconds           int64                          `json:"elapsed_seconds,omitempty"`
-	UpdatedAt                time.Time                      `json:"updated_at,omitempty"`
-	DeliveryNextPollAt       time.Time                      `json:"delivery_next_poll_at,omitempty"`
-	ControlQueuedPosition    int                            `json:"control_queued_position,omitempty"`
-	ControlQueuedAction      string                         `json:"control_queued_action,omitempty"`
-	ControlQueuedOperationID string                         `json:"control_queued_operation_id,omitempty"`
-	ControlQueuedPriority    int                            `json:"control_queued_priority,omitempty"`
+	ID                       string                                 `json:"id"`
+	Title                    string                                 `json:"title,omitempty"`
+	Source                   string                                 `json:"source,omitempty"`
+	Status                   string                                 `json:"status"`
+	Stage                    string                                 `json:"stage,omitempty"`
+	Delivery                 string                                 `json:"delivery,omitempty"`
+	ReviewProgress           *pipeline.ReviewProgressState          `json:"review_progress,omitempty"`
+	ReviewPending            *pipeline.ReviewPendingState           `json:"review_pending,omitempty"`
+	BaseSync                 *pipeline.BaseSyncState                `json:"base_sync,omitempty"`
+	BaseUpdate               *pipeline.BaseUpdateState              `json:"base_update,omitempty"`
+	BranchSync               *pipeline.BranchSyncState              `json:"branch_sync,omitempty"`
+	BranchSyncAction         string                                 `json:"branch_sync_action,omitempty"`
+	BaseCommit               string                                 `json:"base_commit,omitempty"`
+	BaseBranch               string                                 `json:"base_branch,omitempty"`
+	StackParent              *pipeline.StackParentState             `json:"stack_parent,omitempty"`
+	Network                  *pipeline.NetworkState                 `json:"network,omitempty"`
+	Scope                    *pipeline.ScopeState                   `json:"scope,omitempty"`
+	RunID                    string                                 `json:"run_id,omitempty"`
+	Gate                     string                                 `json:"gate,omitempty"`
+	Reason                   string                                 `json:"reason,omitempty"`
+	DependsOn                []string                               `json:"depends_on,omitempty"`
+	BlockedBy                []string                               `json:"blocked_by,omitempty"`
+	BlockedReason            string                                 `json:"blocked_reason,omitempty"`
+	Author                   string                                 `json:"author,omitempty"`
+	ApprovalReason           string                                 `json:"approval_reason,omitempty"`
+	Blockers                 []string                               `json:"blockers,omitempty"`
+	PRURL                    string                                 `json:"pr_url,omitempty"`
+	CILogs                   map[string]pipeline.CILogState         `json:"ci_logs,omitempty"`
+	ExternalReviewPending    []string                               `json:"external_review_pending,omitempty"`
+	GuidanceSummary          *pipeline.GuidanceSummary              `json:"guidance_summary,omitempty"`
+	CostUSD                  float64                                `json:"cost_usd"`
+	LastEventAt              time.Time                              `json:"last_event_at,omitempty"`
+	ElapsedSeconds           int64                                  `json:"elapsed_seconds,omitempty"`
+	UpdatedAt                time.Time                              `json:"updated_at,omitempty"`
+	DeliveryNextPollAt       time.Time                              `json:"delivery_next_poll_at,omitempty"`
+	ControlQueuedPosition    int                                    `json:"control_queued_position,omitempty"`
+	ControlQueuedAction      string                                 `json:"control_queued_action,omitempty"`
+	ControlQueuedOperationID string                                 `json:"control_queued_operation_id,omitempty"`
+	ControlQueuedPriority    int                                    `json:"control_queued_priority,omitempty"`
+	ExternalSync             *pipeline.ExternalSyncState            `json:"external_sync,omitempty"`
+	ExternalReviewDecisions  []pipeline.ExternalReviewDecision      `json:"external_review_decisions,omitempty"`
+	ExternalReviewAmendments []pipeline.ExternalReviewAmendment     `json:"external_review_amendments,omitempty"`
+	DecisionResume           *pipeline.ExternalReviewDecisionResume `json:"decision_resume,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -317,6 +321,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Stage:              task.Stage,
 		Delivery:           task.Delivery,
 		BaseSync:           task.BaseSync,
+		ExternalSync:       cloneExternalSync(task.ExternalSync),
 		BaseUpdate:         task.BaseUpdate,
 		BranchSync:         task.BranchSync,
 		BranchSyncAction:   task.BranchSyncAction,
@@ -340,8 +345,20 @@ func (s *Server) situationTask(task report.Task) situationTask {
 	if task.RunID != "" {
 		if run, err := pipeline.LoadRun(s.cfg, task.RunID); err == nil {
 			result.Gate = escalatedGate(run)
-			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
-				result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+			if run.ExternalReview != nil {
+				if len(run.ExternalReview.PendingDecision) > 0 {
+					result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+				}
+				if len(run.ExternalReview.Decisions) > 0 {
+					result.ExternalReviewDecisions = append([]pipeline.ExternalReviewDecision(nil), run.ExternalReview.Decisions...)
+				}
+				if len(run.ExternalReview.Amendments) > 0 {
+					result.ExternalReviewAmendments = append([]pipeline.ExternalReviewAmendment(nil), run.ExternalReview.Amendments...)
+				}
+				if run.ExternalReview.DecisionResume != nil {
+					copyResume := *run.ExternalReview.DecisionResume
+					result.DecisionResume = &copyResume
+				}
 			}
 			result.GuidanceSummary = pipeline.BuildGuidanceSummary(run)
 			if run.ReviewProgress != nil {
@@ -364,6 +381,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 			if result.StackParent == nil {
 				result.StackParent = run.StackParent
+			}
+			if run.ExternalSync != nil {
+				result.ExternalSync = cloneExternalSync(run.ExternalSync)
 			}
 			if result.BranchSync == nil {
 				result.BranchSync = run.BranchSync
@@ -396,10 +416,40 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 		}
 	}
+	if result.ExternalSync != nil && result.ExternalSync.Reason != "" {
+		switch result.ExternalSync.Status {
+		case "deferred", "paused", "failed":
+			result.Reason = result.ExternalSync.Reason
+		}
+	}
 	if task.Status == "paused" && result.Reason == "" {
 		result.Reason = "pausada"
 	}
 	return result
+}
+
+func cloneExternalSync(state *pipeline.ExternalSyncState) *pipeline.ExternalSyncState {
+	if state == nil {
+		return nil
+	}
+	clone := *state
+	if state.Files != nil {
+		clone.Files = append([]string(nil), state.Files...)
+	}
+	if state.ConflictFiles != nil {
+		clone.ConflictFiles = append([]string(nil), state.ConflictFiles...)
+	}
+	if state.Commits != nil {
+		clone.Commits = make([]pipeline.ExternalSyncCommit, len(state.Commits))
+		for i, commit := range state.Commits {
+			cloned := commit
+			if commit.Files != nil {
+				cloned.Files = append([]string(nil), commit.Files...)
+			}
+			clone.Commits[i] = cloned
+		}
+	}
+	return &clone
 }
 
 func escalatedGate(run *pipeline.RunState) string {

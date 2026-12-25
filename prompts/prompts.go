@@ -110,4 +110,14 @@ type Data struct {
 	ScopeReason                string
 	ScopeShortcut              bool
 	ScopeAmendments            []ScopeAmendment
+	HumanDecisions             string
+	ReviewDecisionFeedback     string
+	ProportionalDiff           string
+	ReviewDecisionSpec         string
+	ReviewDecisionPlan         string
+	AmendmentID                string
+	ExternalCommitsSummary     string
+	ExternalSyncPath           string
+	ExternalCommits            string
+	ExternalDiff               string
 }

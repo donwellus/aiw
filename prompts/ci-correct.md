@@ -15,6 +15,12 @@ Leia:
 
 Sua função é diagnosticar a falha de CI e corrigir somente o necessário no código ou nos testes.
 
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 Regras:
 - Antes de decidir, leia `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` e regras equivalentes de commit/changelog do repositório quando existirem; elas vencem qualquer suposição sua sobre convenção, idioma e formato.
 - Não altere intake, spec, plano nem workflows de CI.

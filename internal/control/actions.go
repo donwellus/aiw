@@ -266,6 +266,9 @@ func finalizeCanceled(ctx context.Context, cfg *config.Config, store *state.Stor
 	_ = os.Remove(filepath.Join(cfg.RunsDir(), run.ID, pipeline.CancelMarker))
 	run.Status = "canceled"
 	run.Error = "cancelada"
+	if run.ExternalReview != nil {
+		run.ExternalReview.DecisionResume = nil
+	}
 	if err := pipeline.SaveRun(cfg, run); err != nil {
 		return result, err
 	}

@@ -981,7 +981,7 @@ func TestExternalReviewNoAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"old-id"}}
+	run.ExternalReview = &ExternalReviewState{}
 	reviewer := &fakeReviewer{}
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.external"})
 	defer trace.End(nil, nil)
@@ -1046,8 +1046,8 @@ func TestExternalReviewConflictPauses(t *testing.T) {
 	if loaded.ExternalReview.Rounds != 0 {
 		t.Fatalf("Rounds = %d; conflito não consome rodada de correção", loaded.ExternalReview.Rounds)
 	}
-	if loaded.ExternalReview.AnalysisSeq != 2 {
-		t.Fatalf("AnalysisSeq = %d; esperado 2 (fila não pode ser ignorada)", loaded.ExternalReview.AnalysisSeq)
+	if loaded.ExternalReview.AnalysisSeq != 1 {
+		t.Fatalf("AnalysisSeq = %d; esperado 1 (pending_decision bloqueia reanálise)", loaded.ExternalReview.AnalysisSeq)
 	}
 }
 

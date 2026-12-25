@@ -210,6 +210,19 @@ func (w *Worktree) Diff(ctx context.Context) (string, error) {
 	return git(ctx, w.Path, "diff", w.BaseCommit)
 }
 
+// DiffFrom devolve o diff unificado de ref até o worktree corrente, incluindo
+// alterações commitadas, não commitadas e untracked. O add -N apenas registra
+// intenção de adicionar para viabilizar o diff; não altera conteúdo.
+func (w *Worktree) DiffFrom(ctx context.Context, ref string) (string, error) {
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("ref vazia para DiffFrom")
+	}
+	if _, err := git(ctx, w.Path, "add", "-A", "-N"); err != nil {
+		return "", err
+	}
+	return git(ctx, w.Path, "diff", ref)
+}
+
 func (w *Worktree) Status(ctx context.Context) (string, error) {
 	return git(ctx, w.Path, "status", "--porcelain")
 }
@@ -408,7 +421,7 @@ func (w *Worktree) SyncBase(ctx context.Context, baseRef string) (BaseSyncResult
 		}
 		return result, alignErr
 	}
-	if err := w.CommitMerge(ctx); err != nil {
+	if err := w.CommitBaseMerge(ctx, target); err != nil {
 		rollbackErr := w.AbortMergeAndReset(ctx, oldHead)
 		commitErr := fmt.Errorf("commitando merge da base %s: %w", baseRef, err)
 		if rollbackErr != nil {
@@ -505,30 +518,6 @@ func (w *Worktree) Add(ctx context.Context, paths ...string) error {
 	}
 	args := append([]string{"add", "--"}, paths...)
 	_, err := git(ctx, w.Path, args...)
-	return err
-}
-
-func (w *Worktree) CommitMerge(ctx context.Context, conflictPaths ...string) error {
-	gitlinks, err := listIndexGitlinks(ctx, w.Path)
-	if err != nil {
-		return err
-	}
-	conflicts := normalizeConflictPaths(conflictPaths)
-	if _, err := git(ctx, w.Path, "add", "-A"); err != nil {
-		return err
-	}
-	if err := rejectDependencyPaths(ctx, w.Path); err != nil {
-		return err
-	}
-	for _, gl := range gitlinks {
-		if conflicts[normalizeGitPath(gl.Path)] {
-			continue
-		}
-		if _, err := git(ctx, w.Path, "update-index", "--add", "--cacheinfo", "160000", gl.SHA, gl.Path); err != nil {
-			return err
-		}
-	}
-	_, err = git(ctx, w.Path, "commit", "--no-gpg-sign", "--no-edit")
 	return err
 }
 

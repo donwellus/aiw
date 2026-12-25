@@ -13,6 +13,20 @@ Leia:
 
 Sua função é tratar o feedback de revisores externos. Você pode editar código e testes, mas não pode mudar requisitos, spec ou plano para fazer o feedback "passar".
 
+## Decisões humanas registradas
+
+{{.HumanDecisions}}
+
+Quando houver `HumanDecisions`:
+- Itens `ACCEPT` representam decisão humana registrada que autorizou uma emenda de spec/plano; a emenda já foi aplicada antes desta retomada. Não edite spec/plano nem desfaça a emenda: corrija código e testes conforme a spec emendada e o feedback acionável.
+- Itens `REJECT`/`DEFER` já foram decididos e respondidos por humano; não os corrija e não responda de novo por eles.
+
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 ## Como receber review
 
 - Leia a thread inteira do item antes de decidir. Cada item `review_thread` contém a conversa completa, em ordem cronológica, com o login de cada autor; respostas anteriores do aiw aparecem com o rótulo `[resposta do aiw]`.

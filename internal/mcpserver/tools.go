@@ -238,6 +238,28 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": readOnly,
 		},
 		{
+			"name":        "review_decision_preview",
+			"title":       "Prévia de decisão de review externo",
+			"description": "Valida decisões humanas por item (ACCEPT/REJECT/DEFER) em pending_decision, lê o review do host, gera e persiste preview de emenda de spec/plano em diretório isolado, sem aplicar nem alterar a run.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id": map[string]any{"type": "string", "description": "ID da run pausada em deliver"},
+				"decisions": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"item_id":    map[string]any{"type": "string"},
+							"decision":   map[string]any{"type": "string", "enum": []string{"ACCEPT", "REJECT", "DEFER"}},
+							"reason":     map[string]any{"type": "string"},
+							"decided_by": map[string]any{"type": "string"},
+						},
+						"required": []string{"item_id", "decision", "reason"},
+					},
+				},
+			}, "run_id", "decisions"),
+			"annotations": readOnly,
+		},
+		{
 			"name":        "scope_preview",
 			"title":       "Prévia de emenda de escopo",
 			"description": "Mostra bloqueador atual, diff, paths fora de spec/plano, partes/checkpoints afetados e o que será resetado no review, sem alterar a run. Exige run pausada em review.",
@@ -384,6 +406,19 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"budget_usd": map[string]any{"type": "number", "minimum": 0},
 			}, "run_id", "target", "feedback", "preview_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "review_decision",
+			"title":       "Aplicar decisão de review externo",
+			"description": "Aplica preview confirmado de decisão por item de review externo, emenda spec/plano e retoma a run. Exige preview_id, confirm=true e daemon ativo; nunca chama o modelo para gerar emenda.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":     map[string]any{"type": "string", "description": "ID da run pausada em deliver"},
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por review_decision_preview"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirmação explícita do apply"},
+				"auto":       map[string]any{"type": "boolean", "description": "Aprova gates automáticos na retomada"},
+				"budget_usd": map[string]any{"type": "number", "minimum": 0},
+			}, "run_id", "preview_id", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 		map[string]any{
 			"name":        "scope_apply",
@@ -668,6 +703,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolRefinePreview(params.Arguments)
 	case "refine":
 		return s.toolRefine(params.Arguments)
+	case "review_decision_preview":
+		return s.toolReviewDecisionPreview(ctx, params.Arguments)
+	case "review_decision":
+		return s.toolReviewDecision(ctx, params.Arguments)
 	case "scope_preview":
 		return s.toolScopePreview(params.Arguments)
 	case "scope_apply":
@@ -709,7 +748,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "scope_apply", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply", "evidence":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "scope_apply", "review_decision", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply", "evidence":
 		return true
 	default:
 		return false
@@ -1649,6 +1688,62 @@ func (s *Server) toolRefine(raw json.RawMessage) (any, *rpcError) {
 	}
 	if !ok {
 		return toolError(busyRunMessage(args.RunID)), nil
+	}
+	value, err := toolResult(map[string]any{"operation": operation})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	return value, nil
+}
+
+func (s *Server) toolReviewDecisionPreview(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID     string                        `json:"run_id"`
+		Decisions []control.ReviewDecisionInput `json:"decisions"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if len(args.Decisions) == 0 {
+		return nil, invalidParams(errors.New("informe ao menos uma decisão"))
+	}
+	preview, err := control.PreviewReviewDecision(ctx, s.cfg, nil, args.RunID, args.Decisions, "coordinator")
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(preview)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	return value, nil
+}
+
+func (s *Server) toolReviewDecision(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID     string  `json:"run_id"`
+		PreviewID string  `json:"preview_id"`
+		Confirm   bool    `json:"confirm"`
+		Auto      bool    `json:"auto"`
+		BudgetUSD float64 `json:"budget_usd"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.PreviewID) == "" {
+		return nil, invalidParams(errors.New("preview_id obrigatório"))
+	}
+	if !args.Confirm {
+		return toolError("review_decision exige confirm=true"), nil
+	}
+	operation, err := control.EnqueueReviewDecision(ctx, s.cfg, nil, args.RunID, args.PreviewID, args.Confirm, args.Auto, args.BudgetUSD)
+	if err != nil {
+		return toolError(err.Error()), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation})
 	if err != nil {

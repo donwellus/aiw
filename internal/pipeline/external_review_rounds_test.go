@@ -145,20 +145,25 @@ fi
 		assertIDs(t, state.PendingDecision, []string{"pr-comment:A"})
 
 		outcome, err = callExternalRounds(t, context.Background(), p, run, wt, reviewer, []source.PullRequestFeedback{roundsFeedback("pr-comment:A"), roundsFeedback("pr-comment:B")}, passPeriodic)
-		if err != nil || !outcome.Handled || !outcome.Fixed {
-			t.Fatalf("passagem com B = %+v, %v", outcome, err)
+		if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) || !outcome.Handled {
+			t.Fatalf("passagem com B = %+v, %v; esperado pendência de decisão humana", outcome, err)
 		}
 		loaded, err := LoadRun(cfg, run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.ExternalReview.Rounds != 1 || loaded.ExternalReview.AnalysisSeq != 2 {
-			t.Fatalf("estado = %+v; esperado Rounds=1 AnalysisSeq=2", loaded.ExternalReview)
+		if loaded.ExternalReview.Rounds != 0 || loaded.ExternalReview.AnalysisSeq != 1 {
+			t.Fatalf("estado = %+v; esperado Rounds=0 AnalysisSeq=1 (pending_decision bloqueia reanálise)", loaded.ExternalReview)
 		}
-		assertIDs(t, loaded.ExternalReview.Processed, []string{"pr-comment:B"})
+		if len(loaded.ExternalReview.Processed) != 0 {
+			t.Fatalf("Processed = %+v; pending_decision não pode processar item novo", loaded.ExternalReview.Processed)
+		}
 		assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"pr-comment:A"})
-		if got := retryCounter(testDir, "tests"); got != 1 {
-			t.Fatalf("testes executados %d vez(es); esperado 1", got)
+		if got := retryCounter(engineDir, "engine"); got != 1 {
+			t.Fatalf("engine chamado %d vez(es); esperado 1", got)
+		}
+		if got := retryCounter(testDir, "tests"); got != 0 {
+			t.Fatalf("testes executados %d vez(es); esperado 0", got)
 		}
 	})
 
@@ -195,23 +200,30 @@ fi
 			t.Fatalf("round-2 não deveria existir após curto-circuito: %v", err)
 		}
 
+		// Com pending_decision preenchido, nem a passagem forçada reanalisa.
 		outcome, err := callExternalRounds(t, context.Background(), p, run, wt, reviewer, []source.PullRequestFeedback{roundsFeedback("pr-comment:A")}, passRequested)
-		if err != nil || !outcome.Handled || !outcome.Fixed {
-			t.Fatalf("forçada só com A = %+v, %v", outcome, err)
+		if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) || !outcome.Handled {
+			t.Fatalf("forçada só com A = %+v, %v; esperado pendência de decisão humana", outcome, err)
 		}
 		loaded, err := LoadRun(cfg, run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.ExternalReview.Rounds != 1 || loaded.ExternalReview.AnalysisSeq != 2 {
-			t.Fatalf("estado = %+v; esperado Rounds=1 AnalysisSeq=2", loaded.ExternalReview)
+		if loaded.ExternalReview.Rounds != 0 || loaded.ExternalReview.AnalysisSeq != 1 {
+			t.Fatalf("estado = %+v; esperado Rounds=0 AnalysisSeq=1", loaded.ExternalReview)
 		}
-		assertIDs(t, loaded.ExternalReview.Processed, []string{"pr-comment:A"})
-		if len(loaded.ExternalReview.NoProgress) != 0 || len(loaded.ExternalReview.PendingDecision) != 0 {
-			t.Fatalf("estado = %+v; NoProgress/PendingDecision deveriam ter sido limpos", loaded.ExternalReview)
+		if len(loaded.ExternalReview.Processed) != 0 {
+			t.Fatalf("Processed = %+v; esperado vazio", loaded.ExternalReview.Processed)
 		}
-		if got := retryCounter(testDir, "tests"); got != 1 {
-			t.Fatalf("testes executados %d vez(es); esperado 1", got)
+		if loaded.ExternalReview.NoProgress["pr-comment:A"] != 1 {
+			t.Fatalf("NoProgress = %+v; esperado A=1", loaded.ExternalReview.NoProgress)
+		}
+		assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"pr-comment:A"})
+		if got := retryCounter(engineDir, "engine"); got != 1 {
+			t.Fatalf("engine chamado %d vez(es); esperado 1", got)
+		}
+		if got := retryCounter(testDir, "tests"); got != 0 {
+			t.Fatalf("testes executados %d vez(es); esperado 0", got)
 		}
 	})
 }
@@ -549,7 +561,7 @@ fi
 		}
 	})
 
-	t.Run("forçada reanalisa item retido pelo freio", func(t *testing.T) {
+	t.Run("forçada mantém pending_decision sem reanalisar", func(t *testing.T) {
 		p, cfg, run, wt, reviewer, engineDir := newExternalRoundsFixture(t, "run-196-no-progress-forced", 1, 0, roundsTestCounterBody(t.TempDir()))
 		body := "#!/bin/sh\n" + retryCounterScript(engineDir, "engine") + `if [ "$n" -eq 1 ]; then
   printf 'DECISION: NO_ACTION\nDETAILS: nada\n'
@@ -565,22 +577,23 @@ fi
 		if state := run.ExternalReview; len(state.PendingDecision) != 1 || state.Rounds != 0 {
 			t.Fatalf("estado = %+v", state)
 		}
-		if _, err := callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passRequested); err != nil {
-			t.Fatal(err)
+		outcome, err := callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passRequested)
+		if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) || !outcome.Handled {
+			t.Fatalf("forçada = %+v, %v; esperado pendência de decisão humana", outcome, err)
 		}
-		if retryCounter(engineDir, "engine") != 2 {
-			t.Fatalf("engine chamado %d vez(es); esperado 2 (passagem forçada reanalisa)", retryCounter(engineDir, "engine"))
+		if retryCounter(engineDir, "engine") != 1 {
+			t.Fatalf("engine chamado %d vez(es); esperado 1", retryCounter(engineDir, "engine"))
 		}
 		loaded, err := LoadRun(cfg, run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertIDs(t, loaded.ExternalReview.Processed, []string{"pr-comment:A"})
-		if len(loaded.ExternalReview.PendingDecision) != 0 || len(loaded.ExternalReview.NoProgress) != 0 {
-			t.Fatalf("estado = %+v", loaded.ExternalReview)
+		if len(loaded.ExternalReview.Processed) != 0 {
+			t.Fatalf("Processed = %+v; esperado vazio", loaded.ExternalReview.Processed)
 		}
-		if loaded.ExternalReview.Rounds != 0 || loaded.ExternalReview.AnalysisSeq != 2 {
-			t.Fatalf("estado = %+v; esperado Rounds=0 AnalysisSeq=2", loaded.ExternalReview)
+		assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"pr-comment:A"})
+		if loaded.ExternalReview.Rounds != 0 || loaded.ExternalReview.AnalysisSeq != 1 || loaded.ExternalReview.NoProgress["pr-comment:A"] != 1 {
+			t.Fatalf("estado = %+v; esperado Rounds=0 AnalysisSeq=1 NoProgress[A]=1", loaded.ExternalReview)
 		}
 	})
 }
@@ -589,7 +602,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 	t.Run("NO_ACTION com ITEM_REPLY", func(t *testing.T) {
 		testDir := t.TempDir()
 		p, cfg, run, wt, reviewer, engineDir := newExternalRoundsFixture(t, "run-196-triage-noaction", 2, 0, roundsTestCounterBody(testDir))
-		run.ExternalReview = &ExternalReviewState{Rounds: 2, PendingDecision: []string{"pr-comment:OLD"}}
+		run.ExternalReview = &ExternalReviewState{Rounds: 2}
 		if err := SaveRun(cfg, run); err != nil {
 			t.Fatal(err)
 		}
@@ -602,7 +615,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 		promptPath := filepath.Join(engineDir, "prompt.txt")
 		body := "#!/bin/sh\n" + retryCounterScript(engineDir, "engine") + "printf '%s' \"$1\" > '" + promptPath + "'\nprintf 'DECISION: NO_ACTION\\nREPLY: ok\\nITEM_REPLY: pr-comment:NEW | DEFENDED | ok\\nDETAILS: triagem\\n'\n"
 		installExternalRoundsEngine(t, cfg, engineDir, "rounds-engine", body)
-		feedback := []source.PullRequestFeedback{roundsFeedback("pr-comment:OLD"), roundsFeedback("pr-comment:NEW")}
+		feedback := []source.PullRequestFeedback{roundsFeedback("pr-comment:NEW")}
 		outcome, err := callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passPeriodic)
 		if err != nil || !outcome.Handled || outcome.Fixed {
 			t.Fatalf("triagem NO_ACTION = %+v, %v", outcome, err)
@@ -615,7 +628,9 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 			t.Fatalf("estado = %+v; esperado Rounds=2 AnalysisSeq=%d", loaded.ExternalReview, expectedSeq)
 		}
 		assertIDs(t, loaded.ExternalReview.Processed, []string{"pr-comment:NEW"})
-		assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"pr-comment:OLD"})
+		if len(loaded.ExternalReview.PendingDecision) != 0 {
+			t.Fatalf("PendingDecision = %+v; esperado vazio", loaded.ExternalReview.PendingDecision)
+		}
 		if got := retryCounter(testDir, "tests"); got != 0 {
 			t.Fatalf("triagem executou testes %d vez(es)", got)
 		}
@@ -649,7 +664,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 	t.Run("FIXED pausa em pending_decision", func(t *testing.T) {
 		testDir := t.TempDir()
 		p, cfg, run, wt, reviewer, engineDir := newExternalRoundsFixture(t, "run-196-triage-fixed", 2, 0, roundsTestCounterBody(testDir))
-		run.ExternalReview = &ExternalReviewState{Rounds: 2, PendingDecision: []string{"pr-comment:OLD"}}
+		run.ExternalReview = &ExternalReviewState{Rounds: 2}
 		if err := SaveRun(cfg, run); err != nil {
 			t.Fatal(err)
 		}
@@ -662,7 +677,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 		promptPath := filepath.Join(engineDir, "prompt.txt")
 		body := "#!/bin/sh\n" + retryCounterScript(engineDir, "engine") + "printf '%s' \"$1\" > '" + promptPath + "'\nprintf 'DECISION: FIXED\\nCOMMIT: fix(review): nao executar\\nITEM_REPLY: pr-comment:NEW | FIXED | ok\\nDETAILS: correção necessária\\n'\n"
 		installExternalRoundsEngine(t, cfg, engineDir, "rounds-engine", body)
-		feedback := []source.PullRequestFeedback{roundsFeedback("pr-comment:OLD"), roundsFeedback("pr-comment:NEW")}
+		feedback := []source.PullRequestFeedback{roundsFeedback("pr-comment:NEW")}
 		_, err = callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passRequested)
 		if !errors.Is(err, ErrDeliveryPending) {
 			t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
@@ -677,7 +692,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 		if len(loaded.ExternalReview.Processed) != 0 {
 			t.Fatalf("Processed = %+v; triagem FIXED não pode marcar itens", loaded.ExternalReview.Processed)
 		}
-		assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"pr-comment:OLD", "pr-comment:NEW"})
+		assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"pr-comment:NEW"})
 		if got := retryCounter(testDir, "tests"); got != 0 {
 			t.Fatalf("triagem executou testes %d vez(es)", got)
 		}
@@ -691,7 +706,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("external-review-limit.md ausente: %v", err)
 		}
-		for _, want := range []string{externalLimitMessage(2), "pr-comment:OLD", "pr-comment:NEW"} {
+		for _, want := range []string{externalLimitMessage(2), "pr-comment:NEW"} {
 			if !strings.Contains(string(limitArtifact), want) {
 				t.Fatalf("limit artifact sem %q:\n%s", want, limitArtifact)
 			}
@@ -704,7 +719,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 			t.Fatalf("prompt de triagem sem externalTriageInstruction:\n%s", prompt)
 		}
 		events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.limit")
-		if len(events) != 1 || events[0]["counted"] != false || events[0]["round"] != float64(expectedSeq) || events[0]["feedback"] != float64(2) {
+		if len(events) != 1 || events[0]["counted"] != false || events[0]["round"] != float64(expectedSeq) || events[0]["feedback"] != float64(1) {
 			t.Fatalf("external_review.limit = %+v", events)
 		}
 		if fixed := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.fixed"); len(fixed) != 0 {
@@ -712,7 +727,7 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 		}
 	})
 
-	t.Run("sem feedback novo mantém limite sem engine", func(t *testing.T) {
+	t.Run("pending_decision mantém limite sem engine nem resposta", func(t *testing.T) {
 		p, cfg, run, wt, reviewer, engineDir := newExternalRoundsFixture(t, "run-196-triage-no-new", 2, 0, roundsTestCounterBody(t.TempDir()))
 		run.ExternalReview = &ExternalReviewState{Rounds: 2, PendingDecision: []string{"pr-comment:OLD"}}
 		if err := SaveRun(cfg, run); err != nil {
@@ -723,27 +738,26 @@ func TestExternalReviewTriageAtLimit(t *testing.T) {
 		feedback := []source.PullRequestFeedback{roundsFeedback("pr-comment:OLD")}
 		_, err := callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passPeriodic)
 		if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) {
-			t.Fatalf("periódica = %v; esperado curto-circuito #179", err)
+			t.Fatalf("periódica = %v; esperado pendência de decisão humana", err)
 		}
 		if retryCounter(engineDir, "engine") != 0 {
-			t.Fatalf("engine chamado na periódica sem feedback novo")
+			t.Fatalf("engine chamado na periódica com pending_decision")
 		}
 		if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.limit"); len(events) != 0 {
-			t.Fatalf("curto-circuito não pode emitir limit: %+v", events)
+			t.Fatalf("pending_decision não pode emitir limit: %+v", events)
 		}
 		_, err = callExternalRounds(t, context.Background(), p, run, wt, reviewer, feedback, passRequested)
-		if !errors.Is(err, ErrDeliveryPending) {
-			t.Fatalf("forçada sem feedback novo = %v; esperado ErrDeliveryPending", err)
+		if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) {
+			t.Fatalf("forçada com pending_decision = %v; esperado pendência de decisão humana", err)
 		}
 		if retryCounter(engineDir, "engine") != 0 {
-			t.Fatalf("engine chamado na forçada sem feedback novo")
+			t.Fatalf("engine chamado na forçada com pending_decision")
 		}
-		events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.limit")
-		if len(events) != 1 || events[0]["counted"] != false || events[0]["round"] != float64(2) {
-			t.Fatalf("external_review.limit = %+v", events)
+		if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.limit"); len(events) != 0 {
+			t.Fatalf("pending_decision não pode emitir limit na forçada: %+v", events)
 		}
-		if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "external-review-limit.md")); err != nil {
-			t.Fatalf("external-review-limit.md ausente: %v", err)
+		if _, err := os.Stat(filepath.Join(run.Worktree, ".aiw-run", "external-review-limit.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("external-review-limit.md não deveria existir com pending_decision: %v", err)
 		}
 		if run.ExternalReview.AnalysisSeq != 0 {
 			t.Fatalf("AnalysisSeq = %d; limite sem análise não pode avançar", run.ExternalReview.AnalysisSeq)
@@ -830,14 +844,13 @@ func TestExternalReviewPauseRollsBackStateArtifactsAndBufferedEvents(t *testing.
 	p, cfg, run, wt, reviewer, engineDir := newExternalRoundsFixture(t, "run-196-pause-buffer", 3, 0, roundsTestCounterBody(t.TempDir()))
 	oldTime := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	run.ExternalReview = &ExternalReviewState{
-		Processed:       []string{"old-done"},
-		Rounds:          1,
-		AnalysisSeq:     1,
-		LastDecision:    "NO_ACTION",
-		LastFeedbackAt:  oldTime,
-		ConflictPath:    "/old/conflict.md",
-		PendingDecision: []string{"pr-comment:OLD"},
-		NoProgress:      map[string]int{"pr-comment:OLD": 2},
+		Processed:      []string{"old-done"},
+		Rounds:         1,
+		AnalysisSeq:    1,
+		LastDecision:   "NO_ACTION",
+		LastFeedbackAt: oldTime,
+		ConflictPath:   "/old/conflict.md",
+		NoProgress:     map[string]int{"pr-comment:OLD": 2},
 	}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
@@ -1080,10 +1093,15 @@ func TestExternalReviewPauseDuringEngineWithoutCommitConcludesAnalysis(t *testin
 			}
 
 			// A pausa ativa é observada na próxima chamada de engine, sem mutar o
-			// estado da análise concluída.
+			// estado da análise concluída. Com pending_decision preenchido, a
+			// pendência de decisão humana bloqueia antes do checkpoint de pausa.
 			beforeCalls := retryCounter(engineDir, "engine")
 			outcome, err = callExternalRounds(t, ctx, p, run, wt, reviewer, []source.PullRequestFeedback{roundsFeedback("pr-comment:B")}, passRequested)
-			if !errors.Is(err, ErrPauseRequested) {
+			if len(loaded.ExternalReview.PendingDecision) > 0 {
+				if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) {
+					t.Fatalf("próxima passagem com pending_decision = %+v, %v; esperado pendência de decisão", outcome, err)
+				}
+			} else if !errors.Is(err, ErrPauseRequested) {
 				t.Fatalf("próxima chamada de engine = %+v, %v; esperado ErrPauseRequested", outcome, err)
 			}
 			if retryCounter(engineDir, "engine") != beforeCalls {

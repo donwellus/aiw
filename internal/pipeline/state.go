@@ -32,6 +32,56 @@ type StageState struct {
 	EndedAt        time.Time `json:"ended_at,omitempty"`
 }
 
+// ExternalReviewDecision registra a decisão humana por item de feedback
+// externo. O snapshot do feedback fica em Feedback para que a retomada não
+// dependa de um arquivo separado de pendências.
+type ExternalReviewDecision struct {
+	ItemID           string                      `json:"item_id"`
+	Action           string                      `json:"action"`
+	Reason           string                      `json:"reason"`
+	DecidedBy        string                      `json:"decided_by"`
+	DecidedAt        time.Time                   `json:"decided_at"`
+	PreviewID        string                      `json:"preview_id"`
+	AmendmentID      string                      `json:"amendment_id,omitempty"`
+	Status           string                      `json:"status"`
+	ReplyPublishedAt time.Time                   `json:"reply_published_at,omitempty"`
+	FixedSHA         string                      `json:"fixed_sha,omitempty"`
+	Feedback         *source.PullRequestFeedback `json:"feedback,omitempty"`
+}
+
+// ExternalReviewAmendment resume uma emenda aplicada de spec/plan.
+type ExternalReviewAmendment struct {
+	AmendmentID    string    `json:"amendment_id"`
+	PreviewID      string    `json:"preview_id"`
+	AppliedAt      time.Time `json:"applied_at"`
+	DecidedBy      string    `json:"decided_by"`
+	ItemIDs        []string  `json:"item_ids,omitempty"`
+	Scope          string    `json:"scope"`
+	ScopeReason    string    `json:"scope_reason,omitempty"`
+	SpecBeforeHash string    `json:"spec_before_hash"`
+	SpecAfterHash  string    `json:"spec_after_hash"`
+	PlanBeforeHash string    `json:"plan_before_hash"`
+	PlanAfterHash  string    `json:"plan_after_hash"`
+	HistoryPath    string    `json:"history_path"`
+}
+
+// ExternalReviewDecisionResume é o estado persistido da retomada condicional
+// após uma decisão humana com ACCEPT.
+type ExternalReviewDecisionResume struct {
+	AmendmentID          string            `json:"amendment_id"`
+	AcceptedItemIDs      []string          `json:"accepted_item_ids,omitempty"`
+	Phase                string            `json:"phase"`
+	ProportionalAttempts int               `json:"proportional_attempts,omitempty"`
+	CorrectionAttempts   int               `json:"correction_attempts,omitempty"`
+	LastError            string            `json:"last_error,omitempty"`
+	LastVerdict          string            `json:"last_verdict,omitempty"`
+	ArtifactPath         string            `json:"artifact_path,omitempty"`
+	StartedAt            time.Time         `json:"started_at,omitempty"`
+	BaselineHead         string            `json:"baseline_head"`
+	CommitSubject        string            `json:"commit_subject,omitempty"`
+	ItemReplyTexts       map[string]string `json:"item_reply_texts,omitempty"`
+}
+
 type ExternalReviewState struct {
 	Processed      []string  `json:"processed,omitempty"`
 	Rounds         int       `json:"rounds,omitempty"`
@@ -54,6 +104,11 @@ type ExternalReviewState struct {
 	// itens daqui na fila, a passagem periódica não os reanalisa e a entrega
 	// fica pendente. O que já foi tratado continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
+	// Decisões humanas por item, emendas aplicadas e estado da retomada
+	// condicional. Campos aditivos e omitempty mantêm runs antigas compatíveis.
+	Decisions      []ExternalReviewDecision      `json:"decisions,omitempty"`
+	Amendments     []ExternalReviewAmendment     `json:"amendments,omitempty"`
+	DecisionResume *ExternalReviewDecisionResume `json:"decision_resume,omitempty"`
 
 	// PendingRetry libera uma passagem com saldo após orientação humana, mesmo
 	// que todos os itens já estejam em pending_decision. É limpo ao iniciar a
@@ -103,10 +158,41 @@ type PRJSONRetryState struct {
 	Attempted bool `json:"attempted,omitempty"`
 }
 
+type ExternalSyncCommit struct {
+	SHA     string   `json:"sha"`
+	Author  string   `json:"author,omitempty"`
+	Email   string   `json:"email,omitempty"`
+	Login   string   `json:"login,omitempty"`
+	Subject string   `json:"subject,omitempty"`
+	Files   []string `json:"files,omitempty"`
+	Base    bool     `json:"base,omitempty"`
+}
+
+type ExternalSyncState struct {
+	Status           string               `json:"status,omitempty"`
+	Strategy         string               `json:"strategy,omitempty"`
+	OldHead          string               `json:"old_head,omitempty"`
+	NewHead          string               `json:"new_head,omitempty"`
+	RemoteHead       string               `json:"remote_head,omitempty"`
+	ReasonCode       string               `json:"reason_code,omitempty"`
+	Reason           string               `json:"reason,omitempty"`
+	Decision         string               `json:"decision,omitempty"`
+	AnalysisMode     string               `json:"analysis_mode,omitempty"`
+	Summary          string               `json:"summary,omitempty"`
+	Commits          []ExternalSyncCommit `json:"commits,omitempty"`
+	Artifact         string               `json:"artifact,omitempty"`
+	Attempts         int                  `json:"attempts,omitempty"`
+	Files            []string             `json:"files,omitempty"`
+	ConflictFiles    []string             `json:"conflict_files,omitempty"`
+	TestsInvalidated bool                 `json:"tests_invalidated,omitempty"`
+	UpdatedAt        time.Time            `json:"updated_at,omitempty"`
+}
+
 type ConflictState struct {
 	Attempts     int       `json:"attempts,omitempty"`
 	BaseRef      string    `json:"base_ref,omitempty"`
 	BaseCommit   string    `json:"base_commit,omitempty"`
+	BaseMergeSHA string    `json:"base_merge_sha,omitempty"`
 	Files        []string  `json:"files,omitempty"`
 	Status       string    `json:"status,omitempty"`
 	LastError    string    `json:"last_error,omitempty"`
@@ -327,6 +413,7 @@ type RunState struct {
 	Delivery            *DeliveryState       `json:"delivery,omitempty"`
 	DeliverySize        *DeliverySizeState   `json:"delivery_size,omitempty"`
 	ExternalReview      *ExternalReviewState `json:"external_review,omitempty"`
+	ExternalSync        *ExternalSyncState   `json:"external_sync,omitempty"`
 	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
 	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
 	ReviewPending       *ReviewPendingState  `json:"review_pending,omitempty"`
