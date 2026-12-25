@@ -1494,7 +1494,7 @@ func TestExternalSyncReviewCheckpointsReuseAndFullRemoval(t *testing.T) {
 		if rawB == "" {
 			t.Fatalf("seção crua de b/two.txt ausente em diff:\n%s", diffBefore)
 		}
-		hashB := reviewPartDigest(diffRawSectionsByPath(string(diffBefore)), []string{"b/two.txt"})
+		hashB := reviewPartDigest(diffRawSectionsByPath(string(diffBefore)), []string{"b/two.txt"}, ReviewModeComplete, "")
 		f.run.ReviewProgress = &ReviewProgressState{Round: 1, Step: ReviewStepReview, Part: 1, Total: 2}
 		f.run.Delivery.ReviewMain = "main-old"
 		f.run.Delivery.ReviewDiffHash = "diff-old"
