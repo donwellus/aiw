@@ -20,9 +20,19 @@ func (f *Fake) Name() string {
 	return f.name
 }
 
+func fakeError(err error, exitCode int, stderr string, artifacts ...string) (Result, error) {
+	if stderr == "" && err != nil {
+		stderr = err.Error()
+	}
+	if artifacts == nil {
+		artifacts = []string{}
+	}
+	return Result{ExitCode: exitCode, Stderr: stderr, ArtifactPaths: artifacts}, err
+}
+
 func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return fakeError(err, -1, err.Error())
 	}
 	switch req.Stage {
 	case "intake":
@@ -87,7 +97,7 @@ PART P2: Integração
 		return Result{Output: "# Plano (fake)\n\n1. Criar arquivo de demonstração.\n2. Validar pipeline.\n"}, nil
 	case "implement":
 		if err := writeFakePRJSONFromEnv(req.Workdir, "AIW_FAKE_PRJSON_IMPLEMENT"); err != nil {
-			return Result{}, err
+			return fakeError(err, -1, err.Error(), filepath.Join(req.Workdir, ".aiw-run", "pr.json"))
 		}
 		name := "AIW_FAKE_CHANGE.md"
 		if strings.TrimSpace(os.Getenv("AIW_FAKE_UNIQUE")) != "" {
@@ -96,17 +106,17 @@ PART P2: Integração
 		path := filepath.Join(req.Workdir, name)
 		content := "# Alteração simulada\n\nO engine fake executou o estágio de implementação.\n"
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			return Result{}, err
+			return fakeError(err, -1, err.Error(), path)
 		}
 		if preexisting := os.Getenv("AIW_FAKE_PR_PREEXISTING"); preexisting != "" {
 			if err := writeFakePRArtifact(req.Workdir, preexisting); err != nil {
-				return Result{}, err
+				return fakeError(err, -1, err.Error(), filepath.Join(req.Workdir, ".aiw-run", "pr.md"))
 			}
 		}
 		if os.Getenv("AIW_FAKE_PR_PREEXISTING_DIR") != "" {
 			prPath := filepath.Join(req.Workdir, ".aiw-run", "pr.md")
 			if err := os.MkdirAll(prPath, 0o755); err != nil {
-				return Result{}, err
+				return fakeError(err, -1, err.Error(), prPath)
 			}
 		}
 		return Result{Output: "implementação simulada criada em " + name + "\n"}, nil
@@ -119,10 +129,10 @@ PART P2: Integração
 		if os.Getenv("AIW_FAKE_PR_BLOCK_ARTIFACT_DIR") != "" {
 			runDir := filepath.Join(req.Workdir, ".aiw-run")
 			if err := os.RemoveAll(runDir); err != nil {
-				return Result{}, err
+				return fakeError(err, -1, err.Error(), runDir)
 			}
 			if err := os.WriteFile(runDir, []byte("bloqueado\n"), 0o644); err != nil {
-				return Result{}, err
+				return fakeError(err, -1, err.Error(), runDir)
 			}
 		}
 		if failure := os.Getenv("AIW_FAKE_PR_ERROR"); failure != "" {
@@ -131,20 +141,23 @@ PART P2: Integração
 			if raw, configured := os.LookupEnv("AIW_FAKE_PR_META"); configured && raw != "" &&
 				raw != "-" && raw != "empty" && !strings.HasPrefix(raw, "stdout:") {
 				if err := writeFakePRArtifact(req.Workdir, raw); err != nil {
-					return Result{}, err
+					return fakeError(err, -1, err.Error(), filepath.Join(req.Workdir, ".aiw-run", "pr.md"))
 				}
 			}
 			switch failure {
 			case "canceled":
-				return Result{}, context.Canceled
+				return fakeError(context.Canceled, -1, context.Canceled.Error())
 			case "deadline":
-				return Result{}, context.DeadlineExceeded
+				return fakeError(context.DeadlineExceeded, -1, context.DeadlineExceeded.Error())
 			case "wrapped_canceled":
-				return Result{}, fmt.Errorf("engine falhou: %w", context.Canceled)
+				err := fmt.Errorf("engine falhou: %w", context.Canceled)
+				return fakeError(err, -1, err.Error())
 			case "wrapped_deadline":
-				return Result{}, fmt.Errorf("engine falhou: %w", context.DeadlineExceeded)
+				err := fmt.Errorf("engine falhou: %w", context.DeadlineExceeded)
+				return fakeError(err, -1, err.Error())
 			default:
-				return Result{}, fmt.Errorf("falha simulada do engine pr: %s", failure)
+				err := fmt.Errorf("falha simulada do engine pr: %s", failure)
+				return fakeError(err, 1, failure)
 			}
 		}
 		raw, configured := os.LookupEnv("AIW_FAKE_PR_META")
@@ -161,7 +174,7 @@ PART P2: Integração
 			return Result{Output: strings.TrimPrefix(raw, "stdout:")}, nil
 		}
 		if err := writeFakePRArtifact(req.Workdir, raw); err != nil {
-			return Result{}, err
+			return fakeError(err, -1, err.Error(), filepath.Join(req.Workdir, ".aiw-run", "pr.md"))
 		}
 		return Result{Output: "metadado de PR criado\n"}, nil
 	case "external-review":
@@ -250,7 +263,7 @@ func fakePRJSONRetry(workdir string) (Result, error) {
 		return Result{Output: strings.TrimPrefix(mode, "stdout:")}, nil
 	}
 	if err := writeFakePRJSONFromEnv(workdir, "AIW_FAKE_PRJSON_RETRY"); err != nil {
-		return Result{}, err
+		return fakeError(err, -1, err.Error(), filepath.Join(workdir, ".aiw-run", "pr.json"))
 	}
 	return Result{Output: "pr.json regenerado (fake)\n"}, nil
 }

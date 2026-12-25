@@ -190,6 +190,7 @@ aiw resume <run-id>
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
 | `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`, com `¹`–`⁹`/`*` na célula `STATUS` quando há operação de controle enfileirada; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>] [--width N]` | relatório read-only de todas as tarefas, custos, claims e alertas |
+| `aiw diagnose <run-id> [--stage <nome>] [--json] [--tail N] [--engine-details] [--raw]` | diagnóstico read-only de falha/pausa de uma run/estágio (próximo passo apenas sugerido) |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
 | `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado (o daemon processa review/CI periodicamente, sem mergear); em `delegated` força uma passagem de review/CI e arma o auto-merge nativo (o daemon também faz essa passagem periodicamente) |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
@@ -244,6 +245,30 @@ aiw report --width 120                  # força a largura da tabela de texto
 - `--json`, `--yaml`, `--md` e `--html` são mutuamente exclusivos; a tabela é o padrão.
 - Alertas incluem failed, needs_input, needs_approval, paused, pausa global, claims vencidos e estado apontando para run ausente.
 - `aiw status` continua sendo o resumo operacional curto; use `aiw report` para visão histórica/completa.
+
+### Diagnóstico de falhas (`aiw diagnose`)
+
+```bash
+aiw diagnose <run-id>                        # resumo, estágios, eventos, artefatos, CI e avisos
+aiw diagnose <run-id> --stage architect      # restringe estágios/eventos/artefatos ao estágio
+aiw diagnose <run-id> --json                 # um único objeto JSON no stdout
+aiw diagnose <run-id> --tail 50              # limita eventos relevantes aos últimos 50
+aiw diagnose <run-id> --engine-details       # detalhes read-only por engine (best-effort)
+aiw diagnose <run-id> --raw                  # stdout/stderr/JSON bruto redigido e truncado
+```
+
+- É **somente leitura** e **engine-agnostic**: carrega `run.json` e `events.jsonl`, lê artefatos da run/worktree e dados persistidos de CI (`ci_fix`, `ci-blockers.md`, eventos `ci.fix.blocked`) sem abrir `.aiw/state`, controle, providers de CI, rede ou executar engines/`gh`/`git` de escrita.
+- Seções de texto: `Resumo` (task/run/status/stage/gates/delivery/erro principal/próximo passo), `Stages` (status/duração/engine/model/tokens/custo/erro), `Eventos relevantes`, `Artefatos-chave` (caminho, prévia e linhas `BLOCKING`), `CI` (checks, conclusão, URL e log persistido), `Avisos` e, com as flags, `Engine details` e `Raw`.
+- O próximo passo sugerido (`resume`, `refine`, `merge`, `ci_decision` ou neutro) é apenas texto/JSON determinístico; o comando **nunca** executa `resume`, `refine`, `merge` ou `ci_decision`.
+- `--stage <nome>` aceita `intake`, `requirements`, `architect`, `implement`, `test`, `review`, `deliver` e estágios extras presentes na run; estágio inválido retorna erro não-zero listando os válidos. O filtro é aplicado antes do `--tail`.
+- `--tail N` (default `20`; `0` usa o default) limita a quantidade de eventos relevantes exibidos, preservando a ordem cronológica.
+- `--json` emite um único objeto JSON (slices nunca `null`); avisos de config continuam em stderr. `engine_details`, `raw` e `summary.stage_filter` só aparecem com as flags correspondentes.
+- `--engine-details` é **best-effort** e falha vira aviso, nunca erro fatal:
+  - OpenCode lê `opencode.db` em modo SQLite estritamente somente-leitura (`mode=ro`/`query_only`), procurando `AIW_DIAGNOSE_OPENCODE_DB`, `$XDG_DATA_HOME/opencode/opencode.db` e `~/.local/share/opencode/opencode.db`; quando `AIW_DIAGNOSE_OPENCODE_DB` está definido e não vazio, é a única fonte consultada.
+  - Claude lê `Result.Raw` persistido em `engine-errors.jsonl` e sessões JSONL em `AIW_DIAGNOSE_CLAUDE_PROJECTS_DIR`, `$CLAUDE_CONFIG_DIR/projects` ou `~/.claude/projects` (o override `AIW_DIAGNOSE_CLAUDE_PROJECTS_DIR`, quando definido e não vazio, é exclusivo); nunca executa o binário `claude`.
+  - Demais engines (`fake`, `exec`, custom) derivam somente de eventos/artefatos comuns da run; nenhum DB ou binário externo é acessado.
+- `--raw` exibe o detalhe bruto disponível em `engine-errors.jsonl` (ou eventos `engine.error` quando o artefato não existir), sempre redigido (`RedactSecrets`) e truncado com limite de 32 KiB; sem dados retorna `raw: []` e saída 0.
+- O contrato comum de erro de engine grava `engine.error` em `events.jsonl` e `engine-errors.jsonl` (redigido/truncado, sem prompt) **somente quando o engine falha**, com `stage`, `step`, `engine`, `model`, `command` mascarado, `exit_code`, `stderr`, `artifact_paths` e `raw`/`raw_truncated`/`raw_original_bytes`; `engine.call` mantém os campos atuais e ganha apenas `session_id` opcional.
 
 ### Limpeza (`aiw clean`)
 

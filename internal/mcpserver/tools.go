@@ -2432,25 +2432,7 @@ func ciLogToolResult(resp ciLogResponse) (any, *rpcError) {
 }
 
 func (s *Server) readPersistedCILog(run *pipeline.RunState, check string, entry pipeline.CILogState) (string, string, bool) {
-	safe := pipeline.SanitizeCheckName(check)
-	candidates := []string{
-		entry.Path,
-		filepath.Join(s.cfg.RunsDir(), run.ID, "ci-failure-"+safe+".log"),
-		filepath.Join(run.Worktree, ".aiw-run", "ci-failure-"+safe+".log"),
-	}
-	seen := map[string]bool{}
-	for _, candidate := range candidates {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || seen[candidate] {
-			continue
-		}
-		seen[candidate] = true
-		data, err := os.ReadFile(candidate)
-		if err == nil {
-			return string(data), candidate, true
-		}
-	}
-	return "", "", false
+	return pipeline.ReadPersistedCILog(s.cfg, run, check, entry)
 }
 
 func (s *Server) ciRetryAfterSeconds() int {

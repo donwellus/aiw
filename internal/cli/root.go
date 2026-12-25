@@ -54,6 +54,7 @@ func NewRoot() *cobra.Command {
 		newRunsCommand(opts),
 		newStatusCommand(opts),
 		newReportCommand(opts),
+		newDiagnoseCommand(opts),
 		newCleanCommand(opts),
 		newMergeCommand(opts),
 		newMCPCommand(opts),
