@@ -240,3 +240,35 @@ func TestStageUnknownKeysNoWarning(t *testing.T) {
 		t.Fatalf("ParseBytes bogus: %v", err)
 	}
 }
+
+func TestStageConfigExternalSyncMCPRestricted(t *testing.T) {
+	cfg, err := parseStageConfig(t, "")
+	if err != nil {
+		t.Fatalf("ParseBytes: %v", err)
+	}
+	allow, restricted := cfg.StageMCPAllowlist("external-sync")
+	if !restricted || allow == nil || len(allow) != 0 {
+		t.Fatalf("StageMCPAllowlist(external-sync) = (%#v, %v); esperado vazio restrito", allow, restricted)
+	}
+	if StageProfile("external-sync") != "default" {
+		t.Fatalf("profile = %q", StageProfile("external-sync"))
+	}
+	if cfg.StageEngine("external-sync") != "opencode" {
+		t.Fatalf("engine = %q", cfg.StageEngine("external-sync"))
+	}
+	if cfg.StageAgentForEngine("external-sync", "opencode") != "" {
+		t.Fatalf("agente default deveria ser vazio: %q", cfg.StageAgentForEngine("external-sync", "opencode"))
+	}
+
+	explicit, err := parseStageConfig(t, `stages:
+  external-sync:
+    mcp: ["linear"]
+`)
+	if err != nil {
+		t.Fatalf("ParseBytes explicit: %v", err)
+	}
+	allow, restricted = explicit.StageMCPAllowlist("external-sync")
+	if !restricted || len(allow) != 1 || allow[0] != "linear" {
+		t.Fatalf("allowlist explícita = (%#v, %v)", allow, restricted)
+	}
+}

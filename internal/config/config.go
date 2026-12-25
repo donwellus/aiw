@@ -1645,7 +1645,7 @@ func (c *Config) StageMCPAllowlist(stage string) ([]string, bool) {
 		sort.Strings(names)
 		return names, true
 	}
-	if IsResearchStage(stage) {
+	if IsResearchStage(stage) || stage == "external-sync" {
 		return []string{}, true
 	}
 	return nil, false

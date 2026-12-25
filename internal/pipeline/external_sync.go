@@ -211,6 +211,27 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 			return outcome, err
 		}
 
+		if isExternalSyncAnalysisPaused(run.ExternalSync) {
+			st := run.ExternalSync
+			if class == externalHeadEqual || class == externalHeadLocalAhead ||
+				(strings.TrimSpace(st.RemoteHead) != "" && strings.EqualFold(R, st.RemoteHead)) {
+				reason := strings.TrimSpace(st.Reason)
+				if reason == "" {
+					reason = strings.TrimSpace(st.ReasonCode)
+				}
+				if reason == "" {
+					reason = "absorção de commits externos pausada para decisão humana"
+				}
+				if code := strings.TrimSpace(st.ReasonCode); code != "" && !strings.Contains(reason, code) {
+					reason += " (" + code + ")"
+				}
+				outcome.ReasonCode = st.ReasonCode
+				outcome.Reason = reason
+				outcome.Strategy = st.Strategy
+				return finishOutcome(), fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
+			}
+		}
+
 		if class == externalHeadRemoteAhead || class == externalHeadDiverged {
 			if !seen[R] {
 				seen[R] = true
@@ -221,6 +242,11 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 					st.Strategy = externalSyncStrategyNone
 					st.ReasonCode = externalSyncReasonHeadChanged
 					st.Reason = reason
+					st.Decision = ""
+					st.AnalysisMode = ""
+					st.Summary = ""
+					st.Commits = nil
+					st.Artifact = ""
 					st.OldHead = L
 					st.NewHead = R
 					st.RemoteHead = R
@@ -257,6 +283,11 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 				st.Strategy = externalSyncStrategyNone
 				st.ReasonCode = externalSyncReasonDirtyWorktree
 				st.Reason = reason
+				st.Decision = ""
+				st.AnalysisMode = ""
+				st.Summary = ""
+				st.Commits = nil
+				st.Artifact = ""
 				st.OldHead = L
 				st.NewHead = R
 				st.RemoteHead = R
@@ -342,6 +373,53 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 				}
 			}
 
+			analysis, analysisErr := p.analyzeExternalCommits(ctx, run, wt, trace, L, N, R, strategy)
+			if analysisErr != nil {
+				if errors.Is(analysisErr, ErrDeliveryPending) && run.ExternalSync != nil {
+					outcome.ReasonCode = run.ExternalSync.ReasonCode
+					outcome.Reason = run.ExternalSync.Reason
+					outcome.Strategy = run.ExternalSync.Strategy
+					return finishOutcome(), analysisErr
+				}
+				resetErr := p.abortExternalMerge(ctx, wt, L)
+				if resetErr != nil {
+					reason := withExternalMergeResetError("falha na análise de commits externos: "+analysisErr.Error(), resetErr)
+					st := p.externalSyncState(run)
+					st.Status = externalSyncStatusPaused
+					st.Strategy = strategy
+					st.OldHead = L
+					st.NewHead = N
+					st.RemoteHead = R
+					st.Decision = externalSyncDecisionConflict
+					st.AnalysisMode = ""
+					st.ReasonCode = externalSyncReasonAnalysisInvalid
+					st.Reason = reason
+					st.Summary = "análise inválida"
+					st.Commits = nil
+					st.Artifact = ""
+					st.ConflictFiles = nil
+					st.Files = nil
+					st.TestsInvalidated = false
+					st.Attempts = 0
+					p.persistExternalSync(run)
+					p.emitExternalSyncEvent(run, "external.sync.analysis.conflict", map[string]any{
+						"provider":    "github",
+						"strategy":    strategy,
+						"old_head":    L,
+						"new_head":    N,
+						"remote_head": R,
+						"decision":    externalSyncDecisionConflict,
+						"reason_code": externalSyncReasonAnalysisInvalid,
+						"reason":      reason,
+					})
+					outcome.ReasonCode = externalSyncReasonAnalysisInvalid
+					outcome.Reason = reason
+					outcome.Strategy = strategy
+					return finishOutcome(), fmt.Errorf("%w: %s (%s)", ErrDeliveryPending, reason, externalSyncReasonAnalysisInvalid)
+				}
+				return finishOutcome(), analysisErr
+			}
+
 			st := p.externalSyncState(run)
 			st.Status = status
 			st.Strategy = strategy
@@ -350,6 +428,20 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 			st.RemoteHead = R
 			st.ReasonCode = ""
 			st.Reason = ""
+			st.Decision = ""
+			st.AnalysisMode = ""
+			st.Summary = ""
+			st.Commits = nil
+			st.Artifact = ""
+			if analysis != nil {
+				st.Decision = analysis.Decision
+				st.AnalysisMode = analysis.AnalysisMode
+				st.Summary = analysis.Summary
+				st.Commits = cloneExternalSyncCommits(analysis.Commits)
+				st.Artifact = analysis.ArtifactPath
+				st.ReasonCode = analysis.ReasonCode
+				st.Reason = analysis.Reason
+			}
 			st.Attempts = 0
 			st.ConflictFiles = nil
 			st.Files = nil
@@ -380,7 +472,7 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 				})
 			}
 
-			if err := p.postAbsorb(ctx, run, wt, L, N, R, strategy, status, trace); err != nil {
+			if err := p.postAbsorb(ctx, run, wt, L, N, R, strategy, status, analysis, trace); err != nil {
 				return finishOutcome(), err
 			}
 			absorbedAny = true
@@ -453,6 +545,7 @@ func (p *Pipeline) absorbExternalHead(ctx context.Context, run *RunState, trace 
 						st.Strategy = externalSyncStrategyNone
 						st.ReasonCode = ""
 						st.Reason = ""
+						restoreExternalSyncBaseOnlyReason(st)
 						st.ConflictFiles = nil
 						st.Attempts = 0
 						st.UpdatedAt = time.Now().UTC()
@@ -528,6 +621,9 @@ func isPendingPublication(run *RunState, localHead string, class externalHeadCla
 		return false
 	}
 	st := run.ExternalSync
+	if isExternalSyncAnalysisPaused(st) {
+		return false
+	}
 	if strings.TrimSpace(st.NewHead) == "" {
 		return false
 	}
@@ -544,6 +640,16 @@ func (p *Pipeline) publishPendingExternalHead(ctx context.Context, run *RunState
 	st := run.ExternalSync
 	if st == nil {
 		return false, nil
+	}
+	if isExternalSyncAnalysisPaused(st) {
+		reason := strings.TrimSpace(st.Reason)
+		if reason == "" {
+			reason = strings.TrimSpace(st.ReasonCode)
+		}
+		if reason == "" {
+			reason = "absorção de commits externos pausada para decisão humana"
+		}
+		return false, fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 	}
 	N := strings.TrimSpace(st.NewHead)
 	if N == "" {
@@ -569,6 +675,7 @@ func (p *Pipeline) publishPendingExternalHead(ctx context.Context, run *RunState
 	st.RemoteHead = N
 	st.ReasonCode = ""
 	st.Reason = ""
+	restoreExternalSyncBaseOnlyReason(st)
 	st.TestsInvalidated = false
 	st.Status = externalStatusFromStrategy(st.Strategy)
 	st.UpdatedAt = time.Now().UTC()
@@ -582,6 +689,11 @@ func (p *Pipeline) pauseExternalSync(run *RunState, oldHead, newHead string, con
 	st.Strategy = externalSyncStrategyMerge
 	st.ReasonCode = reasonCode
 	st.Reason = reason
+	st.Decision = ""
+	st.AnalysisMode = ""
+	st.Summary = ""
+	st.Commits = nil
+	st.Artifact = ""
 	st.OldHead = oldHead
 	st.NewHead = newHead
 	st.RemoteHead = newHead
@@ -709,7 +821,7 @@ func (p *Pipeline) applyExternalMerge(ctx context.Context, run *RunState, trace 
 	return strings.TrimSpace(newHead), nil
 }
 
-func (p *Pipeline) postAbsorb(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead, newHead, remoteHead, strategy, status string, trace telemetry.Trace) error {
+func (p *Pipeline) postAbsorb(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead, newHead, remoteHead, strategy, status string, analysis *externalSyncAnalysis, trace telemetry.Trace) error {
 	files, err := wt.DiffNames(ctx, oldHead, newHead)
 	if err != nil {
 		return err
@@ -723,6 +835,15 @@ func (p *Pipeline) postAbsorb(ctx context.Context, run *RunState, wt *worktree.W
 	st.RemoteHead = remoteHead
 	st.ReasonCode = ""
 	st.Reason = ""
+	if analysis != nil {
+		st.Decision = analysis.Decision
+		st.AnalysisMode = analysis.AnalysisMode
+		st.Summary = analysis.Summary
+		st.Commits = cloneExternalSyncCommits(analysis.Commits)
+		st.Artifact = analysis.ArtifactPath
+		st.ReasonCode = analysis.ReasonCode
+		st.Reason = analysis.Reason
+	}
 	st.ConflictFiles = nil
 	st.Attempts = 0
 	st.Files = append([]string(nil), files...)
@@ -853,12 +974,21 @@ func (p *Pipeline) ensureFreshTestsAfterAbsorption(ctx context.Context, run *Run
 	st.TestsInvalidated = false
 	st.ReasonCode = ""
 	st.Reason = ""
+	restoreExternalSyncBaseOnlyReason(st)
 	if st.Status == externalSyncStatusFailed {
 		st.Status = externalStatusFromStrategy(st.Strategy)
 	}
 	st.UpdatedAt = now
 	p.persistExternalSync(run)
 	return nil
+}
+
+func restoreExternalSyncBaseOnlyReason(st *ExternalSyncState) {
+	if st == nil || st.AnalysisMode != externalSyncAnalysisModeBaseOnly {
+		return
+	}
+	st.ReasonCode = externalSyncReasonBaseOnly
+	st.Reason = externalSyncBaseOnlyReasonText
 }
 
 func (p *Pipeline) pendingForExternalOutcome(outcome externalSyncOutcome, err error) error {
@@ -996,6 +1126,9 @@ func (p *Pipeline) ensurePublishedHeadForMerge(ctx context.Context, run *RunStat
 		}
 		if reason == "" {
 			reason = "absorção de commits externos pendente"
+		}
+		if code := strings.TrimSpace(st.ReasonCode); code != "" && !strings.Contains(reason, code) {
+			reason += " (" + code + ")"
 		}
 		return fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 	}

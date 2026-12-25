@@ -16,6 +16,12 @@ Leia antes de implementar:
 
 Sua função é implementar a mudança completa no diretório de trabalho.
 
+{{if .ExternalCommitsSummary}}
+Commits externos absorvidos por outro ator (preserve-os; não os desfaça nem
+reverta sem evidência nova):
+{{.ExternalCommitsSummary}}
+{{end}}
+
 Regras:
 - Siga a especificação e o plano; se precisar divergir, justifique no resumo.
 - Não faça commit nem push. O pipeline cuida disso.

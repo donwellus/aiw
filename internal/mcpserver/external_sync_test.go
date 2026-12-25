@@ -182,3 +182,106 @@ func TestLegacyRunWithoutExternalSyncOmitsField(t *testing.T) {
 		t.Fatal("run_show/situation não deveriam chamar gh")
 	}
 }
+
+func TestRunShowAndSituationExposeExternalSyncAnalysisFields(t *testing.T) {
+	server, cfg, store := newTestServer(t)
+	marker := installFailIfCalledGH(t)
+	ext := &pipeline.ExternalSyncState{
+		Status:       "paused",
+		Strategy:     "merge",
+		OldHead:      "old",
+		NewHead:      "new",
+		RemoteHead:   "remote",
+		ReasonCode:   "workflow_changed",
+		Reason:       "commit externo altera workflow protegido",
+		Decision:     "CONFLICT",
+		AnalysisMode: "model",
+		Summary:      "resumo da análise",
+		Commits: []pipeline.ExternalSyncCommit{{
+			SHA:     "abc123",
+			Author:  "External",
+			Email:   "ext@example.com",
+			Login:   "external",
+			Subject: "altera workflow",
+			Files:   []string{".github/workflows/ci.yml"},
+			Base:    false,
+		}},
+		Artifact: "/tmp/work/.aiw-run/external-sync.md",
+	}
+	seedExternalSyncRun(t, cfg, store, "run-ext-analysis-show", ext)
+
+	show := callToolResponse(t, server, "run_show", `{"run_id":"run-ext-analysis-show"}`)
+	run, ok := show["run"].(map[string]any)
+	if !ok {
+		t.Fatalf("run ausente: %+v", show)
+	}
+	got, ok := run["external_sync"].(map[string]any)
+	if !ok {
+		t.Fatalf("external_sync ausente: %+v", run)
+	}
+	for key, want := range map[string]any{
+		"decision":      "CONFLICT",
+		"analysis_mode": "model",
+		"summary":       "resumo da análise",
+		"artifact":      "/tmp/work/.aiw-run/external-sync.md",
+		"reason_code":   "workflow_changed",
+	} {
+		if got[key] != want {
+			t.Fatalf("external_sync[%q] = %#v, esperado %#v", key, got[key], want)
+		}
+	}
+	commits, ok := got["commits"].([]any)
+	if !ok || len(commits) != 1 {
+		t.Fatalf("commits = %#v", got["commits"])
+	}
+	commit := commits[0].(map[string]any)
+	if commit["sha"] != "abc123" || commit["login"] != "external" || commit["subject"] != "altera workflow" {
+		t.Fatalf("commit = %#v", commit)
+	}
+	files, ok := commit["files"].([]any)
+	if !ok || len(files) != 1 || files[0] != ".github/workflows/ci.yml" {
+		t.Fatalf("files = %#v", commit["files"])
+	}
+
+	sit := callToolResponse(t, server, "situation", `{}`)
+	paused, _ := sit["paused"].([]any)
+	for _, raw := range paused {
+		entry, _ := raw.(map[string]any)
+		if entry["run_id"] != "run-ext-analysis-show" {
+			continue
+		}
+		if entry["reason"] != "commit externo altera workflow protegido" {
+			t.Fatalf("reason = %#v", entry["reason"])
+		}
+		es, ok := entry["external_sync"].(map[string]any)
+		if !ok || es["decision"] != "CONFLICT" || es["summary"] != "resumo da análise" || es["artifact"] != "/tmp/work/.aiw-run/external-sync.md" {
+			t.Fatalf("situation.external_sync = %#v", entry["external_sync"])
+		}
+		if _, ok := es["commits"].([]any); !ok {
+			t.Fatalf("situation.external_sync.commits ausente: %#v", es)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("run_show/situation não deveriam chamar gh")
+		}
+		return
+	}
+	t.Fatalf("run ausente de situation.paused: %+v", paused)
+}
+
+func TestCloneExternalSyncDeepCopiesCommits(t *testing.T) {
+	orig := &pipeline.ExternalSyncState{
+		Status: "paused",
+		Files:  []string{"a.txt"},
+		Commits: []pipeline.ExternalSyncCommit{{
+			SHA:   "abc",
+			Files: []string{"a.txt"},
+		}},
+	}
+	clone := cloneExternalSync(orig)
+	clone.Commits[0].Files[0] = "mutado"
+	clone.Commits[0].SHA = "mutado"
+	clone.Files[0] = "mutado"
+	if orig.Commits[0].SHA != "abc" || orig.Commits[0].Files[0] != "a.txt" || orig.Files[0] != "a.txt" {
+		t.Fatalf("clone não é profundo: orig=%+v", orig)
+	}
+}

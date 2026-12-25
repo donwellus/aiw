@@ -37,6 +37,7 @@ var allowlist = []string{
 	"external-correct",
 	"review-decision-preview",
 	"proportional-review",
+	"external-sync",
 	"pr",
 	"eval-judge",
 }

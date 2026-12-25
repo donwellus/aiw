@@ -34,7 +34,7 @@ não participa desta resolução nesta entrega.
 
 ## Nomes permitidos
 
-Somente estes 15 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
+Somente estes 16 nomes são reconhecidos (o arquivo correspondente é <nome>.md):
 
 | Nome | Arquivo |
 |---|---|
@@ -51,6 +51,7 @@ Somente estes 15 nomes são reconhecidos (o arquivo correspondente é <nome>.md)
 | external-correct | external-correct.md |
 | review-decision-preview | review-decision-preview.md |
 | proportional-review | proportional-review.md |
+| external-sync | external-sync.md |
 | pr | pr.md |
 | eval-judge | eval-judge.md |
 
@@ -72,7 +73,7 @@ de erro contém o caminho absoluto do arquivo e o motivo.
 
 ## Campos de prompts.Data
 
-Os 14 prompts de estágio recebem prompts.Data. Campos disponíveis:
+Os 15 prompts de estágio recebem prompts.Data. Campos disponíveis:
 
 | Campo |
 |---|
@@ -143,9 +144,20 @@ Os 14 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.TestLogTruncated |
 | prompts.Data.TestLogShownBytes |
 | prompts.Data.TestLogTotalBytes |
+| prompts.Data.ExternalCommitsSummary |
+| prompts.Data.ExternalSyncPath |
+| prompts.Data.ExternalCommits |
+| prompts.Data.ExternalDiff |
 
 Obs.: Task é a estrutura da tarefa e expõe campos como .Task.Title,
 .Task.Description e .Task.ExternalID.
+
+O prompt external-sync recebe .ExternalCommits e .ExternalDiff preenchidos com
+o conteúdo dos commits externos dentro de bloco delimitado marcado como dado
+não confiável. Após absorção ABSORB (inclusive base_only), as etapas seguintes
+recebem .ExternalCommitsSummary com SHAs/autores/assuntos/resumo e
+.ExternalSyncPath apontando .aiw-run/external-sync.md; em CONFLICT/pausa ou run
+legada os campos ficam vazios.
 
 ## Contratos de escopo
 

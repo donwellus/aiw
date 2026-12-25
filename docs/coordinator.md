@@ -920,16 +920,39 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   limpo, sem consultar o GitHub na leitura.
 - Absorção de commits externos na branch do PR: `run_show`/`situation` expõem
   `external_sync` (`status`, `strategy`, `old_head`, `new_head`, `remote_head`,
-  `reason_code`, `reason`, `attempts`, `files`, `conflict_files`,
-  `tests_invalidated`), e em `situation` o `reason` do `external_sync` tem
-  precedência nos estados `deferred`/`paused`/`failed` sem nova consulta ao
-  GitHub. O head externo é absorvido por fast-forward ou merge `--no-ff` sem
-  force/rebase (merge da base só é descartado com o trailer
-  `AIW-Base-Merge: base=<sha>`), invalidando testes/checkpoints afetados e
-  rodando um rerun único antes de publicar por push normal o head absorvido;
-  `Ready`/auto-merge/merge só avançam com o head publicado refletido em
-  `status.HeadRefOid`. Worktree sujo adia com `deferred`/`dirty_worktree`
-  (eventos `external.sync.deferred`/`detected`); `PollDelivery` retorna
+  `reason_code`, `reason`, `decision`, `analysis_mode`, `summary`, `commits`
+  com `sha`/`author`/`email`/`login`/`subject`/`files`/`base`, `artifact`,
+  `attempts`, `files`, `conflict_files`, `tests_invalidated`), e em `situation`
+  o `reason` do `external_sync` tem precedência nos estados
+  `deferred`/`paused`/`failed` sem nova consulta ao GitHub. O head externo é
+  absorvido por fast-forward ou merge `--no-ff` sem force/rebase (merge da base
+  só é descartado com o trailer `AIW-Base-Merge: base=<sha>`), invalidando
+  testes/checkpoints afetados e rodando um rerun único antes de publicar por
+  push normal o head absorvido; `Ready`/auto-merge/merge só avançam com o head
+  publicado refletido em `status.HeadRefOid`.
+- Antes de publicar/testar, commits externos próprios são classificados contra
+  `spec.md`/`plan.md` pelo prompt `external-sync` (`DECISION: ABSORB|CONFLICT`
+  mais `REASON:`/`SUMMARY:`), com mensagens/autores/diff em bloco delimitado de
+  dados não confiáveis, stage `external-sync` com MCP restrita vazia e parser
+  controlado (saída inválida/erro do engine = `CONFLICT`/`analysis_invalid`).
+  Merge externo que só traz a base vira `ABSORB`/`base_only` sem modelo ou `gh`.
+  Proteções fail-closed antes do modelo: `.github/workflows/`
+  (`workflow_changed`) e permissão de escrita do autor no host GitHub do
+  codebase (`push|maintain|admin`; senão `author_unresolved`/
+  `author_permission`). Em `CONFLICT`/pausa de segurança o worktree/HEAD volta
+  ao `old_head`, pausa com `ErrDeliveryPending` e não publica nem avança
+  merge/auto-merge (nem em `Resume`/`PollDelivery`/`MergePR`). O artefato
+  `.aiw-run/external-sync.md` (espelhado em `.aiw/runs/<id>/external-sync.md` e
+  em `run.artifacts`) registra decisão, modo, motivo, heads, commits e resumo;
+  após `ABSORB` o mesmo resumo chega às etapas seguintes em
+  `prompts.Data.ExternalCommitsSummary`/`ExternalSyncPath` (vazio em
+  `CONFLICT`/pausa/legado). Eventos: `external.sync.detected`,
+  `fast_forward`/`merged`/`base_merge_discarded`, `analysis.absorbed`/
+  `analysis.skipped`/`analysis.conflict`, `security.paused`, `deferred`,
+  `paused`, `tests_failed`, todos com `provider:"github"`, `strategy`,
+  `decision`, `reason_code`, `reason`, `commits` e `summary` quando aplicável.
+  Worktree sujo adia com `deferred`/`dirty_worktree` (eventos
+  `external.sync.deferred`/`detected`); `PollDelivery` retorna
   `checks_pending` mantendo a elegibilidade, enquanto `MergePR` e `Resume` fora
   de `deliver` retornam `ErrDeliveryPending`. Head mutável tem limite de 5
   heads distintos por ciclo: o 6º pausa com `head_changed_limit` (`attempts`).

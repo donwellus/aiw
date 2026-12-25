@@ -21,6 +21,7 @@ import (
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	hostgithub "github.com/donwellus/aiw/internal/host/github"
 	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/process"
@@ -111,6 +112,16 @@ type Pipeline struct {
 	// editPRBaseFn é seam de teste do `gh pr edit --base`; nil = implementação
 	// default via exec.CommandContext.
 	editPRBaseFn func(ctx context.Context, dir, prURL, base string) error
+	// externalSyncGH é seam de teste do `gh api` da análise de commits
+	// externos; nil = ExecRunner("gh") do PATH.
+	externalSyncGH hostgithub.Runner
+}
+
+func (p *Pipeline) ghRunner() hostgithub.Runner {
+	if p != nil && p.externalSyncGH != nil {
+		return p.externalSyncGH
+	}
+	return hostgithub.ExecRunner("gh")
 }
 
 // SourceOpener abstrai a abertura de fontes, permitindo injetar fontes falsas
@@ -3287,7 +3298,59 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		}
 		data.ScopeAmendments = amendments
 	}
+	if run.ExternalSync != nil && run.ExternalSync.Decision == externalSyncDecisionAbsorb {
+		data.ExternalCommitsSummary = formatExternalCommitsSummary(run.ExternalSync)
+		artifact := strings.TrimSpace(run.ExternalSync.Artifact)
+		if artifact == "" {
+			if _, err := os.Stat(p.workArtifact(run, "external-sync.md")); err == nil {
+				artifact = p.workArtifact(run, "external-sync.md")
+			}
+		}
+		if artifact != "" {
+			data.ExternalSyncPath = artifact
+		}
+	}
 	return data
+}
+
+// formatExternalCommitsSummary produz o resumo determinístico dos commits
+// externos absorvidos para os prompts das etapas seguintes.
+func formatExternalCommitsSummary(st *ExternalSyncState) string {
+	if st == nil || st.Decision != externalSyncDecisionAbsorb {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Commits externos absorvidos (%d):\n", len(st.Commits))
+	for _, c := range st.Commits {
+		b.WriteString("- ")
+		b.WriteString(c.SHA)
+		if c.Author != "" {
+			b.WriteString(" ")
+			b.WriteString(c.Author)
+		}
+		if c.Email != "" {
+			b.WriteString(" <" + c.Email + ">")
+		}
+		if c.Login != "" {
+			b.WriteString(" (@" + c.Login + ")")
+		}
+		if c.Base {
+			b.WriteString(" [base]")
+		}
+		if c.Subject != "" {
+			b.WriteString(": " + c.Subject)
+		}
+		b.WriteString("\n")
+	}
+	if strings.TrimSpace(st.Summary) != "" {
+		b.WriteString("Resumo: " + st.Summary + "\n")
+	}
+	artifact := ".aiw-run/external-sync.md"
+	if strings.TrimSpace(st.Artifact) != "" {
+		artifact = ".aiw-run/external-sync.md"
+	}
+	b.WriteString("Artefato: " + artifact + "\n")
+	return b.String()
 }
 
 func (p *Pipeline) humanFeedback(run *RunState, stage string) string {

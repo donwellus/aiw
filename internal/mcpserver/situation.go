@@ -435,6 +435,16 @@ func cloneExternalSync(state *pipeline.ExternalSyncState) *pipeline.ExternalSync
 	if state.ConflictFiles != nil {
 		clone.ConflictFiles = append([]string(nil), state.ConflictFiles...)
 	}
+	if state.Commits != nil {
+		clone.Commits = make([]pipeline.ExternalSyncCommit, len(state.Commits))
+		for i, commit := range state.Commits {
+			cloned := commit
+			if commit.Files != nil {
+				cloned.Files = append([]string(nil), commit.Files...)
+			}
+			clone.Commits[i] = cloned
+		}
+	}
 	return &clone
 }
 
