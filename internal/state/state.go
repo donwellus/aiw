@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 type TaskRecord struct {
@@ -85,7 +87,7 @@ func (s *Store) Put(record TaskRecord) error {
 		return errors.New("registro de tarefa sem source ou id")
 	}
 	record.UpdatedAt = time.Now().UTC()
-	data, err := json.MarshalIndent(record, "", "  ")
+	data, err := jsonfile.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -214,7 +216,7 @@ func (s *Store) ClaimByKey(key, source, id, runID string, ttl time.Duration) (*C
 		PID:       os.Getpid(),
 		CreatedAt: time.Now().UTC(),
 	}
-	data, err := json.Marshal(info)
+	data, err := jsonfile.Marshal(info)
 	if err != nil {
 		return nil, false, err
 	}

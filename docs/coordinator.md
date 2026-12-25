@@ -38,7 +38,7 @@ guia completo está em [docs/claude.md](claude.md).
 
 Plan e Build **não executam** write/flow do AIW (criar/fechar issue,
 pausar/retomar/cancelar/aprovar, refinar, merge, daemon/config, hold/unhold,
-set_dependencies, answer, ci_decision, sync_branch, prepare_issue). Ao receber
+set_dependencies, answer, ci_decision, guide, sync_branch, prepare_issue). Ao receber
 um pedido de fluxo de desenvolvimento, respondem literalmente
 **"use o AIW-Coordinator"** e não tentam executar via MCP.
 
@@ -106,17 +106,22 @@ a valer somente no próximo início/restart.
   webhooks continuam ativos) e a pausa global é removida com `aiw daemon unpause`
   (ou `aiw resume --all`). `aiw daemon stop` encerra o processo com drain.
   A pausa de uma run continua sendo `aiw pause <run-id>`.
-- Pausa e drain valem antes da próxima chamada de engine; a chamada e os testes
-  em andamento terminam. No resume, `review` volta ao passo ou à parte em que
-  parou; os demais estágios recomeçam. O progresso é exibido como
+- Pausa e drain valem antes da próxima chamada de engine e, nas correções de
+  review externo e de CI do `deliver`, antes do commit e antes do push; a chamada
+  e os testes em andamento terminam. No resume, `review` volta ao passo ou à parte
+  em que parou; os demais estágios recomeçam. O progresso é exibido como
   `review#<rodada>:<parte>/<total>` no estágio `review`,
   `review#<rodada>:fixing` em `correct` e `review#<rodada>:testing` em `tests`;
   runs antigas sem `part`/`total` aparecem como `review#<rodada>`. Partes
   reaproveitadas do checkpoint emitem `review.part.started`, `review.part.reused`
   e `review.part.done` e contam no total.
 - No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e
-  refeita com o mesmo número. Correção já completa termina testes, commit e push
-  antes de pausar.
+  refeita com o mesmo número. Nas correções de review externo e de CI a pausa é
+  consultada antes da próxima chamada de engine, antes do commit e antes do push
+  (nunca depois de um push bem-sucedido): uma pausa antes do commit/push desfaz
+  estado, worktree, artefatos e, no review externo, eventos bufferizados; depois
+  do push a análise termina respostas/estado/eventos normalmente e a pausa vale
+  no próximo checkpoint.
 
 O teto efetivo de execução é `workers + control_workers` (pools separados); o
 limite `max_concurrency` por engine continua valendo para ambos.
@@ -187,7 +192,7 @@ O exemplo é abreviado: Plan/Build liberam explicitamente as 16 tools read-only
 `aiw_sources`, `aiw_questions`, `aiw_ci_status`, `aiw_ci_log`, `aiw_operations`,
 `aiw_operation_show`, `aiw_run_show`, `aiw_events`, `aiw_daemon_status`,
 `aiw_update_status`, `aiw_config_get`); o deny amplo `aiw_*` cobre as demais
-28 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
+29 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
 continuam no default `allow`.
 
 Sem `--allow-write`, o servidor continua read-only e as ferramentas de escrita
@@ -279,7 +284,58 @@ Controle:
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
+| `aiw_guide` | registra orientação humana append-only em run pausada em `deliver` (`{run_id, feedback, rounds?}`; `feedback` não vazio, `rounds` opcional > 0, default `delivery.guided_rounds=1`, `confirm=true`), congela saldo/bases/custo e enfileira `resume`; origem `informado`/`config` na resposta — confirmação no OpenCode; nunca liberar rodadas por comentário no PR/issue |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
+
+### Orientação humana e rodadas guiadas
+
+`delivery.guided_rounds` (default `1`; `0` normaliza para `1`; negativo inválido
+em `Validate` e no `configedit`) define o número de rodadas liberadas quando a
+orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
+`conflict_max_rounds: 2` não mudam.
+
+- CLI: `aiw guide <run-id> <orientação> [--rounds N]` (dois posicionais; `--rounds`
+  opcional inteiro maior que zero; retomada síncrona como `aiw resume`).
+- MCP: tool `guide` (`aiw_guide`/`mcp__aiw__guide`) com `run_id`, `feedback`
+  obrigatório não vazio, `rounds` opcional inteiro > 0 e `confirm=true`; persiste
+  dentro do `prepare` de `EnqueueIfIdle(ActionResume, ...)` e exige daemon ativo.
+  Entrada inválida, run inexistente, em execução, terminal, `needs_input`,
+  `waiting_network` ou pausada fora de `deliver` não altera `run.json`, histórico,
+  eventos nem operações.
+- A orientação fica em `run.guidance.history` (append-only); a última entrada é a
+  vigente e congela texto, número resolvido, origem (`informado` se `rounds` foi
+  passado, mesmo igual ao config; `config` caso contrário), ator local/fallback
+  `humano`, canal (`cli`/`mcp`), timestamp UTC, custo-base (`run.usage.cost_usd`)
+  e bases/saldos independentes de review externo (`external_review.rounds`) e
+  conflito (`conflict.attempts`). Nova orientação substitui o saldo anterior,
+  reinicia o custo-base e o freio `no_progress`, reabilita itens retidos sem
+  tocar em `processed`, e não soma ao saldo restante. Config alterado ou restart
+  não mudam o saldo gravado; runs antigas carregam sem migração e usam o contador
+  atual como base.
+- Antes da primeira orientação valem os limites de config; depois cada mecanismo
+  avança enquanto `usadas = contador atual - base < liberadas` e volta ao caminho
+  de limite/pausa ao esgotar. `CONFLICT`/`NEEDS_CLARIFICATION` param como
+  pendência mesmo com saldo sobrando; `NO_ACTION` e triagem não consomem rodada; o
+  saldo é teto, não meta.
+- `external-correct` e `conflict-correct` recebem `prompts.Data.Guidance` (só a
+  última orientação) em seção própria antes do feedback/arquivos de conflito, com
+  prioridade sobre o comentário do revisor e proibição de alterar
+  `intake.md`/`spec.md`/`plan.md` (usar `CONFLICT`/`NEEDS_CLARIFICATION`); os
+  demais prompts, inclusive `ci-correct`, não recebem orientação.
+- Observabilidade: `run_show` expõe `run.guidance` (histórico) e
+  `run.guidance_summary` (`released`/`used`/`remaining`/`cost_since_guidance_usd`
+  por mecanismo, `pending_items`); `situation` expõe `guidance_summary` e mantém
+  `external_review_pending`; artefatos/mensagens de pausa por limite incluem o
+  resumo quando há orientação vigente; cada orientação emite `guidance.recorded`
+  com texto, número, origem, ator, canal, timestamp, custo-base, bases e saldos.
+- Numeração: `external_review.analysis_seq` continua separado de `rounds`; no
+  conflito, `conflict.round_seq` numera `conflict-round-N.md`/`ConflictRound` e
+  `attempts` continua como contador/limite, com fallback legado
+  `max(attempts, maior sufixo) + 1`.
+- `aiw guide`/`aiw_guide` não tocam `CIFix` nem `feedback/delivery.md`; o fluxo
+  de CI (`aiw_ci_decision`, `FIX_CODE`/`FIX_TEST`/`RETRY_CI`, reset de
+  `CIFix.Rounds` por `max_ci_fix_rounds`) permanece inalterado. Comentário no PR
+  ou na issue, texto do revisor ou `resume` isolado nunca liberam rodadas.
 
 ### Alteração de config
 
@@ -648,8 +704,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   arquivos.
 - `refine`, `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`,
   `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
-  `approve_issue`, `create_issue`, `approve`, `answer` e `ci_decision` pedem
-  confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
+  `approve_issue`, `create_issue`, `approve`, `answer`, `ci_decision` e `guide`
+  pedem confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
   `operation_priority`, `hold`, `unhold`, `set_dependencies` e
   `ignore_visual_reference` são diretos.
 - O fluxo preview → confirmação humana permanece obrigatório para
@@ -767,33 +823,52 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `Corrigido em <sha>` após o push; `DEFENDED` não recebe SHA. O `REPLY` global
   deixou de ser fallback e, quando usado, é apenas cabeçalho do comentário
   agregado de itens sem thread publicáveis. A `DECISION` continua única e governa
-  testes/commit/push/conflito.
+  testes/commit/push/conflito. Só uma tentativa real de correção (`FIXED` no modo
+  normal ou tentativa que falha em engine/testes/commit/push) consome
+  `max_fix_rounds`; `NO_ACTION`, `CONFLICT`/`NEEDS_CLARIFICATION` e a triagem no
+  limite não contam.
 - Depois de `FIXED` com push, o aiw pede nova revisão aos autores de itens `FIXED`
   desta rodada: humanos via `gh pr edit --add-reviewer` em lote; bots via comando
   configurado em `delivery.external_review_bot_commands` como comentário de topo.
   Bot sem comando gera aviso e evento `external_review.rereview` (`status=skipped`),
   nunca bloqueando a entrega. O coordenador configura o mapa pelo fluxo
   `config_preview`/`config_apply`.
-- Com `external_reply: auto`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de
-  `max_fix_rounds` também respondem no PR, deixando explícito que o ponto
+- Com `external_reply: auto`, `CONFLICT`/`NEEDS_CLARIFICATION` e o
+  limite/triagem que pausa também respondem no PR, deixando explícito que o ponto
   aguarda decisão humana; `auto_unless_conflict` (padrão) e `never` não publicam
   nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
   reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
   conflito/limite **não** marcam e continuam pendentes. Item que aguarda decisão
   humana não é reanalisado pela passagem periódica; volta ao corretor com
   feedback novo no PR ou com `aiw_resume` (no `delegated`, também `aiw_merge`),
-  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` volta na passagem
-  seguinte. Os itens pendentes de decisão humana ficam em
-  `run.external_review.pending_decision` (`run_show`) e em
-  `external_review_pending` (`aiw_situation`); a contagem é `len(...)` e reflete
-  a última passagem do pipeline, sem consulta ao GitHub.
+  respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` é freado por
+  `run.external_review.no_progress[ID]` (teto = `max_fix_rounds` efetivo): cada
+  `NO_ACTION` sem desfecho reconhecido incrementa o contador e, ao atingir o teto,
+  o item entra em `pending_decision`; o freio só barra a passagem periódica e a
+  entrada em `pending_decision`, e `aiw_resume`/`aiw_merge` com
+  `rounds < max_fix_rounds` reanalisam itens ainda não `processed`, inclusive os
+  retidos pelo freio. A numeração dos artefatos
+  `external-review-round-N.md`/`external-review-feedback-round-N.md` é própria da
+  análise (`analysis_seq`), separada de `rounds`; runs antigas derivam o próximo
+  número de `max(rounds, maior sufixo) + 1` sem migração manual.
+- No limite (`rounds >= max_fix_rounds`), feedback novo (fora de
+  `pending_decision`) passa por triagem/resposta no mesmo corretor com instrução
+  para não editar código, não rodar testes, não commitar e não fazer push;
+  `NO_ACTION`/conflito respondem sem consumir rodada e `FIXED` grava
+  `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem
+  feedback novo, a passagem periódica é curto-circuitada e
+  `aiw_resume`/`aiw_merge` mantêm o caminho de limite sem engine. Os itens
+  pendentes de decisão humana ficam em `run.external_review.pending_decision`
+  (`run_show`) e em `external_review_pending` (`aiw_situation`); a contagem é
+  `len(...)` e reflete a última passagem do pipeline, sem consulta ao GitHub.
 - Com itens em `pending_decision` e sem feedback novo, a passagem periódica
   termina pendente com o motivo `feedback externo aguardando decisão humana`, sem
   chamar a engine, gastar rodada nem repetir resposta. Para liberar: responder no
   PR, resolver a thread, `aiw_resume` ou merge humano no host. Review formal e
   comentário de topo não têm thread: descartar o review ou apagar o comentário.
-  Com `max_fix_rounds` atingido, `aiw_resume` não reanalisa. Se a publicação da
-  mensagem falhar, a passagem periódica não tenta de novo.
+  Com `max_fix_rounds` atingido e sem feedback novo, `aiw_resume` não reanalisa;
+  com feedback novo, faz triagem. Se a publicação da mensagem falhar, a passagem
+  periódica não tenta de novo.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é
   ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado
   como processado. Só os logins completos listados em

@@ -79,6 +79,7 @@ type situationTask struct {
 	BaseBranch               string                         `json:"base_branch,omitempty"`
 	StackParent              *pipeline.StackParentState     `json:"stack_parent,omitempty"`
 	Network                  *pipeline.NetworkState         `json:"network,omitempty"`
+	Scope                    *pipeline.ScopeState           `json:"scope,omitempty"`
 	RunID                    string                         `json:"run_id,omitempty"`
 	Gate                     string                         `json:"gate,omitempty"`
 	Reason                   string                         `json:"reason,omitempty"`
@@ -91,6 +92,7 @@ type situationTask struct {
 	PRURL                    string                         `json:"pr_url,omitempty"`
 	CILogs                   map[string]pipeline.CILogState `json:"ci_logs,omitempty"`
 	ExternalReviewPending    []string                       `json:"external_review_pending,omitempty"`
+	GuidanceSummary          *pipeline.GuidanceSummary      `json:"guidance_summary,omitempty"`
 	CostUSD                  float64                        `json:"cost_usd"`
 	LastEventAt              time.Time                      `json:"last_event_at,omitempty"`
 	ElapsedSeconds           int64                          `json:"elapsed_seconds,omitempty"`
@@ -316,6 +318,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		BaseBranch:         task.BaseBranch,
 		StackParent:        task.StackParent,
 		Network:            task.Network,
+		Scope:              task.Scope,
 		RunID:              task.RunID,
 		DependsOn:          append([]string(nil), task.DependsOn...),
 		BlockedBy:          append([]string(nil), task.BlockedBy...),
@@ -334,6 +337,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
 				result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
 			}
+			result.GuidanceSummary = pipeline.BuildGuidanceSummary(run)
 			if run.ReviewProgress != nil {
 				progress := *run.ReviewProgress
 				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
@@ -341,6 +345,10 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 			if result.Network == nil {
 				result.Network = run.Network
+			}
+			if result.Scope == nil && run.Scope != nil {
+				scope := *run.Scope
+				result.Scope = &scope
 			}
 			if result.StackParent == nil {
 				result.StackParent = run.StackParent

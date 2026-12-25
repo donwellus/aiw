@@ -88,6 +88,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintln(out, cleanupConfigSummary(cfg))
 			fmt.Fprintln(out, cleanupLastSummary(cfg))
 			fmt.Fprintln(out, deliveryPollSummary(cfg))
+			fmt.Fprintln(out, deliveryGuidedRoundsSummary(cfg))
 			fmt.Fprintln(out, deliverySizeSummary(cfg))
 			fmt.Fprintln(out, drainTimeoutSummary(cfg))
 			ok("%s", reviewMaxDiffBytesSummary(cfg))

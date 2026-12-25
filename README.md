@@ -88,8 +88,8 @@ flowchart TB
 
 ## Pipeline
 
-0. **intake** → `intake.md`/`questions.md` + DoR + política (auto, `needs_input` ou humano)
-1. **requirements** → `spec.md` + validador automático (`spec-review.md`) + gate
+0. **intake** → `intake.md`/`questions.md` + DoR + política (auto, `needs_input` ou humano) + classificação de escopo (`BOUNDED`/`ARCHITECTURAL`)
+1. **requirements** → `spec.md` + validador automático (`spec-review.md`) + gate (no atalho `BOUNDED` de `intake.scope_mode: shortcut`, `spec.md` é derivado do intake sem engine/validador de spec)
 2. **architect** → `plan.md` + validador automático (`plan-review.md`) + gate
 3. **implement** → alterações no worktree isolado
 4. **test** → `test.log` com os comandos reais do projeto
@@ -97,6 +97,8 @@ flowchart TB
 6. **deliver** → commit na branch da run (`aiw/<run-id>` ou `<tipo>/<run-id>` com `delivery.branch_prefix: type`); a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega). Commit e título do PR vêm de `.aiw-run/pr.md` (quando tem precedência) ou `.aiw-run/pr.json`, seguindo a convenção do repositório e sem prefixo `aiw:`; sem metadado válido a entrega bloqueia.
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
+
+Durante `codebase.test_commands` em qualquer estágio, o diretório `.aiw-run/` é movido temporariamente para fora da worktree (para `<runs-dir>/<run-id>/.aiw-run.parked`, com marcador estável `.aiw-run.parked.json`) e restaurado ao fim, inclusive em falha, timeout, cancelamento ou queda (a restauração também ocorre no início de `resume` e `refine`). Os caminhos de artefatos usados pelos engines continuam sendo `<worktree>/.aiw-run/...`; nada muda no `.gitignore` ou na configuração de lint do projeto. Todos os arquivos JSON gravados pelo aiw terminam com quebra de linha `\n`.
 
 ## Prompts customizados por repositório
 
@@ -112,6 +114,9 @@ processo e é imutável; alterações exigem restart do processo.
   `conflict-correct`, `external-correct`, `pr`, `eval-judge`.
 - Prompts de estágio usam `prompts.Data`; `eval-judge` usa `prompts.JudgeData`.
   O prompt `pr` recebe também `RunID`, `Branch` e `PRPath`.
+- Escopo: o intake emite `SCOPE`/`SCOPE_REASON`; `architect` e `plan-validator`
+  recebem `ScopeClass`, `ScopeReason` e `ScopeShortcut` e podem pedir subida
+  única com `SCOPE_ESCALATE: <motivo>`.
 - `.md` fora da allowlist é ignorado com warning; não há varredura recursiva.
 - Cada render grava `prompt.selected` em `events.jsonl` apenas com `prompt`,
   `source`, `path` e `sha256` (sem o conteúdo renderizado).
@@ -190,6 +195,7 @@ aiw resume <run-id>
 | `aiw runs [--all] [--json]` | lista runs atuais; `--all` inclui histórico |
 | `aiw status [run-id]` | sem id: tarefas em andamento, incluindo `failed` e `blocked`, com `¹`–`⁹`/`*` na célula `STATUS` quando há operação de controle enfileirada; com id: estado, estágios e custo |
 | `aiw report [--json\|--yaml\|--md\|--html] [--source <nome>] [--width N]` | relatório read-only de todas as tarefas, custos, claims e alertas |
+| `aiw diagnose <run-id> [--stage <nome>] [--json] [--tail N] [--engine-details] [--raw]` | diagnóstico read-only de falha/pausa de uma run/estágio (próximo passo apenas sugerido) |
 | `aiw clean [--dry-run] [--force] [--keep-branches] [--skip-superseded] [--json]` | remove worktrees e branches de runs terminais/superadas |
 | `aiw merge <run-id>` | em `auto` mergeia o PR; em `manual` reconcilia PR já mergeado (o daemon processa review/CI periodicamente, sem mergear); em `delegated` força uma passagem de review/CI e arma o auto-merge nativo (o daemon também faz essa passagem periodicamente) |
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
@@ -244,6 +250,30 @@ aiw report --width 120                  # força a largura da tabela de texto
 - `--json`, `--yaml`, `--md` e `--html` são mutuamente exclusivos; a tabela é o padrão.
 - Alertas incluem failed, needs_input, needs_approval, paused, pausa global, claims vencidos e estado apontando para run ausente.
 - `aiw status` continua sendo o resumo operacional curto; use `aiw report` para visão histórica/completa.
+
+### Diagnóstico de falhas (`aiw diagnose`)
+
+```bash
+aiw diagnose <run-id>                        # resumo, estágios, eventos, artefatos, CI e avisos
+aiw diagnose <run-id> --stage architect      # restringe estágios/eventos/artefatos ao estágio
+aiw diagnose <run-id> --json                 # um único objeto JSON no stdout
+aiw diagnose <run-id> --tail 50              # limita eventos relevantes aos últimos 50
+aiw diagnose <run-id> --engine-details       # detalhes read-only por engine (best-effort)
+aiw diagnose <run-id> --raw                  # stdout/stderr/JSON bruto redigido e truncado
+```
+
+- É **somente leitura** e **engine-agnostic**: carrega `run.json` e `events.jsonl`, lê artefatos da run/worktree e dados persistidos de CI (`ci_fix`, `ci-blockers.md`, eventos `ci.fix.blocked`) sem abrir `.aiw/state`, controle, providers de CI, rede ou executar engines/`gh`/`git` de escrita.
+- Seções de texto: `Resumo` (task/run/status/stage/gates/delivery/erro principal/próximo passo), `Stages` (status/duração/engine/model/tokens/custo/erro), `Eventos relevantes`, `Artefatos-chave` (caminho, prévia e linhas `BLOCKING`), `CI` (checks, conclusão, URL e log persistido), `Avisos` e, com as flags, `Engine details` e `Raw`.
+- O próximo passo sugerido (`resume`, `refine`, `merge`, `ci_decision` ou neutro) é apenas texto/JSON determinístico; o comando **nunca** executa `resume`, `refine`, `merge` ou `ci_decision`.
+- `--stage <nome>` aceita `intake`, `requirements`, `architect`, `implement`, `test`, `review`, `deliver` e estágios extras presentes na run; estágio inválido retorna erro não-zero listando os válidos. O filtro é aplicado antes do `--tail`.
+- `--tail N` (default `20`; `0` usa o default) limita a quantidade de eventos relevantes exibidos, preservando a ordem cronológica.
+- `--json` emite um único objeto JSON (slices nunca `null`); avisos de config continuam em stderr. `engine_details`, `raw` e `summary.stage_filter` só aparecem com as flags correspondentes.
+- `--engine-details` é **best-effort** e falha vira aviso, nunca erro fatal:
+  - OpenCode lê `opencode.db` em modo SQLite estritamente somente-leitura (`mode=ro`/`query_only`), procurando `AIW_DIAGNOSE_OPENCODE_DB`, `$XDG_DATA_HOME/opencode/opencode.db` e `~/.local/share/opencode/opencode.db`; quando `AIW_DIAGNOSE_OPENCODE_DB` está definido e não vazio, é a única fonte consultada.
+  - Claude lê `Result.Raw` persistido em `engine-errors.jsonl` e sessões JSONL em `AIW_DIAGNOSE_CLAUDE_PROJECTS_DIR`, `$CLAUDE_CONFIG_DIR/projects` ou `~/.claude/projects` (o override `AIW_DIAGNOSE_CLAUDE_PROJECTS_DIR`, quando definido e não vazio, é exclusivo); nunca executa o binário `claude`.
+  - Demais engines (`fake`, `exec`, custom) derivam somente de eventos/artefatos comuns da run; nenhum DB ou binário externo é acessado.
+- `--raw` exibe o detalhe bruto disponível em `engine-errors.jsonl` (ou eventos `engine.error` quando o artefato não existir), sempre redigido (`RedactSecrets`) e truncado com limite de 32 KiB; sem dados retorna `raw: []` e saída 0.
+- O contrato comum de erro de engine grava `engine.error` em `events.jsonl` e `engine-errors.jsonl` (redigido/truncado, sem prompt) **somente quando o engine falha**, com `stage`, `step`, `engine`, `model`, `command` mascarado, `exit_code`, `stderr`, `artifact_paths` e `raw`/`raw_truncated`/`raw_original_bytes`; `engine.call` mantém os campos atuais e ganha apenas `session_id` opcional.
 
 ### Limpeza (`aiw clean`)
 
@@ -342,10 +372,10 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   automática.
 - Controle: pause, resume assíncrono, cancel, answer, refine, approve, release,
   clean, create_issue, close_issue, approve_issue, hold/unhold, set_dependencies,
-  sync_branch, merge, daemon_start, daemon_stop e daemon_restart. `refine`,
+  sync_branch, merge, daemon_start, daemon_stop, guide e daemon_restart. `refine`,
   `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`, `release`,
   `clean_apply`, `config_apply`, `sync_branch`, `close_issue`, `approve_issue`,
-  `create_issue`, `approve`, `answer` e `ci_decision` pedem confirmação no
+  `create_issue`, `approve`, `answer`, `ci_decision` e `guide` pedem confirmação no
   OpenCode; `pause`, `resume`, `cancel`, `operation_cancel`,
   `operation_priority`, `hold`, `unhold`, `set_dependencies` e
   `ignore_visual_reference` são diretos. `clean_apply` e `config_apply` também
@@ -469,7 +499,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `aiw_refine` exige o `preview_id` retornado; feedback ou estado alterados
   invalidam o preview.
 - `aiw_refine` refina run pausada em gate com `target=intake|spec|plan`:
-  `spec` regenera spec e plano; `plan` regenera só o plano.
+  `spec` regenera spec e plano (em run `BOUNDED` no atalho, promove o escopo
+  para `ARCHITECTURAL` com origem `human` e refaz o caminho completo); `plan`
+  regenera só o plano.
 - `resume` retorna um `operation_id`; o daemon executa em background para o
   coordenador continuar disponível.
 - `needs_input`: o coordenador lê as perguntas com `aiw_questions`, publica a
@@ -477,9 +509,11 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
 - Workers continuam sendo runs do pipeline em worktrees isolados; o coordenador
   nunca trabalha nas tarefas.
 - Setup: `aiw install opencode` grava `.opencode/agents/aiw-coordinator.md`,
-  `.opencode/aiw-agents.md` (instruções de redirect/handoff) e o
-  `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
-  [docs/coordinator.md](docs/coordinator.md). Para o Claude Code,
+  `.opencode/agents/aiw-research.md` (agente de pesquisa read-only dos estágios
+  de investigação), `.opencode/aiw-agents.md` (instruções de redirect/handoff)
+  e o `opencode.jsonc` com `instructions` + permissões de Plan/Build; detalhes em
+  [docs/coordinator.md](docs/coordinator.md) e
+  [ADR 067](docs/adr/067-perfil-pesquisa-por-estagio.md). Para o Claude Code,
   `aiw install claude` grava a skill `.claude/skills/aiw-coordinator/SKILL.md`,
   faz o merge de `.claude/settings.json` (read-only em `allow`, writes em `ask`)
   e de `.mcp.json`; detalhes em [docs/claude.md](docs/claude.md). Os dois
@@ -534,7 +568,7 @@ implement → test → review
   - `consume`: processa `CHANGES_REQUESTED`/threads/comentários e espera o revisor liberar quando houver pedido de mudança;
   - `require`: além de processar, só mergeia com `reviewDecision: APPROVED`.
   - `consume`/`require` exige codebase GitHub, independentemente da source da tarefa; codebase `local`/`unsupported` é erro de configuração.
-- O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Em `DECISION: FIXED` ele devolve `COMMIT: <assunto>` conforme a convenção do repositório (máximo de 72 runas, sem `aiw:` e sem o ID da run) e a `DECISION` governa testes/commit/push enquanto o `COMMIT` governa o assunto; ausente/inválido dispara uma nova tentativa e, persistindo, bloqueia sem commit/push/resposta. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana. Com `external_reply: auto`, a pausa também publica no PR que o ponto aguarda decisão humana; `auto_unless_conflict` e `never` não publicam nesse caminho.
+- O corretor externo recebe requisitos/spec/plano/diff/test log e o feedback; ele só corrige código/testes. Em `DECISION: FIXED` ele devolve `COMMIT: <assunto>` conforme a convenção do repositório (máximo de 72 runas, sem `aiw:` e sem o ID da run) e a `DECISION` governa testes/commit/push enquanto o `COMMIT` governa o assunto; ausente/inválido dispara uma nova tentativa e, persistindo, bloqueia sem commit/push/resposta. Se o pedido exigir mudar requisitos/spec/plano, ele pausa em `external-review-conflict.md` para decisão humana. Com `external_reply: auto`, a pausa também publica no PR que o ponto aguarda decisão humana; `auto_unless_conflict` e `never` não publicam nesse caminho. Só uma tentativa real de correção consome `max_fix_rounds`: `FIXED` no modo normal ou tentativa de correção que falha em engine/testes/commit/push; `NO_ACTION`, `CONFLICT`/`NEEDS_CLARIFICATION` e a triagem no limite não contam.
 - `external_reply` aceita `auto`, `auto_unless_conflict` (padrão) ou `never`. `auto` responde `FIXED`/`NO_ACTION`, `CONFLICT`/`NEEDS_CLARIFICATION` e o limite de `max_fix_rounds`, sempre deixando explícito quando o ponto aguarda decisão humana. Respostas do aiw levam um marcador oculto e não são reinjetadas.
 - A thread é a unidade de conversa: cada thread aberta e não desatualizada vira **um único** item com todos os comentários em ordem cronológica, incluindo respostas anteriores do aiw identificadas com `[resposta do aiw]`. Resposta do aiw por último encerra a pendência, exceto se a thread estiver em `pending_decision`: aí ela continua aguardando decisão até ser resolvida, ficar desatualizada ou receber desfecho. Réplica externa posterior reabre com o ID do último comentário.
 - O corretor responde por item com `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED` publicam; `SKIP` não publica e marca o item como processado; item sem `ITEM_REPLY` não recebe resposta e continua pendente (se já aguardava decisão humana, permanece em `pending_decision` e bloqueia a entrega). `FIXED` recebe `Corrigido em <sha>` do commit da rodada depois do push; `DEFENDED` não recebe SHA. O `REPLY` global deixou de ser fallback: quando usado, é apenas cabeçalho opcional do agregado.
@@ -542,8 +576,11 @@ implement → test → review
 - Depois de `FIXED` com push, o aiw pede nova revisão aos autores de itens `FIXED` nesta rodada: humanos via `gh pr edit --add-reviewer` em lote; bots via comando configurado em `delivery.external_review_bot_commands` como comentário de topo. Bot sem comando gera aviso e evento `external_review.rereview` (`status=skipped`), sem bloquear a entrega.
 - Feedback de bot (`author.__typename: Bot` ou login terminado em `[bot]`) é ignorado por padrão: não entra no prompt, não recebe resposta e não é marcado como processado. `delivery.external_review_bots` lista os logins completos (trim, case-insensitive) de bots de review cujo feedback continua válido; `dependabot` não libera `dependabot[bot]`. Lista vazia ignora todo feedback de bot, então bots legítimos precisam ser listados.
 - `resolve_conflicts: auto` resolve conflitos de merge no mesmo loop do `deliver`: fetch da base, merge, corretor dedicado, testes, push e nova espera de CI. Conflito em spec/plano pausa para decisão humana; `conflict_max_rounds` limita as tentativas.
-- Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL). `FIXED`/`NO_ACTION` marcam apenas itens com desfecho reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e `CONFLICT`/`NEEDS_CLARIFICATION`/limite **não** marcam, então continuam pendentes. Item que aguarda decisão humana não é reanalisado pela passagem periódica; volta ao corretor com feedback novo no PR ou com `resume` (no `delegated`, também `aiw merge`), respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` volta na passagem seguinte.
-- Os itens de feedback aguardando decisão humana da run ficam em `run.external_review.pending_decision` (visível em `run_show`) e em `external_review_pending` (visível em `situation`); a contagem é `len(...)`. O valor é o retrato da última passagem do pipeline, atualizado no próximo `resume`/poll — `situation` não consulta o GitHub. Com itens nessa lista e sem feedback novo, a passagem periódica termina pendente com o motivo `feedback externo aguardando decisão humana`, sem chamar a engine, gastar rodada nem repetir resposta. Para liberar: responda no PR, resolva a thread, rode `resume` ou faça o merge no host. Review formal e comentário de topo não têm thread: descarte o review ou apague o comentário. Com `max_fix_rounds` atingido, `resume` não reanalisa. Se a publicação da mensagem falhar, a passagem periódica não tenta de novo.
+- **Orientação humana e rodadas guiadas:** `aiw guide <run-id> <orientação> [--rounds N]` (CLI síncrono, retomada como `aiw resume`) e a tool MCP `guide`/`aiw_guide` (`run_id`, `feedback` obrigatório não vazio, `rounds` opcional > 0 e `confirm=true` com confirmação humana) registram uma orientação append-only em `run.guidance.history` para uma run `paused` no estágio `deliver`. A última entrada é a vigente e congela o número resolvido (`rounds` informado, origem `informado`, inclusive igual ao config; ou `delivery.guided_rounds`, default 1, origem `config`), ator local/fallback `humano`, canal `cli`/`mcp`, timestamp UTC, custo-base (`run.usage.cost_usd`) e bases/saldos independentes de review externo (`external_review.rounds`) e conflito (`conflict.attempts`). Antes da primeira orientação valem `max_fix_rounds` (default 3) e `conflict_max_rounds` (default 2); depois cada mecanismo usa `usadas = contador atual - base` contra `liberadas`, e uma nova orientação substitui o saldo anterior (não soma), reinicia o custo-base e o freio `no_progress`, e reabilita a passagem de itens retidos sem tocar em `processed`. Alterar o config ou reiniciar o daemon não muda o saldo já gravado; runs antigas carregam sem migração e usam o contador atual como base na primeira orientação. A orientação vira seção de prioridade em `external-correct`/`conflict-correct` antes do feedback/arquivos de conflito, sem autorizar mudar `intake.md`/`spec.md`/`plan.md`, e não é injetada em `ci-correct` nem nos demais prompts; o fluxo `aiw_ci_decision`/`feedback/delivery.md`/`CIFix` permanece inalterado. `run_show` expõe `guidance` (histórico) e `guidance_summary` (liberadas, usadas, restantes, custo desde a orientação, pendentes); `situation` expõe `guidance_summary` e mantém `external_review_pending`; pausas por limite incluem o resumo e cada orientação grava `guidance.recorded`. No conflito, `conflict.round_seq` separa a numeração de `conflict-round-N.md`/`ConflictRound` de `attempts` (runs antigas derivam de `max(attempts, maior sufixo) + 1`); no review externo, `analysis_seq` continua separado de `rounds`. `delivery.guided_rounds` é editável pelo fluxo `config_preview`/`config_apply` e exibido pelo `aiw doctor` (default 1, `0` normaliza para 1, negativo inválido).
+- Threads resolvidas/outdated são ignoradas; o aiw responde na thread (GraphQL). `FIXED`/`NO_ACTION` marcam apenas itens com desfecho reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e `CONFLICT`/`NEEDS_CLARIFICATION`/limite **não** marcam, então continuam pendentes. Item que aguarda decisão humana não é reanalisado pela passagem periódica; volta ao corretor com feedback novo no PR ou com `resume` (no `delegated`, também `aiw merge`), respeitando `max_fix_rounds`. Item comum sem `ITEM_REPLY` não fica em repetição ilimitada: cada análise `NO_ACTION` sem desfecho reconhecido incrementa `run.external_review.no_progress[ID]` (teto = `max_fix_rounds` efetivo) e, ao atingir o teto, o item entra em `pending_decision`; esse freio só curto-circuita a passagem periódica e a entrada em `pending_decision` — `resume`/`aiw merge` com `rounds < max_fix_rounds` reanalisam itens ainda não `processed`, inclusive os retidos pelo freio.
+- A numeração dos artefatos `external-review-feedback-round-N.md`/`external-review-round-N.md` é própria da análise (`run.external_review.analysis_seq`), separada do contador `rounds` que limita as correções; toda análise (normal ou triagem) avança `analysis_seq`, e runs antigas derivam o próximo número de `max(rounds, maior sufixo encontrado) + 1` sem migração manual.
+- Com `max_fix_rounds` atingido e feedback novo (fora de `pending_decision`), a passagem executa uma triagem/resposta no mesmo corretor, acrescida da instrução para não editar código, não rodar testes, não commitar e não fazer push: `NO_ACTION`/`CONFLICT`/`NEEDS_CLARIFICATION` respondem sem consumir rodada e `FIXED` grava `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem feedback novo, a passagem periódica é curto-circuitada e `resume`/`aiw merge` mantêm o caminho de limite sem engine.
+- Os itens de feedback aguardando decisão humana da run ficam em `run.external_review.pending_decision` (visível em `run_show`) e em `external_review_pending` (visível em `situation`); a contagem é `len(...)`. O valor é o retrato da última passagem do pipeline, atualizado no próximo `resume`/poll — `situation` não consulta o GitHub. Com itens nessa lista e sem feedback novo, a passagem periódica termina pendente com o motivo `feedback externo aguardando decisão humana`, sem chamar a engine, gastar rodada nem repetir resposta. Para liberar: responda no PR, resolva a thread, rode `resume` ou faça o merge no host. Review formal e comentário de topo não têm thread: descarte o review ou apague o comentário. Com `max_fix_rounds` atingido e sem feedback novo, `resume` não reanalisa; com feedback novo, faz triagem. Se a publicação da mensagem falhar, a passagem periódica não tenta de novo.
 - No resume/MergePR, o CI é classificado por freshness (`fresh`, `in_progress`, `stale`, `transient`, `real_failure`) usando o SHA efetivamente testado por check e a base da branch. `delivery.resume_policy` (`off`, `wait`, `rerun`, `refresh`; default `refresh`) decide a ação: `rerun` reexecuta falhas transitórias e `refresh` empurra a branch ou usa `gh pr update-branch`; ambos no máximo uma vez por SHA. `real_failure` nunca dispara refresh/rerun. A entrega inicial ignora a matriz.
 - Head do PR que muda por push externo ou `update-branch` é reconciliado (`ci.head.external`) e reavaliado, sem esperar até o timeout; pushes do próprio AIW são tratados como lag até o PR convergir.
 - PR já `MERGED` conclui o resume mesmo sem worktree (`reason=worktree_missing_pr_merged`), com write-back; PR `OPEN`/`CLOSED` sem worktree retorna erro claro, sem tentar merge.
@@ -551,7 +588,7 @@ implement → test → review
 
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
 - A passagem periódica é leve: não faz o sync preventivo de base (`syncBaseIfNeeded`/`ensureBaseInBranch`) nem o push decorrente dele. Ela mantém a mesma `resume_policy` do `resume` e pode resolver conflito real, aplicar `update-branch`/rerun e corrigir CI/review externo — ações que podem dar push como resposta observada, não como sync preventivo. Ela não reanalisa feedback que já aguarda decisão humana.
-- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.pr_json_retry`/`delivery.pr_json_blocked` na regeneração única e no bloqueio por metadado, `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`). `delivery.pr_json_fallback` não existe mais.
+- Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.manual_review` na abertura/retorno do `manual`, `delivery.status` nas transições (incluindo `pr_review`, `manual_review` e `auto_merge_enabled`), `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`, e `reason`), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.pr_json_retry`/`delivery.pr_json_blocked` na regeneração única e no bloqueio por metadado, `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`). Eventos `external_review.*` de análise trazem `counted` (`true` só quando a análise incrementou `rounds`) e `round` igual a `analysis_seq`. `delivery.pr_json_fallback` não existe mais.
 - Limite de tamanho da entrega (`delivery.max_added_lines`): default `1000` linhas adicionadas; `0` explícito desativa o enforcement e valor negativo é inválido. A contagem usa o `.aiw-run/diff.patch` gerado por `snapshotDiff` (também espelhado em `.aiw/runs/<run-id>/`), soma apenas linhas `+` de hunks (sem cabeçalhos `+++ `/`--- `, contexto, remoções, metadados `diff --git`/`index`/`@@` ou payload binário de `Binary files ... differ`/`GIT binary patch`) e exclui arquivos de teste: basename com sufixo `_test.go`, `*.test.*` ou `*.spec.*`, e qualquer segmento de diretório igual a `test`, `tests`, `testdata`, `__tests__`, `spec` ou `specs` (case-insensitive e em qualquer nível, inclusive na raiz). Acima do limite sem `Gates["size"] == "approved"`, a run pausa após implement/testes antes do review e revalida no início do `deliver` (inclusive correções pós-review e PR existente) antes de qualquer commit, push ou criação/atualização de PR: grava `.aiw-run/delivery-size-blocked.md` espelhado em `.aiw/runs/<run-id>/` com total, limite, quebra por arquivo e instruções, registra `Gates["size"] = "escalated"` em `run.json`, emite `delivery_size.blocked` (com `added_lines`, `limit`, `files` e `artifact`) e mantém o estágio `pending` para que `resume` não peça aprovação do gate de review/deliver. Decisão humana: `aiw approve <run-id> size` (ou MCP `aiw_approve` com `gate: "size"`) + `aiw resume <run-id>`, emitindo `gate.approved` (`gate: "size"`) e `delivery_size.approved` com a última contagem/limite; a aprovação persiste para todas as checagens seguintes da run. Alternativamente, divida manualmente ou pelo coordenador em issues/PRs empilhados via `depends_on`/`start_after` (a pipeline não cria issues automaticamente). `aiw doctor` exibe `delivery.max_added_lines: <N> (ativo)` ou `delivery.max_added_lines: 0 (desativado)`.
 - `aiw doctor` avisa (sem falhar) quando `delivery.merge: delegated` está ativo para GitHub e falta Allow auto-merge no repositório ou branch protection/ruleset com required reviews; erro de `gh`/API vira diagnóstico inconclusivo.
 - Com `external_review: consume|require` e codebase GitHub, `aiw doctor` mostra `reviewer=codebase github (owner/repo)` e `mode=<modo>` e avisa (sem falhar) quando o `gh` está ausente, não autenticado, sem permissão de leitura de reviews ou sem permissão de escrita para responder threads. Provider `local`/`unsupported` com esses modos falha com `fail codebase:` e `delivery.external_review`.
@@ -705,7 +742,7 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 - Testes em andamento terminam, e `daemon stop`/`restart` esperam por eles. A espera por CI para em até um `ci_poll_interval`.
 - Claim é liberado e a tarefa permanece em `doing` (folder) ou com label/estado de running (remotos).
 - `resume` reivindica de novo, reaplica `MarkRunning`, remove o marker e continua de onde parou: `review` volta ao passo ou à parte; os demais estágios recomeçam.
-- No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e refeita com o mesmo número. Correção já completa termina testes, commit e push antes de pausar.
+- No `deliver`, a rodada de correção ou de conflito interrompida é desfeita e refeita com o mesmo número. Nas correções de review externo e de CI a pausa é consultada antes da próxima chamada de engine, antes do commit e antes do push (nunca depois de um push bem-sucedido): uma pausa antes do commit/push desfaz estado, worktree, artefatos e, no review externo, eventos bufferizados; depois do push a análise termina respostas/estado/eventos normalmente e a pausa vale no próximo checkpoint.
 - **Pausa global** (`aiw daemon pause` sem id) grava `.aiw/PAUSE`:
   - runs em andamento pausam antes da próxima chamada de engine;
   - `work` e `run` recusam iniciar novas tarefas;
@@ -724,7 +761,8 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 ### Intake e gates automáticos
 
 - **DoR**: descrição mínima, critérios de aceite (do source ou propostos no intake) e perguntas abertas.
-- O agente de intake grava `intake.md` com “Decisões assumidas” e “Perguntas bloqueantes” e termina com `DECISION: READY|NEEDS_INPUT` e `RISK: LOW|MEDIUM|HIGH`.
+- O agente de intake grava `intake.md` com “Decisões assumidas” e “Perguntas bloqueantes” e termina com `DECISION: READY|NEEDS_INPUT`, `RISK: LOW|MEDIUM|HIGH`, `SCOPE: BOUNDED|ARCHITECTURAL` e `SCOPE_REASON: <motivo>`.
+- **Classificação de escopo** (`intake.scope_mode`, default `off`): `off` mantém o fluxo legado sem classificar; `classify` persiste classe/motivo/origem em `run.scope` e emite `scope.classified`; `shortcut` faz o mesmo e, para `BOUNDED` sem risco/label `aiw:architectural`, monta `spec.md` deterministicamente a partir do intake sem chamar engine de `requirements` nem `spec-validator` (anexos e gate `spec` continuam). O caminho é monotônico: `aiw:architectural`, `RISK: HIGH`, `risk_labels` ou `SCOPE` ausente/inválido forçam `ARCHITECTURAL`. `plan.md`/`plan-review.md` podem pedir subida única com `SCOPE_ESCALATE: <motivo>`; `aiw_refine` com `target=spec` em run `BOUNDED` também promove para `ARCHITECTURAL` (origem `human`). Ver [ADR 066](docs/adr/066-classificacao-escopo-intake.md).
 - `DECISION: READY` significa que o agente tem contexto suficiente e segue com as decisões assumidas; só `NEEDS_INPUT` cria `questions.md` e para para o humano.
 - **Política**: `needs_input` para tarefa incompleta; risco alto ou labels como `risk:high`, `security`, `db-migration` escalam para humano; caso contrário segue automático.
 - `needs_input` não é falha: a tarefa fica no inbox, o claim é liberado e o estado aparece em `aiw list --status needs_input`. Só use quando a decisão depender do humano; decisões que o agente consegue resolver viram “Decisões assumidas”.
@@ -896,6 +934,10 @@ stages:
   implement:    {engine: opencode}
   review:       {engine: opencode}
   correct:      {engine: opencode}   # corretor do loop de revisão
+  # Campos opcionais por estágio:
+  # agent: aiw-research             # nome do agente/perfil de ferramentas
+  # mcp: [linear]                   # allowlist de nomes em engines.<engine>.mcp
+  # mcp: []                         # restrição explícita a nenhum MCP
 
 telemetry:
   provider: langfuse        # noop | langfuse
@@ -932,6 +974,7 @@ delivery:
   ci_timeout: 30m
   ci_poll_interval: 10s
   max_fix_rounds: 3
+  guided_rounds: 1            # rodadas liberadas por orientação sem --rounds; default 1
   ci_fix: true
   ci_fix_checks: [verify]  # literal, glob (*, ?, []) ou re:regex
   ci_fix_test_files: []  # paths/globs de suporte a teste; case-insensitive; vazio = estrito
@@ -977,9 +1020,33 @@ workspace:
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]
   min_description_chars: 10
+  scope_mode: off             # off|classify|shortcut; inválido cai em off com warning
 ```
 
+A classificação de escopo aparece em `run_show` (`run.scope`), em `situation` (`scope` na task), no relatório (coluna/JSON/YAML quando houver escopo) e nos eventos `scope.classified`, `scope.shortcut` e `scope.escalated`. Runs antigas sem `scope` e o modo `off` mantêm a saída atual.
+
 Precedência de engine: `--engine` > `stages.<estágio>.engine` > `defaults.engine`.
+
+Campos `stages.<estágio>.agent` e `stages.<estágio>.mcp`:
+
+- `intake`, `requirements` e `architect` têm perfil `research`. Com engine de
+  driver `opencode`, o agente efetivo é `aiw-research` quando `agent` não é
+  definido; engines `claude`/`fake`/`exec` não recebem `--agent` fictício (o
+  agente configurado explicitamente continua validado e registrado nos
+  metadados). Nesses estágios, `mcp` ausente expõe **nenhum** MCP; uma lista
+  explícita expõe apenas os nomes autorizados e habilitados.
+- `implement`, `review`, `test`, `deliver`, `correct` e correlatos usam perfil
+  `default`, não recebem agente default e herdam todos os MCPs ativos do engine
+  quando `mcp` está ausente (ou apenas a lista explícita quando configurada).
+- `mcp` ausente e `mcp: []` são distintos: ausente herda o comportamento do
+  perfil; `[]` restringe explicitamente a nenhum MCP. Nomes vazios/duplicados ou
+  inexistentes em `engines.<engine-do-estágio>.mcp` falham no load citando
+  `stages.<estágio>.mcp`; servidor com `enabled: false` continua validado
+  estruturalmente mas não é exposto.
+- `agent` é normalizado (trim) e não pode ser vazio nem conter espaços ou
+  caracteres de controle; erro cita `stages.<estágio>.agent`.
+- A allowlist apenas restringe servidores já configurados e habilitados; nunca
+  cria nem habilita servidor MCP.
 
 ### Resiliência de rede (`waiting_network`)
 
@@ -1048,7 +1115,10 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
   `workspace.gates.<intake|spec|plan|review>` (o gate de processo `size` não é configurável em `workspace.gates`; decorre de `delivery.max_added_lines`) e
-  `stages.<estágio>.engine|model`. `engines.*`, `telemetry.*`,
+  `stages.<estágio>.engine|model|agent|mcp` (o `agent` é normalizado/validado e
+  a lista `mcp` é normalizada e validada contra o engine efetivo do estágio,
+  inclusive quando o mesmo patch altera `stages.<estágio>.engine`; `mcp: []`
+  preserva a restrição explícita a nenhum MCP). `engines.*`, `telemetry.*`,
   `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
   `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
   `workspace.default_repo/max_test_concurrency/repo_map` e segredos são
@@ -1065,10 +1135,16 @@ O source do Linear continua sendo GraphQL (determinístico). Opcionalmente, os a
 engines:
   claude:
     mcp:
-      linear:
+      linear:                          # remoto: type inferido quando url está presente
         url: https://mcp.linear.app/mcp/readonly
         headers:
           Authorization: Bearer ${LINEAR_API_KEY}
+      fs:                              # local (stdio): type inferido quando command está presente
+        type: local
+        command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+        cwd: .
+        environment:
+          API_KEY: ${API_KEY}
   opencode:
     mcp:
       linear:
@@ -1077,16 +1153,36 @@ engines:
           Authorization: Bearer ${LINEAR_API_KEY}
 ```
 
-- O `aiw` gera a configuração MCP por engine em `.aiw/mcp/` (0600, gitignored) e não loga headers/chaves.
-- Claude Code recebe `--mcp-config <arquivo>` e libera `mcp__linear` via `allowed_tools`; opencode recebe `OPENCODE_CONFIG=<arquivo>` com `oauth: false` e permissão `linear_*`.
-- Sem `LINEAR_API_KEY`, o servidor MCP é ignorado com aviso (não quebra a run).
-- Prefira `/mcp/readonly`: o write-back oficial continua no source GraphQL, evitando que o agente mude o Linear por fora do pipeline.
+- `type` aceita `remote` ou `local` (trim/minúsculas); omitido, é inferido por `url` (remote) ou `command` (local). Config ambígua (`url` + `command`) ou com campos do outro tipo (ex.: `command` em remote, `url`/`headers` em local) falha no carregamento com erro citando `engines.<engine>.mcp.<server>.<campo>`, sem imprimir valores de `headers`/`environment`.
+- `url`, `headers` e `enabled` configuram servidores remotos; `command` (array argv), `cwd` e `environment` configuram servidores locais. `enabled: false` ignora o servidor na renderização (a estrutura continua validada).
+- O `aiw` gera a configuração MCP por engine em `.aiw/mcp/` (diretório `0700`, arquivos `0600`, gitignored), apenas valida/renderiza servidores locais — não inicia o processo, isso fica com o cliente do engine. Headers e variáveis de `environment` não são logados, não entram em erros/eventos/prompts e são redigidos (`<redacted>`) no `configedit`/`config_get`; os valores ficam apenas no arquivo `.aiw/mcp/*.json` com `0600`.
+- Claude Code recebe `--mcp-config <arquivo>` e libera `mcp__<server>` via `allowed_tools`; remoto vira `type: http`, local vira `type: stdio` com `command`/`args`/`env`/`cwd`. opencode recebe `OPENCODE_CONFIG=<arquivo>`; remoto tem `oauth: false`, `codemode: false` e permissão `<server>_*`; local tem `type: local`, `command`, `cwd`, `environment` e a mesma permissão.
+- A renderização é **por chamada** conforme o estágio e a allowlist efetiva (`stages.<estágio>.mcp`). Chamadas sem restrição mantêm os nomes atuais `<engine>-opencode.json`/`<engine>-claude.json` (por exemplo `opencode-opencode.json` quando o engine se chama `opencode`); chamadas restritas usam sufixo hash determinístico da allowlist (`<engine>-opencode-<hash>.json`/`<engine>-claude-<hash>.json`), com escrita atômica, para não contaminar runs/estágios concorrentes. O arquivo apontado por `OPENCODE_CONFIG`/`--mcp-config` contém somente os servidores autorizados e habilitados; permissões `<server>_*`/`mcp__<server>` existem apenas para eles. Lista efetiva vazia gera arquivo próprio sem servidores nem permissões.
+- Estágios de pesquisa (`intake`, `requirements`, `architect`) usam o agente read-only `aiw-research` (quando o engine é opencode) e, por padrão, nenhum MCP. O `aiw-research` permite `read`/`glob`/`grep`/`webfetch`/`websearch` e `edit` apenas em `.aiw-run/**`; nega `edit` fora de `.aiw-run/**` (inclusive traversal com `..`), `subagent`, `bash`/`shell` e `aiw_*`. MCPs só ficam disponíveis pelos servidores autorizados na allowlist do estágio; nunca por curinga no agente.
+- opencode recebe `--agent <nome>` quando há agente efetivo (por exemplo `--agent aiw-research`) antes de `extra_args`/prompt; sem agente a flag não é emitida. Claude recebe o filtro de `--mcp-config`/`--allowedTools` por chamada, mas **não** recebe `--agent`; agente/perfil/allowlist continuam registrados em `run.json`/eventos `engine.call` sem segredos.
+- Sem `LINEAR_API_KEY`, o servidor remoto com `Authorization: Bearer ` é ignorado com aviso (não quebra a run); a validação de headers vazios não se aplica a servidores locais.
+- Prefira `/mcp/readonly`: o write-back oficial continua no source GraphQL, evitando que o agente mude o Linear por fora do pipeline. Para agentes de pesquisa, use exclusivamente endpoints/credenciais read-only (ex.: `https://mcp.linear.app/mcp/readonly`) e nunca forneça credencial com poder de escrita a esses agentes. A allowlist de estágio não cria nem habilita servidores: apenas restringe os já configurados em `engines.<engine>.mcp`.
 - Nesta versão autenticamos por API key; OAuth interativo do MCP fica para depois.
+
+### Evidência de pesquisa (`research.md`)
+
+Os prompts de `intake`, `requirements` e `architect` trazem `ResearchPath`
+(`.aiw-run/research.md`) e instruem o agente a registrar fontes consultadas com
+URLs, consultas/pesquisas, comandos usados (quando houver), MCPs/ferramentas e
+conclusões verificáveis, ou declarar "Nenhuma fonte externa consultada". Cada
+estágio grave/atualize sua seção (`## intake`, `## requirements`,
+`## architect`) preservando as anteriores. O pipeline não inventa evidência:
+quando o agente grava `.aiw-run/research.md`, o espelhamento da run copia o
+arquivo para `.aiw/runs/<run-id>/research.md` e o registra em
+`run.artifacts`. `run.json` (`StageState`) e o evento `engine.call` registram
+`agent`, `profile`, lista ordenada de MCPs autorizados, restrição e nomes
+indisponíveis em override, sempre sem headers/tokens/environment/URLs com
+credenciais.
 
 ### Engines
 
-- `claude`: modo headless `claude -p --output-format json`; custo/tokens vêm do JSON.
-- `opencode`: `opencode run --format json` com o worktree como `cwd` do processo; parsing tolerante de eventos NDJSON.
+- `claude`: modo headless `claude -p --output-format json`; custo/tokens vêm do JSON. Recebe filtro MCP por estágio via `--mcp-config`/`--allowedTools`, mas não recebe `--agent` (agente/perfil ficam registrados nos metadados da run).
+- `opencode`: `opencode run --format json` com o worktree como `cwd` do processo; parsing tolerante de eventos NDJSON. Recebe `--agent <nome>` quando o estágio resolve um agente (por exemplo `aiw-research` nos estágios de pesquisa com driver opencode) e `OPENCODE_CONFIG` apontando para o arquivo MCP filtrado da chamada.
   - Custo e tokens são **somados** de todos os eventos `step_finish` emitidos (não é usado máximo nem um total final). Se o `step_finish` final não for emitido, o total fica parcial.
   - O provider/OpenCode pode reportar custo `0` (assinatura, promoção ou preço ausente); o AIW copia esse `0` fielmente.
   - `engines.opencode.pricing.<modelo>.input_per_mtok/output_per_mtok` é **opt-in** e só se aplica quando o custo reportado é exatamente `0`, com a fórmula `(input/1e6)*input_per_mtok + (output/1e6)*output_per_mtok`. Custo reportado `> 0` é preservado.

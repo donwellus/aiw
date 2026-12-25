@@ -1,6 +1,6 @@
 # ADR 005 — Intake com DoR e gates policy-based
 
-- Status: aceito
+- Status: aceito (contrato de escopo complementado pelo ADR 066)
 - Data: 2026-11-17
 
 ## Contexto

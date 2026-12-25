@@ -46,12 +46,13 @@ func TestInstallCreatesAgentAndConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := mustFile(t, result, install.FileAgent)
+	research := mustFile(t, result, install.FileResearchAgent)
 	instructions := mustFile(t, result, install.FileInstructions)
 	config := mustFile(t, result, install.FileConfig)
-	if !agent.Changed || !instructions.Changed || !config.Changed {
+	if !agent.Changed || !research.Changed || !instructions.Changed || !config.Changed {
 		t.Fatalf("result = %+v", result)
 	}
-	if agent.Label != "agente" || instructions.Label != "instruções" || config.Label != "config" {
+	if agent.Label != "agente" || research.Label != "agente de pesquisa" || instructions.Label != "instruções" || config.Label != "config" {
 		t.Fatalf("rótulos inesperados: %+v", result.Files)
 	}
 	if result.AlreadyCurrent {
@@ -72,6 +73,16 @@ func TestInstallCreatesAgentAndConfig(t *testing.T) {
 	}
 	if !strings.Contains(string(agentData), "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatal("marcador de versão ausente")
+	}
+	researchData, err := os.ReadFile(research.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(researchData, researchAgentTemplate) {
+		t.Fatal("agente de pesquisa instalado diverge do template")
+	}
+	if !strings.Contains(string(researchData), "<!-- aiw-research: v"+ResearchVersion+" -->") {
+		t.Fatal("marcador de versão do agente de pesquisa ausente")
 	}
 	instructionsData, err := os.ReadFile(instructions.Path)
 	if err != nil {
@@ -107,6 +118,12 @@ func TestInstallCreatesAgentAndConfig(t *testing.T) {
 	if status.ExpectedVersion != CoordinatorVersion {
 		t.Fatalf("ExpectedVersion = %q", status.ExpectedVersion)
 	}
+	if !status.Research.Installed || !status.Research.Current || status.Research.Version != ResearchVersion {
+		t.Fatalf("research status = %+v", status.Research)
+	}
+	if status.Research.ExpectedVersion != ResearchVersion || status.Research.Path != filepath.Join(root, ".opencode", "agents", "aiw-research.md") {
+		t.Fatalf("research status = %+v", status.Research)
+	}
 }
 
 func TestInspectMissing(t *testing.T) {
@@ -123,6 +140,12 @@ func TestInspectMissing(t *testing.T) {
 	}
 	if status.Path != filepath.Join(root, ".opencode", "agents", "aiw-coordinator.md") {
 		t.Fatalf("Path = %q", status.Path)
+	}
+	if status.Research.Installed || status.Research.Current {
+		t.Fatalf("research status = %+v", status.Research)
+	}
+	if status.Research.ExpectedVersion != ResearchVersion || status.Research.Path != filepath.Join(root, ".opencode", "agents", "aiw-research.md") {
+		t.Fatalf("research status = %+v", status.Research)
 	}
 }
 
@@ -217,6 +240,9 @@ func TestInstallGlobalUsesHomeConfig(t *testing.T) {
 	if agent := mustFile(t, result, install.FileAgent); agent.Path != filepath.Join(wantBase, "agents", "aiw-coordinator.md") {
 		t.Fatalf("agent = %s", agent.Path)
 	}
+	if research := mustFile(t, result, install.FileResearchAgent); research.Path != filepath.Join(wantBase, "agents", "aiw-research.md") {
+		t.Fatalf("research agent = %s", research.Path)
+	}
 	config := mustFile(t, result, install.FileConfig)
 	if config.Path != filepath.Join(wantBase, "opencode.jsonc") {
 		t.Fatalf("config = %s", config.Path)
@@ -263,7 +289,7 @@ func TestInstallPreservesExistingInstructionsWithoutForce(t *testing.T) {
 	}
 }
 
-func TestInstallOnlyCreatesCoordinatorAgent(t *testing.T) {
+func TestInstallCreatesCoordinatorAndResearchAgents(t *testing.T) {
 	root := t.TempDir()
 	if _, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"}); err != nil {
 		t.Fatal(err)
@@ -272,12 +298,52 @@ func TestInstallOnlyCreatesCoordinatorAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "aiw-coordinator.md" {
-		t.Fatalf("agents = %v", entries)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	want := []string{"aiw-coordinator.md", "aiw-research.md"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("agents = %v, esperado %v", names, want)
 	}
 	instructions := filepath.Join(root, ".opencode", "aiw-agents.md")
 	if _, err := os.Stat(instructions); err != nil {
 		t.Fatalf("aiw-agents.md ausente fora de agents/: %v", err)
+	}
+}
+
+func TestInstallDoesNotOverwriteCustomResearchAgentWithoutForce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".opencode", "agents", "aiw-research.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("custom"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw"})
+	if err == nil {
+		t.Fatal("instalação deveria falhar sem --force")
+	}
+	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("erro sem path/--force: %v", err)
+	}
+	status, inspectErr := (Target{}).Inspect(context.Background(), root, install.Options{})
+	if inspectErr != nil {
+		t.Fatal(inspectErr)
+	}
+	if !status.Research.Installed || status.Research.Current || status.Research.Version != "" {
+		t.Fatalf("research status = %+v", status.Research)
+	}
+	if _, err := (Target{}).Install(context.Background(), root, install.Options{Binary: "aiw", Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, researchAgentTemplate) {
+		t.Fatal("agente de pesquisa customizado não foi substituído com --force")
 	}
 }
 
@@ -288,7 +354,7 @@ func TestInstallIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for _, kind := range []install.FileKind{install.FileAgent, install.FileInstructions, install.FileConfig} {
+	for _, kind := range []install.FileKind{install.FileAgent, install.FileResearchAgent, install.FileInstructions, install.FileConfig} {
 		file := mustFile(t, first, kind)
 		if err := os.Chtimes(file.Path, old, old); err != nil {
 			t.Fatal(err)
@@ -301,7 +367,7 @@ func TestInstallIdempotent(t *testing.T) {
 	if !second.AlreadyCurrent {
 		t.Fatalf("AlreadyCurrent = false: %+v", second)
 	}
-	for _, kind := range []install.FileKind{install.FileAgent, install.FileInstructions, install.FileConfig} {
+	for _, kind := range []install.FileKind{install.FileAgent, install.FileResearchAgent, install.FileInstructions, install.FileConfig} {
 		file := mustFile(t, second, kind)
 		if file.Changed || file.Preserved {
 			t.Fatalf("%s reescrito: %+v", kind, file)

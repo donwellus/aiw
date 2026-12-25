@@ -2,6 +2,7 @@
 
 - Status: aceito
 - Data: 2026-11-17
+- Estendida por: ADR 066 (MCP local e remoto configurável por engine)
 
 ## Contexto
 
@@ -9,7 +10,7 @@ O source Linear usa GraphQL para leitura e write-back determinístico. Queremos 
 
 ## Decisão
 
-1. MCP configurável **por engine** (`engines.<name>.mcp.<server>`), apenas servidores remotos com URL/headers nesta versão.
+1. MCP configurável **por engine** (`engines.<name>.mcp.<server>`), originalmente apenas servidores remotos com URL/headers; a ADR 066 estende o formato para servidores locais mantendo o contrato remoto.
 2. O `aiw` gera a configuração em `.aiw/mcp/` com permissão 0600 (gitignored):
    - Claude Code: `--mcp-config <arquivo>`, tipo `http`, e auto-allow `mcp__<server>`;
    - opencode: `OPENCODE_CONFIG=<arquivo>`, `mcp.servers.<name>` tipo `remote`, `oauth:false`, `codemode:false` e permissão `<server>_*`.
