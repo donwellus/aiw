@@ -36,6 +36,36 @@ var (
 		"conforme", "veja", "vide", "anexo", "anexado", "anexar",
 		"referência", "referencia", "imagem", "tela", "print",
 	}
+	suppressionTerms = []string{
+		// contexto meta/condicional/requisito/teste
+		"sem anexo",
+		"sem imagem",
+		"quando falta",
+		"bloqueia",
+		"bloqueio",
+		"mencionada",
+		"mencionado",
+		"detectar",
+		"detecção",
+		"critério",
+		"critérios",
+		"regra",
+		"teste",
+		"testes",
+		"suporte",
+		"marcador",
+		"waiver",
+		// negações existentes
+		"não há",
+		"nao ha",
+		"não existe",
+		"nao existe",
+		"não é",
+		"nao e",
+		"nenhum",
+		"nenhuma",
+		"sem ",
+	}
 )
 
 func MediaReferences(task *Task) []string {
@@ -114,8 +144,8 @@ func stripCode(value string) string {
 
 func hasUnnegatedPhrase(text, phrase string) bool {
 	for _, index := range phraseIndexes(text, phrase) {
-		prefix := sentencePrefix(text, index)
-		if containsAny(prefix, []string{"não há", "nao ha", "não existe", "nao existe", "não é", "nao e", "nenhum", "nenhuma", "sem "}) {
+		window := sentenceWindow(text, index, len(phrase))
+		if containsAny(window, suppressionTerms) {
 			continue
 		}
 		return true
@@ -135,14 +165,6 @@ func phraseIndexes(text, phrase string) []int {
 		indexes = append(indexes, index)
 		offset = index + len(phrase)
 	}
-}
-
-func sentencePrefix(text string, index int) string {
-	start := 0
-	if boundary := strings.LastIndexAny(text[:index], "\n.;!?"); boundary >= 0 {
-		start = boundary + 1
-	}
-	return strings.TrimSpace(text[start:index])
 }
 
 func sentenceWindow(text string, index, length int) string {
