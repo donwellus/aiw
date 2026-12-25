@@ -2224,7 +2224,6 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
 	}
-	deadline := time.Now().Add(timeout)
 	reviewer, err := p.externalReviewer(ctx, run)
 	if err != nil {
 		return err
@@ -2235,6 +2234,7 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	} else if outcome.Deferred {
 		return p.pendingForExternalOutcome(outcome, nil)
 	}
+	deadline := time.Now().Add(timeout)
 	pr := source.PullRequest{
 		ExternalID: prNumberFromURL(run.PRURL),
 		URL:        run.PRURL,
