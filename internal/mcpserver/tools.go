@@ -2111,7 +2111,7 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 			payload["branch_sync_action"] = action
 		}
 	}
-	dependsOn := []string{}
+	var dependsOn []string
 	blockedBy := []string{}
 	blockedReason := ""
 	if record, found := s.store.FindByRunID(run.ID); found {
