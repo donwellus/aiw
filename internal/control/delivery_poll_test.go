@@ -55,9 +55,10 @@ func (f *controlDeliveryFixture) seedPollRun(t *testing.T, runID string, mutate 
 
 func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 	cases := []struct {
-		name     string
-		eligible bool
-		mutate   func(*testing.T, *controlDeliveryFixture, *pipeline.RunState)
+		name      string
+		eligible  bool
+		reconcile bool
+		mutate    func(*testing.T, *controlDeliveryFixture, *pipeline.RunState)
 	}{
 		{name: "pr_review", eligible: true},
 		{name: "auto_merge_enabled", eligible: true, mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
@@ -90,10 +91,10 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 			run.Delivery.Kind = "pull_request"
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 		}},
-		{name: "pr_review_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) {
+		{name: "pr_review_manual", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) {
 			f.cfg.Delivery.Merge = "manual"
 		}},
-		{name: "manual_review_delegated", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+		{name: "manual_review_delegated", eligible: true, reconcile: true, mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 		}},
 		{name: "manual_review_auto", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
@@ -109,7 +110,7 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 			run.DeliveryMode = pipeline.DeliveryModeLocal
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 		}},
-		{name: "merge_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "manual" }},
+		{name: "merge_manual", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "manual" }},
 		{name: "merge_auto", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "auto" }},
 		{name: "needs_input", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) { run.Status = "needs_input" }},
 		{name: "needs_input_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
@@ -125,7 +126,7 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 		{name: "mode_local", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.DeliveryMode = pipeline.DeliveryModeLocal
 		}},
-		{name: "delivery_open", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+		{name: "delivery_open", eligible: true, reconcile: true, mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Delivery.Status = pipeline.DeliveryStatusOpen
 		}},
 		{name: "pause_marker", mutate: func(t *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
@@ -181,6 +182,18 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 				loaded, loadErr := pipeline.LoadRun(f.cfg, run.ID)
 				if loadErr != nil {
 					t.Fatal(loadErr)
+				}
+				if tc.reconcile {
+					if operations[0].Args["reconcile"] != "merged_pr" || isDeliveryReconcileOperation(&operations[0]) == false {
+						t.Fatalf("args = %+v; esperado reconcile=merged_pr", operations[0].Args)
+					}
+					if !loaded.Delivery.NextPollAt.IsZero() {
+						t.Fatalf("reconciliação não deveria gravar next_poll_at: %v", loaded.Delivery.NextPollAt)
+					}
+					return
+				}
+				if isDeliveryReconcileOperation(&operations[0]) {
+					t.Fatalf("passagem periódica não deveria marcar reconcile: %+v", operations[0].Args)
 				}
 				want := now.Add(f.cfg.Delivery.PollIntervalValue())
 				if !loaded.Delivery.NextPollAt.Equal(want) {
