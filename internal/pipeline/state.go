@@ -15,15 +15,20 @@ import (
 )
 
 type StageState struct {
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Engine    string    `json:"engine,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	CostUSD   float64   `json:"cost_usd,omitempty"`
-	Rounds    int       `json:"rounds,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-	EndedAt   time.Time `json:"ended_at,omitempty"`
+	Name           string    `json:"name"`
+	Status         string    `json:"status"`
+	Engine         string    `json:"engine,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Agent          string    `json:"agent,omitempty"`
+	Profile        string    `json:"profile,omitempty"`
+	MCP            []string  `json:"mcp,omitempty"`
+	MCPRestricted  bool      `json:"mcp_restricted,omitempty"`
+	MCPUnavailable []string  `json:"mcp_unavailable,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	CostUSD        float64   `json:"cost_usd,omitempty"`
+	Rounds         int       `json:"rounds,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	EndedAt        time.Time `json:"ended_at,omitempty"`
 }
 
 type ExternalReviewState struct {

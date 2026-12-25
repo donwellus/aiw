@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -100,12 +102,74 @@ func mcpNames(servers map[string]config.MCPServerConfig) []string {
 	return names
 }
 
-func writeClaudeMCP(dataDir, engineName string, ec config.EngineConfig) (string, []string, error) {
+// ActiveMCPNames devolve os nomes ordenados dos servidores MCP ativos
+// (habilitados e renderizáveis) do engine. Nunca inclui valores sensíveis.
+func ActiveMCPNames(engineName string, ec config.EngineConfig) ([]string, error) {
 	servers, err := activeMCPServers(engineName, ec)
+	if err != nil {
+		return nil, err
+	}
+	names := mcpNames(servers)
+	if names == nil {
+		return []string{}, nil
+	}
+	return names, nil
+}
+
+func selectMCPServers(engineName string, ec config.EngineConfig, restricted bool, allow []string) (map[string]config.MCPServerConfig, error) {
+	servers, err := activeMCPServers(engineName, ec)
+	if err != nil {
+		return nil, err
+	}
+	if !restricted {
+		return servers, nil
+	}
+	allowed := make(map[string]bool, len(allow))
+	for _, name := range allow {
+		trimmed := strings.TrimSpace(name)
+		if trimmed != "" {
+			allowed[trimmed] = true
+		}
+	}
+	selected := map[string]config.MCPServerConfig{}
+	for name, server := range servers {
+		if allowed[name] {
+			selected[name] = server
+		}
+	}
+	return selected, nil
+}
+
+func shortHashMCPAllowlist(allow []string) string {
+	names := make([]string, 0, len(allow))
+	seen := map[string]bool{}
+	for _, name := range allow {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		names = append(names, trimmed)
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	for _, name := range names {
+		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func writeClaudeMCP(dataDir, engineName string, ec config.EngineConfig) (string, []string, error) {
+	return writeClaudeMCPFiltered(dataDir, engineName, ec, false, nil)
+}
+
+func writeClaudeMCPFiltered(dataDir, engineName string, ec config.EngineConfig, restricted bool, allow []string) (string, []string, error) {
+	servers, err := selectMCPServers(engineName, ec, restricted, allow)
 	if err != nil {
 		return "", nil, err
 	}
-	if len(servers) == 0 {
+	if !restricted && len(servers) == 0 {
 		return "", nil, nil
 	}
 	file := claudeMCPFile{Servers: map[string]claudeMCPServer{}}
@@ -141,17 +205,26 @@ func writeClaudeMCP(dataDir, engineName string, ec config.EngineConfig) (string,
 			return "", nil, fmt.Errorf("engines.%s.mcp.%s.type: type inválido (use remote ou local)", engineName, name)
 		}
 	}
-	path, err := writeMCPFile(dataDir, engineName+"-claude.json", file)
+	name := engineName + "-claude.json"
+	if restricted {
+		name = engineName + "-claude-" + shortHashMCPAllowlist(allow) + ".json"
+	}
+	path, err := writeMCPFile(dataDir, name, file)
 	return path, mcpNames(servers), err
 }
 
 func writeOpencodeMCP(dataDir, engineName string, ec config.EngineConfig) (string, error) {
-	servers, err := activeMCPServers(engineName, ec)
+	path, _, err := writeOpencodeMCPFiltered(dataDir, engineName, ec, false, nil)
+	return path, err
+}
+
+func writeOpencodeMCPFiltered(dataDir, engineName string, ec config.EngineConfig, restricted bool, allow []string) (string, []string, error) {
+	servers, err := selectMCPServers(engineName, ec, restricted, allow)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if len(servers) == 0 {
-		return "", nil
+	if !restricted && len(servers) == 0 {
+		return "", nil, nil
 	}
 	file := opencodeMCPFile{}
 	file.MCP.Servers = map[string]opencodeMCPServer{}
@@ -159,7 +232,7 @@ func writeOpencodeMCP(dataDir, engineName string, ec config.EngineConfig) (strin
 		server := servers[name]
 		typ, err := server.ResolveType()
 		if err != nil {
-			return "", fmt.Errorf("engines.%s.mcp.%s.type: %w", engineName, name, err)
+			return "", nil, fmt.Errorf("engines.%s.mcp.%s.type: %w", engineName, name, err)
 		}
 		switch typ {
 		case "remote":
@@ -174,7 +247,7 @@ func writeOpencodeMCP(dataDir, engineName string, ec config.EngineConfig) (strin
 			}
 		case "local":
 			if len(server.Command) == 0 || strings.TrimSpace(server.Command[0]) == "" {
-				return "", fmt.Errorf("engines.%s.mcp.%s.command: servidor local exige command não vazio", engineName, name)
+				return "", nil, fmt.Errorf("engines.%s.mcp.%s.command: servidor local exige command não vazio", engineName, name)
 			}
 			file.MCP.Servers[name] = opencodeMCPServer{
 				Type:        "local",
@@ -183,7 +256,7 @@ func writeOpencodeMCP(dataDir, engineName string, ec config.EngineConfig) (strin
 				Environment: server.Environment,
 			}
 		default:
-			return "", fmt.Errorf("engines.%s.mcp.%s.type: type inválido (use remote ou local)", engineName, name)
+			return "", nil, fmt.Errorf("engines.%s.mcp.%s.type: type inválido (use remote ou local)", engineName, name)
 		}
 		file.Permissions = append(file.Permissions, opencodePermission{
 			Action:   name + "_*",
@@ -191,7 +264,12 @@ func writeOpencodeMCP(dataDir, engineName string, ec config.EngineConfig) (strin
 			Effect:   "allow",
 		})
 	}
-	return writeMCPFile(dataDir, engineName+"-opencode.json", file)
+	fileName := engineName + "-opencode.json"
+	if restricted {
+		fileName = engineName + "-opencode-" + shortHashMCPAllowlist(allow) + ".json"
+	}
+	path, err := writeMCPFile(dataDir, fileName, file)
+	return path, mcpNames(servers), err
 }
 
 func writeMCPFile(dataDir, name string, value any) (string, error) {
@@ -199,12 +277,32 @@ func writeMCPFile(dataDir, name string, value any) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return "", err
 	}
+	tmp, err := os.CreateTemp(dir, ".mcp-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("gravando config MCP: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("gravando config MCP: %w", err)
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("gravando config MCP: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("gravando config MCP: %w", err)
+	}
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+	if err := os.Rename(tmpName, path); err != nil {
 		return "", fmt.Errorf("gravando config MCP: %w", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
