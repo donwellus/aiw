@@ -212,8 +212,11 @@ func startDaemonCancelHarness(t *testing.T, root string, cfg *config.Config, sig
 		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
+			done := make(chan struct{}, 1)
+			go func() {
+				_ = cmd.Wait()
+				done <- struct{}{}
+			}()
 			select {
 			case <-done:
 			case <-time.After(3 * time.Second):
