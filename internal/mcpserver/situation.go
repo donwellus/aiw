@@ -96,6 +96,7 @@ type situationTask struct {
 	ControlQueuedPosition    int                            `json:"control_queued_position,omitempty"`
 	ControlQueuedAction      string                         `json:"control_queued_action,omitempty"`
 	ControlQueuedOperationID string                         `json:"control_queued_operation_id,omitempty"`
+	ControlQueuedPriority    int                            `json:"control_queued_priority,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -155,6 +156,7 @@ func (s *Server) toolSituation() (any, *rpcError) {
 			entry.ControlQueuedPosition = info.Position
 			entry.ControlQueuedAction = info.Action
 			entry.ControlQueuedOperationID = info.OperationID
+			entry.ControlQueuedPriority = info.Priority
 		}
 		switch task.Status {
 		case "queued":

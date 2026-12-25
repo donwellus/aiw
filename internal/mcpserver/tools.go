@@ -320,6 +320,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"all":        map[string]any{"type": "boolean", "description": "Retoma todas as runs paused/todo/waiting_network via fan-out de operações resume"},
 				"auto":       map[string]any{"type": "boolean", "description": "Aprova gates automaticamente"},
 				"budget_usd": map[string]any{"type": "number", "minimum": 0, "description": "Orçamento da execução"},
+				"priority":   map[string]any{"type": "integer", "description": "Prioridade da operação resume quando run_id é usado (maior primeiro; default 0; ignorada em all=true)"},
 			}),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
@@ -467,6 +468,16 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"operation_id": map[string]any{"type": "string"},
 			}, "operation_id"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "operation_priority",
+			"title":       "Alterar prioridade da operação",
+			"description": "Altera a prioridade de uma operação de controle ainda queued. Prioridade maior é atendida primeiro; empates mantêm a ordem FIFO (requested_at, id). Não preempta operação running e não propaga em resume all=true.",
+			"inputSchema": objectSchema(map[string]any{
+				"operation_id": map[string]any{"type": "string", "description": "ID retornado por resume ou operations"},
+				"priority":     map[string]any{"type": "integer", "description": "Prioridade inteira; maior é atendida primeiro; 0 é o default; negativos ficam abaixo do default"},
+			}, "operation_id", "priority"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true},
 		},
 		map[string]any{
 			"name":        "config_apply",
@@ -624,6 +635,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolClean(ctx, params.Arguments, true)
 	case "operation_cancel":
 		return s.toolOperationCancel(params.Arguments)
+	case "operation_priority":
+		return s.toolOperationPriority(params.Arguments)
 	case "config_get":
 		return s.toolConfigGet()
 	case "config_preview":
@@ -637,7 +650,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
 		return true
 	default:
 		return false
@@ -1609,6 +1622,7 @@ func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 		All       bool    `json:"all"`
 		Auto      bool    `json:"auto"`
 		BudgetUSD float64 `json:"budget_usd"`
+		Priority  int     `json:"priority"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -1640,7 +1654,7 @@ func (s *Server) toolResume(raw json.RawMessage) (any, *rpcError) {
 		enqueuedOp, ok, err := store.EnqueueIfIdle(action, args.RunID, map[string]any{
 			"auto":       args.Auto,
 			"budget_usd": args.BudgetUSD,
-		}, nil)
+		}, nil, args.Priority)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
@@ -1767,11 +1781,38 @@ func (s *Server) toolOperationCancel(raw json.RawMessage) (any, *rpcError) {
 	return value, nil
 }
 
+func (s *Server) toolOperationPriority(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		OperationID string `json:"operation_id"`
+		Priority    *int   `json:"priority"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if args.Priority == nil {
+		return nil, invalidParams(errors.New("priority obrigatório"))
+	}
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	operation, err := store.SetPriority(args.OperationID, *args.Priority)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(operation)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	return value, nil
+}
+
 type statusActiveTask struct {
 	report.Task
 	ControlQueuedPosition    int    `json:"control_queued_position,omitempty"`
 	ControlQueuedAction      string `json:"control_queued_action,omitempty"`
 	ControlQueuedOperationID string `json:"control_queued_operation_id,omitempty"`
+	ControlQueuedPriority    int    `json:"control_queued_priority,omitempty"`
 }
 
 func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
@@ -1789,6 +1830,7 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 				item.ControlQueuedPosition = info.Position
 				item.ControlQueuedAction = info.Action
 				item.ControlQueuedOperationID = info.OperationID
+				item.ControlQueuedPriority = info.Priority
 			}
 			active = append(active, item)
 		}
@@ -1799,14 +1841,18 @@ func (s *Server) toolStatus(ctx context.Context) (any, *rpcError) {
 		if operation.Status != control.StatusRunning && operation.Status != control.StatusQueued {
 			continue
 		}
-		controlOperations = append(controlOperations, map[string]any{
+		entry := map[string]any{
 			"id":           operation.ID,
 			"action":       operation.Action,
 			"status":       operation.Status,
 			"run_id":       operation.RunID,
 			"requested_at": operation.RequestedAt,
 			"started_at":   operation.StartedAt,
-		})
+		}
+		if operation.Priority != 0 {
+			entry["priority"] = operation.Priority
+		}
+		controlOperations = append(controlOperations, entry)
 	}
 	daemonInfo, daemonActive := control.DaemonActive(s.cfg, 15*time.Second)
 	if !daemonActive {
