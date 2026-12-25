@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -217,6 +218,64 @@ func reviewPartDigest(rawByPath map[string]string, files []string, context ...st
 		fmt.Fprintf(h, "%d:%s%d:%s\n", len(file), file, len(raw), raw)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func normalizeCheckpointPath(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	return path.Clean(filepath.ToSlash(value))
+}
+
+func checkpointFilesIntersect(entryFiles, changed []string) bool {
+	set := make(map[string]bool, len(changed))
+	for _, f := range changed {
+		if normalized := normalizeCheckpointPath(f); normalized != "" && normalized != "." {
+			set[normalized] = true
+		}
+	}
+	if len(set) == 0 {
+		return false
+	}
+	for _, f := range entryFiles {
+		if normalized := normalizeCheckpointPath(f); normalized != "" && set[normalized] {
+			return true
+		}
+	}
+	return false
+}
+
+// invalidateReviewCheckpointsAfterAbsorption remove entradas cujos arquivos
+// intersectam changed, mantendo as demais. Não altera ReviewProgress.
+func (p *Pipeline) invalidateReviewCheckpointsAfterAbsorption(run *RunState, changed []string) (int, int, error) {
+	store := p.loadReviewCheckpoints(run)
+	keptEntries := make([]reviewCheckpoint, 0, len(store.Entries))
+	removed := 0
+	for _, entry := range store.Entries {
+		if checkpointFilesIntersect(entry.Files, changed) {
+			removed++
+			continue
+		}
+		keptEntries = append(keptEntries, entry)
+	}
+	kept := len(keptEntries)
+	store.Entries = keptEntries
+	if kept > 0 {
+		if err := p.saveReviewCheckpoints(run, store); err != nil {
+			return removed, kept, err
+		}
+		return removed, kept, nil
+	}
+	if err := os.Remove(reviewCheckpointsPath(run)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return removed, kept, err
+	}
+	mirrorPath := filepath.Join(p.runDir(run), ReviewCheckpointsFile)
+	if err := os.Remove(mirrorPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return removed, kept, err
+	}
+	delete(run.Artifacts, ReviewCheckpointsFile)
+	return removed, kept, nil
 }
 
 func sortedCopy(values []string) []string {

@@ -62,6 +62,7 @@ type Task struct {
 	Stage            string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
 	Delivery         string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
 	BaseSync         *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	ExternalSync     *pipeline.ExternalSyncState    `json:"external_sync,omitempty" yaml:"external_sync,omitempty"`
 	BranchSync       *pipeline.BranchSyncState      `json:"branch_sync,omitempty" yaml:"branch_sync,omitempty"`
 	BranchSyncAction string                         `json:"branch_sync_action,omitempty" yaml:"branch_sync_action,omitempty"`
 	BaseUpdate       *pipeline.BaseUpdateState      `json:"base_update,omitempty" yaml:"base_update,omitempty"`
@@ -351,6 +352,7 @@ func applyRun(row *Task, run *pipeline.RunState) {
 		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}
 	row.BaseSync = run.BaseSync
+	row.ExternalSync = run.ExternalSync
 	row.BaseUpdate = run.BaseUpdate
 	row.BranchSync = run.BranchSync
 	if run.BranchSync != nil {

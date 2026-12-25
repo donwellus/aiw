@@ -918,6 +918,26 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   junto com a passagem periódica. Após a conclusão, `aiw_situation`/`aiw_status`
   mostram `status=succeeded`, `delivery` `merged` e `delivery_next_poll_at`
   limpo, sem consultar o GitHub na leitura.
+- Absorção de commits externos na branch do PR: `run_show`/`situation` expõem
+  `external_sync` (`status`, `strategy`, `old_head`, `new_head`, `remote_head`,
+  `reason_code`, `reason`, `attempts`, `files`, `conflict_files`,
+  `tests_invalidated`), e em `situation` o `reason` do `external_sync` tem
+  precedência nos estados `deferred`/`paused`/`failed` sem nova consulta ao
+  GitHub. O head externo é absorvido por fast-forward ou merge `--no-ff` sem
+  force/rebase (merge da base só é descartado com o trailer
+  `AIW-Base-Merge: base=<sha>`), invalidando testes/checkpoints afetados e
+  rodando um rerun único antes de publicar por push normal o head absorvido;
+  `Ready`/auto-merge/merge só avançam com o head publicado refletido em
+  `status.HeadRefOid`. Worktree sujo adia com `deferred`/`dirty_worktree`
+  (eventos `external.sync.deferred`/`detected`); `PollDelivery` retorna
+  `checks_pending` mantendo a elegibilidade, enquanto `MergePR` e `Resume` fora
+  de `deliver` retornam `ErrDeliveryPending`. Head mutável tem limite de 5
+  heads distintos por ciclo: o 6º pausa com `head_changed_limit` (`attempts`).
+  Quando a base já está contida no head real do PR (`status.HeadRefOid`),
+  `update-branch` e espera artificial são suprimidos com `ci.refresh.skipped`
+  `reason="base_already_in_branch"`; CI verde do head externo publicado é
+  reaproveitado. Eventos `external.sync.*` incluem `provider:"github"` e
+  `strategy`.
 - `delivery.merge: delegated` é inerte em `delivery.mode: local|none`; exige
   GitHub, `Allow auto-merge` no repositório e branch protection/ruleset com
   required reviews na branch base. `aiw doctor` avisa quando esses requisitos
