@@ -164,6 +164,42 @@ type BranchSyncState struct {
 	ConflictFiles []string  `json:"conflict_files,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+
+	// Registro durável da última tentativa (gate por par de commits e retry).
+	Stage                string    `json:"stage,omitempty"`
+	FailureKind          string    `json:"failure_kind,omitempty"`
+	Attempts             int       `json:"attempts,omitempty"`
+	NextRetryAt          time.Time `json:"next_retry_at,omitempty"`
+	ExpectedAction       string    `json:"expected_action,omitempty"`
+	SkipNotified         bool      `json:"skip_notified,omitempty"`
+	ManualRetryRequested bool      `json:"manual_retry_requested,omitempty"`
+
+	// Resolução de merge preservada em ref git dedicada.
+	ResolutionCommit   string `json:"resolution_commit,omitempty"`
+	ResolutionFromHead string `json:"resolution_from_head,omitempty"`
+	ResolutionToCommit string `json:"resolution_to_commit,omitempty"`
+	ResolutionStrategy string `json:"resolution_strategy,omitempty"`
+	ResolutionBaseRef  string `json:"resolution_base_ref,omitempty"`
+}
+
+type BaseUpdateAttempt struct {
+	Head string `json:"head"`
+	Base string `json:"base"`
+}
+
+// BaseUpdateState persiste a última avaliação de delivery.base_update na run.
+type BaseUpdateState struct {
+	Behind            bool                `json:"behind"`
+	BaseKind          string              `json:"base_kind,omitempty"`
+	Policy            string              `json:"policy,omitempty"`
+	Status            string              `json:"status,omitempty"`
+	Reason            string              `json:"reason,omitempty"`
+	NextCondition     string              `json:"next_condition,omitempty"`
+	ApprovalDismissed bool                `json:"approval_dismissed"`
+	Head              string              `json:"head,omitempty"`
+	Base              string              `json:"base,omitempty"`
+	Attempted         []BaseUpdateAttempt `json:"attempted,omitempty"`
+	UpdatedAt         time.Time           `json:"updated_at,omitempty"`
 }
 
 type DeliveryState struct {
@@ -201,6 +237,43 @@ type NetworkState struct {
 type StackParentState struct {
 	TaskID string `json:"task_id"`
 	RunID  string `json:"run_id"`
+}
+
+const (
+	ScopeBounded       = "BOUNDED"
+	ScopeArchitectural = "ARCHITECTURAL"
+
+	ScopeModeClassify = "classify"
+	ScopeModeShortcut = "shortcut"
+
+	ScopeOriginIntake        = "intake"
+	ScopeOriginFallback      = "fallback"
+	ScopeOriginLabel         = "label"
+	ScopeOriginPlan          = "plan"
+	ScopeOriginPlanValidator = "plan-validator"
+	ScopeOriginHuman         = "human"
+)
+
+// ScopeState registra a classificação de escopo da tarefa no intake e
+// eventual promoção única para ARCHITECTURAL. Todos os campos são opcionais
+// para manter run.json antigos carregáveis.
+type ScopeState struct {
+	Class     string `json:"class,omitempty" yaml:"class,omitempty"`
+	Reason    string `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Origin    string `json:"origin,omitempty" yaml:"origin,omitempty"`
+	Mode      string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Escalated bool   `json:"escalated,omitempty" yaml:"escalated,omitempty"`
+}
+
+// ScopeShortcutActive indica se o caminho curto da BOUNDED está ativo no
+// estado persistido. Runs legadas (Scope nil), ARCHITECTURAL, classify ou já
+// escaladas seguem o caminho completo.
+func ScopeShortcutActive(run *RunState) bool {
+	return run != nil &&
+		run.Scope != nil &&
+		run.Scope.Mode == ScopeModeShortcut &&
+		run.Scope.Class == ScopeBounded &&
+		!run.Scope.Escalated
 }
 
 const (
@@ -247,6 +320,7 @@ type RunState struct {
 	PRJSONRetry         *PRJSONRetryState    `json:"pr_json_retry,omitempty"`
 	BaseSync            *BaseSyncState       `json:"base_sync,omitempty"`
 	BranchSync          *BranchSyncState     `json:"branch_sync,omitempty"`
+	BaseUpdate          *BaseUpdateState     `json:"base_update,omitempty"`
 	Delivery            *DeliveryState       `json:"delivery,omitempty"`
 	DeliverySize        *DeliverySizeState   `json:"delivery_size,omitempty"`
 	ExternalReview      *ExternalReviewState `json:"external_review,omitempty"`
@@ -256,6 +330,7 @@ type RunState struct {
 	Conflict            *ConflictState       `json:"conflict,omitempty"`
 	Guidance            *GuidanceState       `json:"guidance,omitempty"`
 	Network             *NetworkState        `json:"network,omitempty"`
+	Scope               *ScopeState          `json:"scope,omitempty"`
 	StackParent         *StackParentState    `json:"stack_parent,omitempty"`
 	Stacked             bool                 `json:"stacked,omitempty"`
 	StackRetargetBase   string               `json:"stack_retarget_base,omitempty"`

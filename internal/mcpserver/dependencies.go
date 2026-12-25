@@ -91,6 +91,14 @@ func applyDependencyResult(current state.TaskRecord, result dependency.Result, d
 			record.BlockedBy = nil
 			record.BlockedReason = ""
 		}
+	case "paused":
+		if result.Blocked {
+			record.BlockedBy = append([]string(nil), result.BlockedBy...)
+			record.BlockedReason = result.Reason
+		} else {
+			record.BlockedBy = nil
+			record.BlockedReason = ""
+		}
 	}
 	return record
 }

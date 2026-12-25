@@ -88,8 +88,8 @@ flowchart TB
 
 ## Pipeline
 
-0. **intake** → `intake.md`/`questions.md` + DoR + política (auto, `needs_input` ou humano)
-1. **requirements** → `spec.md` + validador automático (`spec-review.md`) + gate
+0. **intake** → `intake.md`/`questions.md` + DoR + política (auto, `needs_input` ou humano) + classificação de escopo (`BOUNDED`/`ARCHITECTURAL`)
+1. **requirements** → `spec.md` + validador automático (`spec-review.md`) + gate (no atalho `BOUNDED` de `intake.scope_mode: shortcut`, `spec.md` é derivado do intake sem engine/validador de spec)
 2. **architect** → `plan.md` + validador automático (`plan-review.md`) + gate
 3. **implement** → alterações no worktree isolado
 4. **test** → `test.log` com os comandos reais do projeto
@@ -114,6 +114,9 @@ processo e é imutável; alterações exigem restart do processo.
   `conflict-correct`, `external-correct`, `pr`, `eval-judge`.
 - Prompts de estágio usam `prompts.Data`; `eval-judge` usa `prompts.JudgeData`.
   O prompt `pr` recebe também `RunID`, `Branch` e `PRPath`.
+- Escopo: o intake emite `SCOPE`/`SCOPE_REASON`; `architect` e `plan-validator`
+  recebem `ScopeClass`, `ScopeReason` e `ScopeShortcut` e podem pedir subida
+  única com `SCOPE_ESCALATE: <motivo>`.
 - `.md` fora da allowlist é ignorado com warning; não há varredura recursiva.
 - Cada render grava `prompt.selected` em `events.jsonl` apenas com `prompt`,
   `source`, `path` e `sha256` (sem o conteúdo renderizado).
@@ -217,7 +220,7 @@ aiw status                    # tarefas em andamento/abertas (inclui failed e bl
 - `aiw list` sem `--all` é a fila de entrada; `doing/`, `done/` e `failed/` ficam fora.
 - `--all` (fonte `folder`) mostra tudo com colunas `STATUS` e `LOCAL`.
 - Status vem do estado por tarefa; localização (`inbox/doing/done/failed`) serve de fallback para tarefas antigas sem registro.
-- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input/blocked/failed; quando há `base_branch` ou `stack_parent` nas runs ativas, as colunas opcionais `BASE` e `PAI` (task/run do pai) aparecem se couberem na largura; para `blocked`/`needs_input` o motivo (`blocked_reason`/erro da run) aparece na coluna opcional `ERRO`; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `failed` permanece visível até resume/rerun, cancel ou `close_issue`, **sem auto-retry**. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados; quando há `run.Error`, a coluna opcional `ERRO` mostra o erro da run se a largura permitir. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`. No estágio `review`, a coluna `ESTÁGIO` mostra rodada, parte e passo no formato `review#<rodada>:<parte>/<total>` (ex.: `review#1:3/7`), `review#<rodada>:fixing` durante a correção e `review#<rodada>:testing` nos testes; runs antigas sem parte/total aparecem como `review#<rodada>`. `aiw status <run-id>` detalha uma execução.
+- `aiw status` é o resumo vivo de running/queued/paused/needs_approval/needs_input/blocked/failed; quando há `base_branch` ou `stack_parent` nas runs ativas, as colunas opcionais `BASE` e `PAI` (task/run do pai) aparecem se couberem na largura; para `blocked`/`needs_input` o motivo (`blocked_reason`/erro da run) aparece na coluna opcional `ERRO`; deduplica pelo registro mais recente por ID (registros antigos de aliases não aparecem). `failed` permanece visível até resume/rerun, cancel ou `close_issue`, **sem auto-retry**. Quando há tasks ativas com dependências e a largura permite, a coluna `DEPS` mostra todos os `depends_on` declarados; quando há `run.Error`, a coluna opcional `ERRO` mostra o erro da run se a largura permitir. Subestados de delivery aparecem compactados no estágio, como `deliver:waiting_ci`. No estágio `review`, a coluna `ESTÁGIO` mostra rodada, parte e passo no formato `review#<rodada>:<parte>/<total>` (ex.: `review#1:3/7`), `review#<rodada>:fixing` durante a correção e `review#<rodada>:testing` nos testes; runs antigas sem parte/total aparecem como `review#<rodada>`. `aiw status <run-id>` detalha uma execução, incluindo `branch_sync`/ação esperada quando um sync de branch falhou.
 - Sem id, a célula `STATUS` recebe `¹`–`⁹` conforme a posição **global** da primeira operação `queued` da run na fila de controle e `*` para posição ≥10 ou indisponível; a numeração reflete a fila real, então pode começar em `²` ou ter lacunas quando há operações de runs fora da tabela ou sem run. A legenda `¹²³ = posição na fila de controle; * = enfileirada (posição indisponível)` só aparece quando alguma linha recebeu sufixo. Operações `running` não entram na numeração.
 - Tarefas na fila do `work`/daemon aparecem como `queued` e sobrevivem a um restart: o próximo ciclo as reencontra e processa.
 - `aiw runs` mostra só a run atual de cada tarefa; tarefas queued/todo não exibem a run cancelada antiga como atual. `aiw runs --all` inclui tentativas antigas e marca `SUPERSEDIDA POR`.
@@ -446,6 +449,16 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   mergeia nem arma auto-merge do PR empilhado em nenhum `delivery.merge`;
   conflitos de propagação param em `needs_input` com `base_sync=conflict`, sem
   push parcial.
+- No sync de pilha, o sweep usa **gate por par de commits** (`from_head` da run
+  e `to_commit` da base): falha de teste mantém a run `paused` com
+  `branch_sync.status=failed`, `stage`, `last_error` e ação esperada, e não
+  repete a tentativa para o mesmo par; um commit novo na base ou na branch da
+  run (ou pedido explícito `sync_branch`/`resume`) libera nova tentativa. A
+  resolução de conflito já paga é preservada e reutilizada no mesmo par sem
+  chamar o engine de novo (ADR 066). Falhas transitórias de rede/fetch/push
+  usam backoff crescente e o limite `network.max_retries`; o pulo emite
+  `branch.sync.skipped` uma única vez por par. Nenhum caminho de falha faz push
+  parcial.
 - Antes de retomar runs pré-implementação, o AIW verifica se o worktree contém
   a base atual. Se estiver atrasado, faz fetch/merge da base, registra
   `base_sync` e continua sem intervenção humana. Conflitos em requisitos,
@@ -486,7 +499,9 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   `aiw_refine` exige o `preview_id` retornado; feedback ou estado alterados
   invalidam o preview.
 - `aiw_refine` refina run pausada em gate com `target=intake|spec|plan`:
-  `spec` regenera spec e plano; `plan` regenera só o plano.
+  `spec` regenera spec e plano (em run `BOUNDED` no atalho, promove o escopo
+  para `ARCHITECTURAL` com origem `human` e refaz o caminho completo); `plan`
+  regenera só o plano.
 - `resume` retorna um `operation_id`; o daemon executa em background para o
   coordenador continuar disponível.
 - `needs_input`: o coordenador lê as perguntas com `aiw_questions`, publica a
@@ -567,6 +582,7 @@ implement → test → review
 - Com `max_fix_rounds` atingido e feedback novo (fora de `pending_decision`), a passagem executa uma triagem/resposta no mesmo corretor, acrescida da instrução para não editar código, não rodar testes, não commitar e não fazer push: `NO_ACTION`/`CONFLICT`/`NEEDS_CLARIFICATION` respondem sem consumir rodada e `FIXED` grava `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem feedback novo, a passagem periódica é curto-circuitada e `resume`/`aiw merge` mantêm o caminho de limite sem engine.
 - Os itens de feedback aguardando decisão humana da run ficam em `run.external_review.pending_decision` (visível em `run_show`) e em `external_review_pending` (visível em `situation`); a contagem é `len(...)`. O valor é o retrato da última passagem do pipeline, atualizado no próximo `resume`/poll — `situation` não consulta o GitHub. Com itens nessa lista e sem feedback novo, a passagem periódica termina pendente com o motivo `feedback externo aguardando decisão humana`, sem chamar a engine, gastar rodada nem repetir resposta. Para liberar: responda no PR, resolva a thread, rode `resume` ou faça o merge no host. Review formal e comentário de topo não têm thread: descarte o review ou apague o comentário. Com `max_fix_rounds` atingido e sem feedback novo, `resume` não reanalisa; com feedback novo, faz triagem. Se a publicação da mensagem falhar, a passagem periódica não tenta de novo.
 - No resume/MergePR, o CI é classificado por freshness (`fresh`, `in_progress`, `stale`, `transient`, `real_failure`) usando o SHA efetivamente testado por check e a base da branch. `delivery.resume_policy` (`off`, `wait`, `rerun`, `refresh`; default `refresh`) decide a ação: `rerun` reexecuta falhas transitórias e `refresh` empurra a branch ou usa `gh pr update-branch`; ambos no máximo uma vez por SHA. `real_failure` nunca dispara refresh/rerun. A entrega inicial ignora a matriz.
+- Atualização da branch quando a base avança: `delivery.base_update.default_branch` governa runs de base principal e `delivery.base_update.stacked` governa a absorção de commits de um pai de PR empilhado ainda aberto. Valores: `wait` (não atualiza; registra branch atrasada com `reason=wait_policy`/`next_condition=policy_change`), `on_advance` (atualiza na passagem seguinte) e `when_approved` (só com `reviewDecision=APPROVED` e sem feedback externo pendente; após push, perda de aprovação grava `approval_dismissed` e evento `base.update.approval_dismissed`). A presença é por chave: ausência, `null` ou `base_update: {}` mantêm o legado daquele tipo (`resume_policy` para base principal e sweep ADR 060 para empilhado); valor presente inválido (inclusive vazio) é erro com o caminho completo. Quando a chave está definida, a atualização usa o caminho completo do `sync_branch` — fetch + merge `--no-ff` no worktree, resolução de conflito existente, `test_commands` locais obrigatórios sempre que o head muda (mesmo diff aparentemente não relacionado; sem comandos configurados não falha) e push sem force após `checkPushPins` — sob lock global do repositório e serialização da run. `resume_policy: refresh` sem `base_update` preserva o legado (`Refresh`/`LastRefreshSHA`/`gh pr update-branch`, sem merge/testes locais); com a chave definida, `refresh` continua tratando check de outro head e `rerun`, mas não dispara `Refresh`/`update-branch`/push para base atrasada. `wait`/`when_approved`/trava de operação/worktree/lock não consomem deduplicação; falha de execução (testes, conflito, merge, pins ou push) consome a combinação `(head, base)` em `base_update.attempted` e pausa sem push, emitindo `base.update.rejected`; a mesma combinação não repete até head ou base mudarem (`combination_attempted`). `base_update` é persistido em `run.json` (`behind`, `base_kind`, `policy`, `status`, `reason`, `next_condition`, `approval_dismissed`, `head`, `base`, `attempted`, `updated_at`), exposto em `run_show` e `situation` (sem consultar GitHub), com eventos `base.update.applied|deferred|rejected|approval_dismissed`. A detecção de atraso usa ancestralidade (`merge-base --is-ancestor`): branch que já contém a base não é stale por "base avançou"; contenção não verificável mantém a classificação conservadora e adia `base_unverifiable` no novo caminho. No empilhamento, `stacked: wait` adia apenas commits novos do pai aberto; quando o pai mergeia ou fecha, o retarget/sync obrigatório do ADR 060 executa independentemente da política.
 - Head do PR que muda por push externo ou `update-branch` é reconciliado (`ci.head.external`) e reavaliado, sem esperar até o timeout; pushes do próprio AIW são tratados como lag até o PR convergir.
 - PR já `MERGED` conclui o resume mesmo sem worktree (`reason=worktree_missing_pr_merged`), com write-back; PR `OPEN`/`CLOSED` sem worktree retorna erro claro, sem tentar merge.
 - Após implementação, a base é sincronizada também em `implement/test/review/deliver`; em `deliver` o resultado é refletido no PR via push ou `update-branch`, gerando novo CI. Worktree sujo apenas registra `base.sync.skipped` e o `deliver` sincroniza após o commit.
@@ -748,7 +764,8 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 ### Intake e gates automáticos
 
 - **DoR**: descrição mínima, critérios de aceite (do source ou propostos no intake) e perguntas abertas.
-- O agente de intake grava `intake.md` com “Decisões assumidas” e “Perguntas bloqueantes” e termina com `DECISION: READY|NEEDS_INPUT` e `RISK: LOW|MEDIUM|HIGH`.
+- O agente de intake grava `intake.md` com “Decisões assumidas” e “Perguntas bloqueantes” e termina com `DECISION: READY|NEEDS_INPUT`, `RISK: LOW|MEDIUM|HIGH`, `SCOPE: BOUNDED|ARCHITECTURAL` e `SCOPE_REASON: <motivo>`.
+- **Classificação de escopo** (`intake.scope_mode`, default `off`): `off` mantém o fluxo legado sem classificar; `classify` persiste classe/motivo/origem em `run.scope` e emite `scope.classified`; `shortcut` faz o mesmo e, para `BOUNDED` sem risco/label `aiw:architectural`, monta `spec.md` deterministicamente a partir do intake sem chamar engine de `requirements` nem `spec-validator` (anexos e gate `spec` continuam). O caminho é monotônico: `aiw:architectural`, `RISK: HIGH`, `risk_labels` ou `SCOPE` ausente/inválido forçam `ARCHITECTURAL`. `plan.md`/`plan-review.md` podem pedir subida única com `SCOPE_ESCALATE: <motivo>`; `aiw_refine` com `target=spec` em run `BOUNDED` também promove para `ARCHITECTURAL` (origem `human`). Ver [ADR 066](docs/adr/066-classificacao-escopo-intake.md).
 - `DECISION: READY` significa que o agente tem contexto suficiente e segue com as decisões assumidas; só `NEEDS_INPUT` cria `questions.md` e para para o humano.
 - **Política**: `needs_input` para tarefa incompleta; risco alto ou labels como `risk:high`, `security`, `db-migration` escalam para humano; caso contrário segue automático.
 - `needs_input` não é falha: a tarefa fica no inbox, o claim é liberado e o estado aparece em `aiw list --status needs_input`. Só use quando a decisão depender do humano; decisões que o agente consegue resolver viram “Decisões assumidas”.
@@ -775,6 +792,86 @@ vence quando ambos existem). `delivery.pr` é legado e só deriva `delivery.mode
 quando `mode` está ausente (`true`→`pr`, `false`→`local`); modo explícito
 vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 `warn config:`.
+
+### Variáveis de ambiente para testes e engines (`env_file`)
+
+`env_file` é um campo opcional de topo do `.aiw/config.yaml` que fixa por
+projeto as variáveis repassadas aos comandos de `codebase.test_commands` e às
+engines (em runs novas, retomadas e operações de controle). O caminho é relativo
+à raiz do projeto (`cfg.Root`); caminho absoluto ou que escape da raiz (ex.:
+`../fora`) é erro de config. `${VAR}` no valor continua sendo expandido pelo
+carregamento do YAML antes da resolução contra a raiz. Sem `env_file` o
+comportamento é idêntico ao anterior (o ambiente é apenas herdado).
+
+```yaml
+# .aiw/config.yaml
+env_file: .aiw/env
+```
+
+Exemplo de `.aiw/env` (arquivo ignorado pelo git e com permissão `0600`):
+
+```text
+# comentário de linha inteira
+DATABASE_URL=postgres://user:pass@localhost:5432/db_test
+SESSION_SECRET=valor com espaços, =, 'aspas' e $ sem expansão
+FLAG=1
+FLAG=2   # a última ocorrência vence; este comentário faz parte do valor
+```
+
+Formato aceito (parser próprio, sem shell):
+
+- leitura linha a linha, aceitando `\n` e `\r\n`; a última linha sem `\n` vale;
+- linhas vazias ou só com espaços são ignoradas;
+- comentários apenas de linha inteira: o primeiro caractere não branco é `#`
+  (não há comentário inline: `#` no meio do valor faz parte do valor);
+- cada linha válida tem `CHAVE=valor`: a chave é aparada e precisa casar com
+  `[A-Za-z_][A-Za-z0-9_]*`;
+- o valor é tudo após o primeiro `=`, preservado literalmente, inclusive
+  espaços à esquerda/direita, `=`, aspas simples/duplas, `$`, `#` e `\"`; não há
+  remoção de aspas, escapes, expansão de variáveis, `export`, shell,
+  interpolação nem multilinha;
+- chave duplicada: a última ocorrência vence;
+- linha sem `=` ou chave inválida invalida o arquivo; erros apontam arquivo,
+  linha e, quando disponível, o nome da chave — nunca o valor ou a linha crua.
+
+Precedência e propagação:
+
+- o arquivo sobrescreve variáveis de mesmo nome herdadas do processo do
+  daemon; variáveis herdadas não citadas continuam disponíveis; o ambiente final
+  é deduplicado (sem chaves duplicadas);
+- o arquivo é lido uma vez no início de cada execução (run nova, `resume`,
+  operação de controle que chama engine/testes), gerando um snapshot imutável
+  em memória para todas as engines/testes daquela execução; o snapshot não é
+  gravado em `run.json` nem em artefatos;
+- editar o arquivo durante uma execução não altera os valores em andamento; a
+  execução seguinte relê o arquivo e usa os novos valores sem reiniciar o
+  daemon; `resume` relê do zero;
+- falhas: `aiw daemon`, `aiw daemon start` e `aiw daemon restart` validam
+  existência e sintaxe antes de subir (no restart, antes de derrubar o daemon
+  antigo, que permanece vivo); em runtime, a run fica `paused` com o motivo e
+  nenhuma engine/teste é chamado e nenhum contador/rodada é consumido; em
+  operação de controle a operação falha com erro claro e a run alvo fica
+  `paused`.
+
+Privacidade e observabilidade:
+
+- logs, eventos (`events.jsonl`), `run.json`, artefatos, erros, saída do
+  `aiw doctor` e telemetria nunca contêm os valores do arquivo;
+- no sucesso, log/evento (`env_file.loaded`) registram apenas o caminho relativo
+  e a lista ordenada dos **nomes** das variáveis; no erro (`env_file.error`)
+  apenas caminho, linha/chave quando segura e a mensagem;
+
+`aiw doctor` valida, quando `env_file` está configurado: arquivo existente,
+sintaxe válida, não rastreado pelo git, ignorado pelo git (quando a raiz está
+em repositório git) e permissão sem bits de leitura para grupo/outros
+(`mode & 0o044 != 0`), recomendando `0600`. Corrija com `chmod 600 .aiw/env` e
+adicionando `.aiw/env` ao `.gitignore`. Sem `env_file`, o check não imprime nada.
+
+> **Aviso:** o agente e os processos filhos conseguem ler os valores do
+> `env_file`. Ele não é um cofre de segredos: use apenas para variáveis de
+> teste/desenvolvimento, nunca para segredo de produção. O `aiw` não registra os
+> valores, mas comandos de teste/engines podem imprimir o que quiserem no
+> próprio log; evite imprimir segredos nesses comandos.
 
 ### Codebase (resolução, remote e base)
 
@@ -973,6 +1070,9 @@ delivery:
   resolve_conflicts: auto      # auto | off
   conflict_max_rounds: 2
   resume_policy: refresh       # off | wait | rerun | refresh (só no resume)
+  base_update:
+    default_branch: when_approved  # wait | on_advance | when_approved; ausente = legado
+    stacked: on_advance            # wait | on_advance | when_approved; ausente = sweep ADR 060
   poll_interval: 5m            # 0 desliga; default 5m; passagem de manual e delegated
   max_added_lines: 1000        # default; 0 desativa; negativo inválido
   reviewers: []                # lista de logins de usuários ou auto; times são rejeitados
@@ -1006,7 +1106,10 @@ workspace:
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]
   min_description_chars: 10
+  scope_mode: off             # off|classify|shortcut; inválido cai em off com warning
 ```
+
+A classificação de escopo aparece em `run_show` (`run.scope`), em `situation` (`scope` na task), no relatório (coluna/JSON/YAML quando houver escopo) e nos eventos `scope.classified`, `scope.shortcut` e `scope.escalated`. Runs antigas sem `scope` e o modo `off` mantêm a saída atual.
 
 Precedência de engine: `--engine` > `stages.<estágio>.engine` > `defaults.engine`.
 
@@ -1091,7 +1194,7 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   valor explícito normalizado em trim/minúsculas e o valor novo após `apply`);
   valores fora de `done|pr_open|pr_approved` são rejeitados no load/parse e no
   preview/apply.
-- Allowlist resumida: `dependencies.start_after`, `delivery.*` operacional (exceto `delivery.mode`),
+- Allowlist resumida: `dependencies.start_after`, `delivery.base_update.default_branch|stacked` (`wait|on_advance|when_approved`, presença por chave; `config_get` só mostra chaves presentes normalizadas), `delivery.*` operacional (exceto `delivery.mode`),
   incluindo `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins) e
   `delivery.external_review_bot_commands` (mapa login→comando),

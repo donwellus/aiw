@@ -217,13 +217,13 @@ Leitura:
 
 | Ferramenta | Função |
 |---|---|
-| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations` (com `priority` omitido em 0), claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `review_progress` (`round`, `step`, `part`, `total` e `blockers`, com `part`/`total` omitidos quando ausentes), `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) quando a run tem operação `queued`; eventos `review.part.started|reused|done` registram início, reaproveitamento e resultado (`approved|blocked`, `blockers`) por parte |
+| `aiw_situation` | snapshot completo: daemon, capacidade, queued, running, paused com gate/blockers, `needs_approval` (autor/motivo), operações, bloco `control` com `retained_operations` (com `priority` omitido em 0), claims, alertas, `config_warnings` e bloco `update`; entradas por task expõem `depends_on`, `blocked_by` e `blocked_reason` e, no bucket `paused`, quando bloqueadas por dependência, `reason == blocked_reason`; entradas por task expõem `review_progress` (`round`, `step`, `part`, `total` e `blockers`, com `part`/`total` omitidos quando ausentes), `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) quando a run tem operação `queued`; eventos `review.part.started|reused|done` registram início, reaproveitamento e resultado (`approved|blocked`, `blockers`) por parte |
 | `aiw_status` | resumo, running/queued/paused/needs_approval/needs_input/failed/blocked, claims, alertas, pausa e bloco `control` com `retained_operations`; itens `failed` trazem `stage`, `error` e `run_id` (sem auto-retry); `active` expõe `control_queued_position` (ordem canônica), `control_queued_action`, `control_queued_operation_id` e `control_queued_priority` (omitido em 0) por run com operação `queued` |
 | `aiw_report` | relatório completo ou `summary_only` |
 | `aiw_ci_status` | estado do loop de correção de CI, blockers, `ci_logs` (metadados) e feedback |
 | `aiw_ci_log` | log de falha de CI read-only, persistido ou sob demanda (`fetch=true`), com metadados de check/run/job/URL e redaction/truncamento |
 | `aiw_runs` | runs atuais por tarefa; `all=true` inclui histórico |
-| `aiw_run_show` | run + eventos; `run.review_progress` traz `round`, `step`, `part` e `total` em campos separados (omitindo `part`/`total` quando zero/ausentes e o objeto em runs sem progresso) |
+| `aiw_run_show` | run + eventos + `dependency_state` derivado do `TaskRecord` da run (`depends_on`, `blocked_by`, `blocked_reason`, `blocked`; arrays sempre não-nulos, sem persistir em `run.json`); `run.review_progress` traz `round`, `step`, `part` e `total` em campos separados (omitindo `part`/`total` quando zero/ausentes e o objeto em runs sem progresso) |
 | `aiw_events` | eventos recentes |
 | `aiw_daemon_status` | heartbeat/atividade, `config_warnings`, último restart e bloco `update` |
 | `aiw_update_status` | diagnóstico read-only de binário, daemon, config e origin/main do AIW |
@@ -260,7 +260,7 @@ Controle:
 |---|---|
 | `aiw_pause` | pausa global ou por run; vale antes da próxima chamada de engine |
 | `aiw_unpause` | remove a pausa global e libera as operações de controle retidas (pode retomar runs indiretamente); não retoma runs pausadas por run-id — confirmação no OpenCode |
-| `aiw_resume` | enfileira resume; retorna `operation_id`; aceita `{run_id, priority}` (default 0) e com `all=true` não propaga prioridade às filhas (ficam com 0) |
+| `aiw_resume` | enfileira resume; retorna `operation_id`; aceita `{run_id, priority}` (default 0) e com `all=true` não propaga prioridade às filhas (ficam com 0); run `paused` com `depends_on` pendente permanece `paused` e o resultado traz `status: "blocked"`, `blocked: true`, `blocked_by` e `reason` (a operação termina `succeeded`, sem executar engine nem alterar estágio/worktree/delivery); em `all=true` a candidata bloqueada aparece em `result.runs[]` com `status: "blocked"`, `blocked_by` e `reason`, sem operação filha e sem falhar o pai |
 | `aiw_merge` | respeita `delivery.merge`: `auto` mergeia o PR; `manual` só reconcilia PR já `MERGED` (aberto retorna pendência) enquanto o daemon processa review/CI periodicamente sem mergear; `delegated` processa review/CI e arma o auto-merge nativo, mantendo a task pendente até o host mergear — confirmação no OpenCode |
 | `aiw_sync_branch` | atualiza a branch de uma run pausada com `origin/<default>`; exige `confirm=true`; `strategy=merge|rebase`; `rebase` exige `force=true` e `force` é proibido com `merge`; retorna `operation.id`; não mergeia nem retoma a run |
 | `aiw_daemon_start` | inicia daemon em background usando o root/config do repositório; worktrees AIW são redirecionadas para a raiz principal — confirmação no OpenCode |
@@ -281,7 +281,7 @@ Controle:
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
 | `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica de delivery |
-| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
+| `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”); atualiza imediatamente `depends_on`/`blocked_by`/`blocked_reason` também para task `paused` (preservando `paused`/`run_id`), com `blocked: true` para `paused` bloqueada e campos limpos quando liberada por `start_after`/stack |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
 | `aiw_guide` | registra orientação humana append-only em run pausada em `deliver` (`{run_id, feedback, rounds?}`; `feedback` não vazio, `rounds` opcional > 0, default `delivery.guided_rounds=1`, `confirm=true`), congela saldo/bases/custo e enfileira `resume`; origem `informado`/`config` na resposta — confirmação no OpenCode; nunca liberar rodadas por comentário no PR/issue |
@@ -378,7 +378,7 @@ aiw_daemon_restart {confirm: true, cancel: true}
   fotografia persistida pelo daemon. Leve o alerta ao humano mesmo com daemon
   inativo ou que subiu com config antiga; uma config corrigida depois do start
   ainda pode exibir o aviso persistido.
-- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.*` operacional (exceto `delivery.mode`), incluindo
+- Allowlist: `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`; valores inválidos rejeitados e `config_get` mostra o valor efetivo), `delivery.base_update.default_branch` e `delivery.base_update.stacked` (`wait|on_advance|when_approved`, presença por chave; inválido/vazio recusado com o caminho completo; `config_get` normaliza e não inventa chaves ausentes), `delivery.*` operacional (exceto `delivery.mode`), incluindo
   `delivery.max_added_lines` (inteiro; default `1000`, `0` desativa, negativo inválido),
   `delivery.reviewers` (escalar `auto` ou lista de logins),
   `delivery.reviewers_count`, `delivery.external_review_bots` (lista de logins
@@ -420,6 +420,16 @@ aiw_operation_show {operation_id: "op-..."}
 → result.status: succeeded
 ```
 
+Se a run `paused` tiver `depends_on` pendente, o resume respeita o mesmo gate
+da coleta (`dependencies.start_after`, escopo source/repo e pilha): a run
+permanece `paused`, o engine não é chamado e o `run.json`/worktree/delivery não
+mudam. A operação termina `succeeded` com `result.status: "blocked"`,
+`result.blocked: true`, `result.blocked_by` (lista) e `result.reason`. O CLI
+`aiw resume <run-id>` imprime `bloqueada por dependências`, os IDs de
+`blocked_by` e o motivo, retornando sucesso. O bloqueio também é registrado no
+`TaskRecord` e em `events.jsonl` como `resume.blocked` (idempotente para o
+mesmo conjunto de bloqueadores desde o último `run.resume`).
+
 A fila de operações ordena pela ordem canônica `priority` desc,
 `requested_at` asc e `id` asc (FIFO preservado em empates; operações sem
 `run_id` continuam consumindo posição global 1-based). Para priorizar um
@@ -452,6 +462,7 @@ aiw_resume {all: true}
 → result.runs: [
     {run_id: "run-a", status: "enqueued", operation_id: "op-filha-a"},
     {run_id: "run-b", status: "busy", reason: "busy: já existe operação ativa para a run run-b"},
+    {run_id: "run-blocked", status: "blocked", blocked_by: ["227"], reason: "#227 ainda não concluída"},
     {run_id: "run-c", status: "enqueued", operation_id: "op-filha-c"}
   ]
 
@@ -462,9 +473,11 @@ aiw_operation_show {operation_id: "op-filha-a"}
 ```
 
 O `operation_show` do pai é um retrato do enfileiramento, não um agregador vivo
-das filhas: acompanhe cada `operation_id` de `result.runs[]`. `busy`/`ignored`
-não falham o pai. Não confundir com `aiw resume --all` do CLI, que continua
-síncrono e não usa a fila de controle.
+das filhas: acompanhe cada `operation_id` de `result.runs[]`. `busy`/`ignored`/
+`blocked` não falham o pai; `blocked` não gera operação filha. Não confundir com
+`aiw resume --all` do CLI, que continua síncrono e não usa a fila de controle:
+ele imprime `[<task>] bloqueada run=<id> motivo=<motivo>` para candidatas
+bloqueadas, não conta falha e continua as demais.
 
 `sync_branch` também é assíncrono e não mergeia. Ele só deixa a run pronta
 para `resume`/`merge`:
@@ -479,10 +492,20 @@ aiw_operation_show {operation_id: "op-..."}
 ```
 
 Use `strategy=rebase` apenas com `force=true` (force-with-lease); `force` com
-`strategy=merge` é rejeitado. O sync atualiza `run.json` somente após push
-bem-sucedido, roda os testes antes do push e falha fechado em conflito,
-worktree ausente/suja, fetch/push com erro ou run não pausada (exceto quando o
-PR já está mergeado).
+`strategy=merge` é rejeitado. O sync roda os testes antes do push e falha
+fechado em conflito, worktree ausente/suja, fetch/push com erro ou run não
+pausada (exceto quando o PR já está mergeado). Em falha de teste/push/rede o
+`run.json` registra `branch_sync` (`status`, `stage`, `failure_kind`,
+`attempts`, `next_retry_at`, `last_error`, `expected_action`) e a run permanece
+`paused`; só testes verdes publicam a branch (sem push parcial). Falha de teste
+para o mesmo par `(from_head, to_commit)` não é repetida pelo sweep automático:
+liberam nova tentativa um commit novo na base ou na branch da run, ou um pedido
+explícito de `sync_branch`/`resume`. A resolução de conflito já paga é
+preservada e reutilizada no mesmo par sem chamar o engine de novo; novo par
+descarta a resolução antiga. Falhas transitórias respeitam backoff e o limite
+`network.max_retries`; o pulo do gate emite `branch.sync.skipped` uma vez por
+par. `result.result` pode ser `skipped` no caminho automático, e
+`run_show`/`situation` expõem `branch_sync` e `branch_sync_action`.
 
 ## Exemplo de conversa
 
@@ -664,19 +687,49 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   iniciada, perder aprovação no pai não desempilha). Mais de uma dependência
   pendente, cross-source/codebase, ciclo/ausência ou erro de leitura mantêm o
   bloqueio com motivo específico em `blocked`.
+- **Gate no resume**: todos os caminhos de retomada (`aiw_resume`, operação
+  `resume`, `resume all`, recovery, drain e auto-resume de pilha) usam o mesmo
+  resolver da coleta antes de remover marcadores, adquirir claim ou chamar o
+  engine. Em bloqueio a run permanece `paused`, sem nova run e sem perda de
+  estágio/artefatos; `TaskRecord` recebe `depends_on`/`blocked_by`/
+  `blocked_reason` preservando `status=paused`/`run_id` e é emitido
+  `resume.blocked` (`run_id`, `blocked_by` ordenado, `reason`, `stage`) em
+  `events.jsonl`, sem duplicar o mesmo conjunto desde o último `run.resume`.
+  Falha de leitura/fetch da task com dependências conhecidas é fail-closed com
+  motivo `falha ao ler dependências atuais`; sem dependências conhecidas não
+  bloqueia. Quando a dependência conclui (ou é liberada por
+  `start_after`/stack), um novo resume retoma a run existente do estágio atual.
+  `aiw_run_show` expõe `dependency_state` (`depends_on`, `blocked_by`,
+  `blocked_reason`, `blocked`) e `aiw_situation` mantém a task no bucket
+  `paused` com `reason == blocked_reason` quando bloqueada.
 - A dependente empilhada (`stack_parent`/`stacked`) recebe commits do pai por
   merge `--no-ff` sem force-push (`sync_branch` com `stack:true`,
   `stack.synced`) e, quando o pai mergeia, é retargetada para a base do pai
   (`stack.retargeted`) e sincronizada. Todo merge/fechamento é detectado
   centralmente, não só no poll; pai `CLOSED` sem merge deixa o filho
   `needs_input` (`stack.parent_closed`) e filho mergeado na base errada vai a
-  `needs_input` (`stack_mismerged`, sem concluir).
+  `needs_input` (`stack_mismerged`, sem concluir). Com `delivery.base_update.stacked`
+  definido, commits novos de pai aberto obedecem à política (`wait` adia com
+  `base.update.deferred`/`wait_policy`; `on_advance`/`when_approved` atualizam
+  pelo mesmo caminho de merge/testes/push); quando o pai mergeia ou fecha, o
+  retarget/sync obrigatório do ADR 060 continua incondicional, independentemente
+  de `stacked: wait`/`when_approved`.
 - **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
   poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
   Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
   push parcial; o daemon não reenfileira para o mesmo alvo.
+- **Gate e retry do sync de pilha**: o sweep compara `from_head` (head atual da
+  run) e `to_commit` (alvo atual da base). Falha de teste mantém a run `paused`
+  com `branch_sync.status=failed`, `stage=tests`, `last_error` e ação esperada;
+  o mesmo par não é reexecutado (`branch.sync.skipped` uma vez por par) até
+  commit novo na base/branch ou pedido explícito `sync_branch`/`resume`. Falhas
+  transitórias de rede/fetch/push têm backoff e limite `network.max_retries`. A
+  resolução de conflito preservada é reutilizada para o mesmo par sem nova
+  chamada ao engine e descartada quando os commits mudam; `situation`/`run_show`
+  mostram `branch_sync` e `branch_sync_action`. Conflito não resolvido continua
+  `needs_input`.
 
 ## Segurança
 
@@ -771,6 +824,34 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   responder busy e o coordinator deve aguardar a operação atual. Com item em
   `pending_decision`, a passagem não arma o auto-merge; `resume`/`aiw_merge`
   reanalisam.
+- Atualização da branch quando a base avança (`delivery.base_update.default_branch`
+  para base principal e `.stacked` para pai empilhado aberto; valores `wait`,
+  `on_advance`, `when_approved`; ausência/`null`/`{}` mantém o legado):
+  `wait` não atualiza e mostra `behind=true`, `reason=wait_policy`,
+  `next_condition=policy_change`; `on_advance` atualiza na passagem seguinte;
+  `when_approved` exige `reviewDecision=APPROVED` e sem feedback pendente e,
+  após push, relê o PR (perda de aprovação grava `approval_dismissed=true` e
+  evento `base.update.approval_dismissed`, aguardando `new_approval`). O caminho
+  novo faz fetch + merge `--no-ff` no worktree, resolve conflito pelo mecanismo
+  existente, exige `test_commands` locais (mesmo diff não relacionado) e só
+  então faz push sem force; falha de execução não envia nada, pausa a run e
+  consome a combinação `(head, base)` em `base_update.attempted` (nova passagem
+  emite `base.update.rejected` `combination_attempted`/`new_head_or_base` sem
+  repetir merge/testes/push); adiamentos (`wait_policy`, `approval_required`,
+  `pending_feedback`, `approval_dismissed`, `operation_active`,
+  `worktree_behind_pr`, `dirty_worktree`, `worktree_not_aligned`,
+  `base_unverifiable`, `lock_busy`) não consomem a combinação e são
+  reavaliados. `resume_policy: refresh` sem `base_update` preserva o caminho
+  legado; com a chave definida, não dispara `Refresh`/`update-branch`/push para
+  base atrasada (continua tratando check de outro head e rerun transitório).
+  `run_show` expõe `run.base_update` e `aiw_situation` inclui `base_update` por
+  tarefa (`behind`, `base_kind`, `policy`, `status`, `reason`, `next_condition`,
+  `approval_dismissed`, `head`, `base`, `attempted`, `updated_at`) lendo apenas
+  o `run.json`, sem GitHub; o campo é omitido quando nunca avaliado. Eventos:
+  `base.update.applied`, `base.update.deferred`, `base.update.rejected` e
+  `base.update.approval_dismissed`; branch que já contém a base não é marcada
+  atrasada (detecção por ancestralidade). O comando MCP `sync_branch` mantém o
+  contrato atual.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
   passagem periódica.

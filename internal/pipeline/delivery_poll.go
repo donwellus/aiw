@@ -177,6 +177,16 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 		return result, nil
 	}
 
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		p.fillDeliveryPollResult(result, run)
+		result.Result = DeliveryPollError
+		result.Reason = envErr.Error()
+		p.emitDeliveryPollEvent(run, result)
+		return result, envErr
+	}
+
 	// Absorção de commits externos antes de qualquer correção, push ou merge
 	// nesta passagem periódica. Worktree sujo adia sem tocar no worktree.
 	if outcome, absorbErr := p.absorbExternalHead(ctx, run, nil, externalSyncPoll, nil); absorbErr != nil || outcome.Deferred {
@@ -203,7 +213,6 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 		p.emitDeliveryPollEvent(run, result)
 		return result, nil
 	}
-
 	if mode == MergeModeManual {
 		return p.pollManualDelivery(ctx, run, result)
 	}

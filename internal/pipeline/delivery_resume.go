@@ -151,6 +151,9 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 		if policy != "refresh" {
 			return false, nil
 		}
+		if p.baseUpdateGoverns(run) && freshnessBaseStale(result) {
+			return false, nil
+		}
 		sha := firstNonEmpty(result.CurrentHead, status.HeadRefOid)
 		if sha != "" && strings.TrimSpace(state.LastRefreshSHA) == sha {
 			return false, p.pauseRefreshExhausted(run, sha)
@@ -192,6 +195,26 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 		return true, nil
 	}
 	return false, nil
+}
+
+func freshnessBaseStale(result FreshnessResult) bool {
+	if result.BaseAhead || result.BaseUnverifiable || result.Cause == "stale_base" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(result.Reason), "base avançou") {
+		return true
+	}
+	for _, check := range result.Checks {
+		if check.Cause == "stale_base" || strings.Contains(strings.ToLower(check.Reason), "base avançou") {
+			return true
+		}
+	}
+	if result.HeadStale || result.Cause == "stale_head" {
+		return false
+	}
+	// Classificação conservadora de providers/fakes legados que só informam
+	// CurrentBase/BranchBase.
+	return result.CurrentBase != "" && result.BranchBase != "" && !strings.EqualFold(result.CurrentBase, result.BranchBase)
 }
 
 func (p *Pipeline) firstTransientCheck(status prStatus, result FreshnessResult) (prCheck, bool) {
@@ -293,7 +316,7 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 	synced := false
 	var earlyStatus prStatus
 	haveEarlyStatus := false
-	if opts.SyncBase {
+	if opts.SyncBase && !p.baseUpdateBlocksLegacyBaseSync(run) {
 		baseRef := baseBranch(ctx, run)
 		if behind, _, err := wt.BaseBehind(ctx, baseRef); err == nil && behind {
 			skipSync := false
@@ -392,6 +415,9 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 	if !pushed {
 		if containsBase {
 			p.emitCIAudit(run, "ci.refresh.skipped", map[string]any{"sha": firstNonEmpty(localHead, before), "reason": "base_already_in_branch", "provider": "github"})
+			return nil
+		}
+		if p.baseUpdateBlocksLegacyBaseSync(run) {
 			return nil
 		}
 		action, rerr := p.checkProvider().Refresh(ctx, run, status, before)

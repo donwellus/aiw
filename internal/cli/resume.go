@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -81,6 +82,8 @@ func newResumeCommand(opts *rootOptions) *cobra.Command {
 						fmt.Fprintf(out, "[%s] needs_input run=%s\n", outcome.TaskID, outcome.RunID)
 					case errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 						fmt.Fprintf(out, "[%s] cancelada run=%s\n", outcome.TaskID, outcome.RunID)
+					case runErr == nil && outcome.Status == "blocked":
+						fmt.Fprintf(out, "[%s] bloqueada run=%s motivo=%s\n", outcome.TaskID, outcome.RunID, oneLine(outcome.Reason, 300))
 					case runErr != nil:
 						failures++
 						fmt.Fprintf(out, "[%s] falhou run=%s erro=%s\n", outcome.TaskID, outcome.RunID, oneLine(runErr.Error(), 300))
@@ -140,6 +143,19 @@ func resumeSingleRun(ctx context.Context, cfg *config.Config, store *state.Store
 		}
 		fmt.Fprintf(out, "aprove gates com: aiw approve %s <intake|spec|plan|size>\n", outcome.RunID)
 		fmt.Fprintf(out, "continue com: aiw resume %s\n", outcome.RunID)
+		return nil
+	case "blocked":
+		fmt.Fprintf(out, "run %s bloqueada por dependências\n", outcome.RunID)
+		if len(outcome.BlockedBy) > 0 {
+			ids := make([]string, 0, len(outcome.BlockedBy))
+			for _, id := range outcome.BlockedBy {
+				ids = append(ids, "#"+id)
+			}
+			fmt.Fprintf(out, "bloqueada por: %s\n", strings.Join(ids, ", "))
+		}
+		if outcome.Reason != "" {
+			fmt.Fprintf(out, "motivo: %s\n", oneLine(outcome.Reason, 300))
+		}
 		return nil
 	case "needs_input":
 		fmt.Fprintf(out, "run %s aguarda input; edite a tarefa na fonte e execute novamente\n", outcome.RunID)
