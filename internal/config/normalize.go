@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/donwellus/aiw/internal/envfile"
 )
 
 // Normalize migra campos legados, aplica defaults e materializa a projeção
@@ -13,6 +15,11 @@ import (
 // loader (builders de teste, eval) e idempotente: projeção estrutural +
 // espelhamento de Tasks + dedupe de warnings por texto.
 func (c *Config) Normalize() error {
+	normalized, err := envfile.NormalizePath(c.EnvFile)
+	if err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
+	c.EnvFile = normalized
 	if err := c.normalizeTasks(); err != nil {
 		return err
 	}
@@ -20,8 +27,25 @@ func (c *Config) Normalize() error {
 	c.normalizeTestCommands()
 	c.normalizeDelivery()
 	c.applyDefaults()
+	c.normalizeStages()
 	c.mirrorTasks()
 	return nil
+}
+
+// normalizeStages aplica trim em agent e nos itens de mcp sem colapsar nil em
+// slice vazio, preservando a semântica ausente vs mcp: [].
+func (c *Config) normalizeStages() {
+	for stage, sc := range c.Stages {
+		sc.Agent = strings.TrimSpace(sc.Agent)
+		if sc.MCP != nil {
+			normalized := make([]string, len(sc.MCP))
+			for i, item := range sc.MCP {
+				normalized[i] = strings.TrimSpace(item)
+			}
+			sc.MCP = normalized
+		}
+		c.Stages[stage] = sc
+	}
 }
 
 func (c *Config) addWarning(message string) {
@@ -210,6 +234,14 @@ func (c *Config) normalizeDelivery() {
 	}
 	c.Delivery.PRMeta = strings.TrimSpace(c.Delivery.PRMeta)
 	c.Delivery.BranchPrefix = strings.TrimSpace(c.Delivery.BranchPrefix)
+	if c.Delivery.BaseUpdate.DefaultBranch != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*c.Delivery.BaseUpdate.DefaultBranch))
+		c.Delivery.BaseUpdate.DefaultBranch = &normalized
+	}
+	if c.Delivery.BaseUpdate.Stacked != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*c.Delivery.BaseUpdate.Stacked))
+		c.Delivery.BaseUpdate.Stacked = &normalized
+	}
 }
 
 func (c *Config) mirrorTasks() {

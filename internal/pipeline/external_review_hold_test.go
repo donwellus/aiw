@@ -258,7 +258,7 @@ func TestHoldRepeatedDecision(t *testing.T) {
 				f.verdict(t, "DECISION: "+decision, "DETAILS: muda a spec")
 				f.poll(t)
 				first := f.snapshot(t)
-				if first.Calls != 1 || first.Rounds != 1 || first.Conflicts != 1 || first.Pending != "review:R1" {
+				if first.Calls != 1 || first.Rounds != 0 || first.Conflicts != 1 || first.Pending != "review:R1" {
 					t.Fatalf("primeira passagem = %+v", first)
 				}
 				f.assertHeldPoll(t)
@@ -379,41 +379,43 @@ func TestHoldPrunesItemsThatLeftThePR(t *testing.T) {
 	f.assertHeldPoll(t)
 }
 
-func TestHoldHumanRequestRespectsAllRegistered(t *testing.T) {
+func TestHoldHumanRequestReanalyzes(t *testing.T) {
 	for _, tc := range []struct{ merge, how string }{
 		{MergeModeManual, "resume"}, {MergeModeDelegated, "resume"}, {MergeModeDelegated, "merge"},
 	} {
-		t.Run(tc.merge+"/"+tc.how+"/sem novidade", func(t *testing.T) {
-			f := newHoldFixture(t, tc.merge, "run-hold-request-noop")
+		t.Run(tc.merge+"/"+tc.how, func(t *testing.T) {
+			f := newHoldFixture(t, tc.merge, "run-hold-request")
 			f.seedPending(t, 1, commentC1.ID)
 			f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
-			f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
-			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
-				t.Fatalf("err = %v; esperado ErrDeliveryPending", err)
-			}
-			s := f.snapshot(t)
-			if s.Calls != 0 || s.Rounds != 1 || s.Pending != commentC1.ID {
-				t.Fatalf("resume/merge sem novidade não pode reanalisar: %+v", s)
-			}
-			f.assertNotArmed(t)
-		})
-		t.Run(tc.merge+"/"+tc.how+"/com feedback novo", func(t *testing.T) {
-			f := newHoldFixture(t, tc.merge, "run-hold-request-new")
-			f.seedPending(t, 1, commentC1.ID)
-			f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
-			f.reviewer.review.Feedback = []source.PullRequestFeedback{
-				{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"},
-			}
 			f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
 			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
 				t.Fatalf("err = %v", err)
 			}
 			first := f.snapshot(t)
-			if first.Calls != 1 || first.Rounds != 2 {
-				t.Fatalf("feedback novo deveria iniciar rodada: %+v", first)
+			if first.Calls != 1 || first.Rounds != 1 || first.Pending != commentC1.ID {
+				t.Fatalf("estado = %+v", first)
 			}
-			if !strings.Contains(first.Pending, commentC1.ID) || !strings.Contains(first.Pending, "pr-comment:N1") {
-				t.Fatalf("pending = %q", first.Pending)
+			if reply := f.reviewer.calls[0].feedback; reply.ThreadID != "THREAD_1" {
+				t.Fatalf("a resposta deveria ir para a thread: %+v", reply)
+			}
+
+			// Passagem forçada com Rounds < maxRounds reanalisa mesmo com o item
+			// já registrado em pending_decision.
+			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("err na segunda passagem = %v", err)
+			}
+			second := f.snapshot(t)
+			if second.Calls != 2 || second.Rounds != 1 || second.Pending != commentC1.ID || second.Limits != 0 {
+				t.Fatalf("segunda passagem = %+v", second)
+			}
+
+			f.cfg.Delivery.MaxFixRounds = 1
+			if err := f.request(tc.how); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("err no limite = %v", err)
+			}
+			limit := f.snapshot(t)
+			if limit.Calls != 2 || limit.Rounds != 1 || limit.Limits != 1 || limit.Replies != second.Replies+1 {
+				t.Fatalf("limite = %+v", limit)
 			}
 			f.assertNotArmed(t)
 		})
@@ -423,9 +425,11 @@ func TestHoldHumanRequestRespectsAllRegistered(t *testing.T) {
 func TestHoldLimitPublishesOnce(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-limit")
 	f.cfg.Delivery.MaxFixRounds = 2
-	f.seedPending(t, 2)
+	f.seedPending(t, 2, "review:R1")
 	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
-	f.poll(t)
+	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("resume no limite = %v", err)
+	}
 	if s := f.snapshot(t); s.Calls != 0 || s.Replies != 1 || s.Limits != 1 || s.Pending != "review:R1" {
 		t.Fatalf("primeira passagem no limite = %+v", s)
 	}
@@ -680,9 +684,8 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 func TestHoldAutoModeNoActionKeepsSuccess(t *testing.T) {
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-hold-auto", "auto", 0, 3)
 	run.ExternalReview.PendingDecision = []string{"review:R1"}
-	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-1.md"), "DECISION: NO_ACTION\n")
-	// Feedback novo garante que a rodada rode; BlockOnDecision continua
-	// desligado no auto, então NO_ACTION devolve sucesso ao laço.
+	run.ExternalReview.AnalysisSeq = 1
+	writeTestFile(t, filepath.Join(run.Worktree, ".aiw-run", "external-review-round-2.md"), "DECISION: NO_ACTION\n")
 	outcome, err := p.handleExternalReview(context.Background(), run, trace, wt, reviewer,
 		source.PullRequest{URL: "https://github.com/o/r/pull/1"},
 		externalReviewRequest{Feedback: []source.PullRequestFeedback{reviewItem("review:R1"), reviewItem("review:R2")}}, 0)
@@ -780,8 +783,8 @@ func TestHoldNeedsDecisionNewFeedbackBypassesStructuralHold(t *testing.T) {
 		t.Fatalf("engine chamado %d vez(es), esperado 1", calls)
 	}
 	loaded := f.reload(t)
-	if loaded.ExternalReview == nil || loaded.ExternalReview.Rounds != 2 {
-		t.Fatalf("ExternalReview = %+v, esperado round 2", loaded.ExternalReview)
+	if loaded.ExternalReview == nil || loaded.ExternalReview.Rounds != 1 || loaded.ExternalReview.AnalysisSeq != 2 {
+		t.Fatalf("ExternalReview = %+v, esperado Rounds=1 AnalysisSeq=2", loaded.ExternalReview)
 	}
 	if loaded.Delivery.Round != 2 || loaded.Delivery.ReviewOrigin != ReviewOriginExternal {
 		t.Fatalf("delivery = %+v, esperado round 2/external", loaded.Delivery)

@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 // jsonFile descreve um arquivo JSON lido do disco.
@@ -49,11 +51,10 @@ func readJSONObject(path string) (jsonFile, error) {
 // final. Arquivos novos usam 0644; existentes preservam o modo atual (os.WriteFile
 // não altera o modo de um arquivo existente).
 func writeJSONObject(path string, value map[string]any, mode os.FileMode) error {
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonfile.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
 	if mode == 0 {
 		mode = 0o644
 	}

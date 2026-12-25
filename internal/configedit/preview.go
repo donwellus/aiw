@@ -12,6 +12,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/state"
 )
 
@@ -131,11 +132,11 @@ func persistPreview(cfg *config.Config, preview *Preview) error {
 	if err := ensureDir(previewsDir(cfg)); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(preview, "", "  ")
+	data, err := jsonfile.MarshalIndent(preview, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(previewPath(cfg, preview.PreviewID), append(data, '\n'), 0o644)
+	return writeFileAtomic(previewPath(cfg, preview.PreviewID), data, 0o644)
 }
 
 func readPreview(cfg *config.Config, id string) (*Preview, error) {

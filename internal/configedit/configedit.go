@@ -108,6 +108,8 @@ const (
 	kindReviewers
 	kindLoginList
 	kindStringMap
+	kindStageAgent
+	kindStageMCPList
 )
 
 type fieldSpec struct {

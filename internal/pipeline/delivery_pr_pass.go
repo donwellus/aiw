@@ -303,7 +303,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			WorktreeInUse:  true,
 			WorktreeReason: "corrigindo check " + checkLabel,
 		})
-		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget, previousRound)
+		fixed, transient, err := p.remediateCIFailures(ctx, run, trace, wt, failures, budget, previousRound)
 		if err != nil {
 			if errors.Is(err, ErrPauseRequested) {
 				p.restoreDeliveryStateIfPaused(run, previous, err)
@@ -358,6 +358,39 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 				RoundExplicit: true,
 				Reason:        "correção de CI publicada; aguardando checks",
 			})
+			return out, nil
+		}
+		if transient != nil {
+			p.clearCIFixTransientError(run)
+			if run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
+				p.transitionDeliveryState(run, DeliveryTransition{
+					Status:        DeliveryStatusWaitingCI,
+					Round:         previousRound,
+					RoundExplicit: true,
+					Reason:        "CI transitório; aguardando novo check",
+				})
+			}
+			out.Result = DeliveryPollChecksPending
+			out.Reason = "CI transitório; nova passagem necessária"
+			return out, nil
+		}
+	}
+	if cancelErr := p.pauseCancelledCIFix(run, status); cancelErr != nil {
+		out.Result = DeliveryPollChecksFailed
+		out.Reason = strings.TrimSpace(cancelErr.Error())
+		return out, cancelErr
+	}
+
+	if resume {
+		changed, baseErr := p.evaluateBaseUpdate(ctx, run, status, trace, baseKindFor(run))
+		if baseErr != nil {
+			return out, out.pendingError(baseErr)
+		}
+		if changed {
+			wt.BaseCommit = run.BaseCommit
+			out.Changed = true
+			out.Result = DeliveryPollChanged
+			out.Reason = "base atualizada; nova passagem necessária"
 			return out, nil
 		}
 	}

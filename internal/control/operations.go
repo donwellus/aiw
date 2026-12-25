@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 const (
@@ -29,6 +30,7 @@ const (
 	ActionRefine       = "refine"
 	ActionMerge        = "merge"
 	ActionSyncBranch   = "sync_branch"
+	ActionBaseUpdate   = "base_update"
 	ActionDeliveryPoll = "delivery_poll"
 )
 
@@ -37,6 +39,7 @@ type Operation struct {
 	Action      string         `json:"action"`
 	RunID       string         `json:"run_id,omitempty"`
 	Status      string         `json:"status"`
+	Priority    int            `json:"priority,omitempty"`
 	Args        map[string]any `json:"args,omitempty"`
 	RequestedAt time.Time      `json:"requested_at"`
 	StartedAt   *time.Time     `json:"started_at,omitempty"`
@@ -78,24 +81,34 @@ func (s *OperationStore) Dir() string {
 	return s.dir
 }
 
-func (s *OperationStore) Enqueue(action, runID string, args map[string]any) (*Operation, error) {
+func (s *OperationStore) Enqueue(action, runID string, args map[string]any, priority ...int) (*Operation, error) {
 	if !validAction(action) {
 		return nil, fmt.Errorf("ação de operação desconhecida: %s", action)
 	}
-	operation := newQueuedOperation(action, runID, args)
+	operation := newQueuedOperation(action, runID, args, priority...)
 	if err := s.write(operation); err != nil {
 		return nil, err
 	}
 	return operation, nil
 }
 
+// optionalPriority devolve a prioridade opcional informada (no máximo um
+// valor) com ausência equivalente a 0.
+func optionalPriority(priorities []int) int {
+	if len(priorities) == 0 {
+		return 0
+	}
+	return priorities[0]
+}
+
 // newQueuedOperation monta a operação inicial na fila.
-func newQueuedOperation(action, runID string, args map[string]any) *Operation {
+func newQueuedOperation(action, runID string, args map[string]any, priority ...int) *Operation {
 	return &Operation{
 		ID:          newOperationID(),
 		Action:      action,
 		RunID:       runID,
 		Status:      StatusQueued,
+		Priority:    optionalPriority(priority),
 		Args:        args,
 		RequestedAt: time.Now().UTC(),
 	}
@@ -104,7 +117,7 @@ func newQueuedOperation(action, runID string, args map[string]any) *Operation {
 // validAction lista as ações de controle aceitas pela fila.
 func validAction(action string) bool {
 	switch action {
-	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionMerge, ActionSyncBranch, ActionDeliveryPoll:
+	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionMerge, ActionSyncBranch, ActionBaseUpdate, ActionDeliveryPoll:
 		return true
 	default:
 		return false
@@ -119,7 +132,7 @@ func validAction(action string) bool {
 // usado por ClaimNext, o que serializa também entre processos. prepare, quando
 // não nil, roda depois da checagem de idle e ANTES de a operação ficar visível
 // ao executor.
-func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any, prepare func() error) (*Operation, bool, error) {
+func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any, prepare func() error, priority ...int) (*Operation, bool, error) {
 	if !validAction(action) {
 		return nil, false, fmt.Errorf("ação de operação desconhecida: %s", action)
 	}
@@ -152,7 +165,7 @@ func (s *OperationStore) EnqueueIfIdle(action, runID string, args map[string]any
 			return nil, false, err
 		}
 	}
-	operation := newQueuedOperation(action, runID, args)
+	operation := newQueuedOperation(action, runID, args, priority...)
 	if err := s.write(operation); err != nil {
 		return nil, false, err
 	}
@@ -267,20 +280,22 @@ func (s *OperationStore) ClaimNext() (*Operation, error) {
 	if err != nil {
 		return nil, err
 	}
-	// List is newest-first; claim the oldest queued operation.
+	// A fila canônica ordena por prioridade desc, RequestedAt asc e ID asc.
 	// seen guarda a chave de lease (run) da operação elegível mais antiga já
 	// encontrada, garantindo FIFO dentro da mesma run mesmo com vários workers.
 	seen := map[string]bool{}
-	for i := len(operations) - 1; i >= 0; i-- {
-		if operations[i].Status != StatusQueued {
+	canonical := queuedCanonical(operations)
+	for i := range canonical {
+		operation := &canonical[i]
+		if operation.Status != StatusQueued {
 			continue
 		}
-		key := leaseKey(&operations[i])
+		key := leaseKey(operation)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		claimPath := s.claimPath(operations[i].ID)
+		claimPath := s.claimPath(operation.ID)
 		file, err := os.OpenFile(claimPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -289,18 +304,18 @@ func (s *OperationStore) ClaimNext() (*Operation, error) {
 			return nil, err
 		}
 		_ = file.Close()
-		operation, err := s.Get(operations[i].ID)
-		if err != nil || operation.Status != StatusQueued {
+		stored, loadErr := s.Get(operation.ID)
+		if loadErr != nil || stored.Status != StatusQueued {
 			_ = os.Remove(claimPath)
 			continue
 		}
 		if key != "" {
 			if err := ValidateRunID(key); err != nil {
 				now := time.Now().UTC()
-				operation.Status = StatusFailed
-				operation.FinishedAt = &now
-				operation.Error = "run_id inválido"
-				_ = s.write(operation)
+				stored.Status = StatusFailed
+				stored.FinishedAt = &now
+				stored.Error = "run_id inválido"
+				_ = s.write(stored)
 				_ = os.Remove(claimPath)
 				continue
 			}
@@ -314,21 +329,21 @@ func (s *OperationStore) ClaimNext() (*Operation, error) {
 			_ = os.Remove(claimPath)
 			continue
 		}
-		operation, err = s.Get(operations[i].ID)
-		if err != nil || operation.Status != StatusQueued {
+		stored, loadErr = s.Get(operation.ID)
+		if loadErr != nil || stored.Status != StatusQueued {
 			_ = os.Remove(claimPath)
 			s.leases.Release(key)
 			continue
 		}
 		now := time.Now().UTC()
-		operation.Status = StatusRunning
-		operation.StartedAt = &now
-		if err := s.write(operation); err != nil {
+		stored.Status = StatusRunning
+		stored.StartedAt = &now
+		if err := s.write(stored); err != nil {
 			_ = os.Remove(claimPath)
 			s.leases.Release(key)
 			return nil, err
 		}
-		return operation, nil
+		return stored, nil
 	}
 	return nil, nil
 }
@@ -395,17 +410,77 @@ func (s *OperationStore) Cancel(id string) (*Operation, error) {
 	}
 }
 
+// SetPriority altera a prioridade de uma operação ainda queued, preservando
+// RequestedAt e demais campos. A transição é serializada com ClaimNext e
+// Cancel pelo marker .claim por operação, sem exigir o lease da run.
+func (s *OperationStore) SetPriority(operationID string, priority int) (*Operation, error) {
+	if !ValidOperationID(operationID) {
+		return nil, errors.New("operation_id inválido")
+	}
+	operation, err := s.Get(operationID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("operação %s não encontrada", operationID)
+		}
+		return nil, err
+	}
+	if err := validatePriorityStatus(operation, operationID); err != nil {
+		return nil, err
+	}
+	claimPath := s.claimPath(operationID)
+	file, err := os.OpenFile(claimPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		operation, readErr := s.Get(operationID)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if statusErr := validatePriorityStatus(operation, operationID); statusErr != nil {
+			return nil, statusErr
+		}
+		return nil, fmt.Errorf("operação %s está em transição de claim/cancelamento; tente novamente", operationID)
+	}
+	_ = file.Close()
+	defer os.Remove(claimPath)
+
+	operation, err = s.Get(operationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePriorityStatus(operation, operationID); err != nil {
+		return nil, err
+	}
+	operation.Priority = priority
+	if err := s.write(operation); err != nil {
+		return nil, err
+	}
+	return operation, nil
+}
+
+func validatePriorityStatus(operation *Operation, operationID string) error {
+	switch operation.Status {
+	case StatusQueued:
+		return nil
+	case StatusRunning, StatusSucceeded, StatusFailed, StatusCanceled:
+		return fmt.Errorf("operação %s não está queued (status %s); apenas operações queued podem ter prioridade alterada", operationID, operation.Status)
+	default:
+		return fmt.Errorf("status de operação desconhecido: %s", operation.Status)
+	}
+}
+
 func (s *OperationStore) CancelRequested(id string) bool {
 	_, err := os.Stat(s.cancelPath(id))
 	return err == nil
 }
 
 func (s *OperationStore) write(operation *Operation) error {
-	data, err := json.MarshalIndent(operation, "", "  ")
+	data, err := jsonfile.MarshalIndent(operation, "", "  ")
 	if err != nil {
 		return err
 	}
-	return atomicWrite(s.path(operation.ID), append(data, '\n'))
+	return atomicWrite(s.path(operation.ID), data)
 }
 
 func (s *OperationStore) writeCancelMarker(id string) error {

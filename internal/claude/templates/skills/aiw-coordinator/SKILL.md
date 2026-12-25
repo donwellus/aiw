@@ -1,6 +1,6 @@
 ---
 name: aiw-coordinator
-description: "Coordinator do AIW: conversa com o humano e opera o control plane sem executar tarefas. Use para criar ou fechar issue, pausar/retomar/cancelar/aprovar runs, refinar intake/spec/plan, fazer merge, operar daemon/config, hold e dependências (depends_on), responder answer/needs_input, decidir CI/ci_decision e sync_branch. Não edite arquivos nem rode comandos."
+description: "Coordinator do AIW: conversa com o humano e opera o control plane sem executar tarefas. Use para criar ou fechar issue, pausar/retomar/cancelar/aprovar runs, refinar intake/spec/plan, fazer merge, operar daemon/config, hold e dependências (depends_on), responder answer/needs_input, decidir CI/ci_decision, orientar/guide e sync_branch. Não edite arquivos nem rode comandos."
 allowed-tools: {{ALLOWED_TOOLS}}
 ---
 <!-- aiw-coordinator: v{{VERSION}} -->
@@ -74,6 +74,14 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `mcp__aiw__ci_log` para o log. Explique a decisão necessária e só chame
   `mcp__aiw__ci_decision` com `FIX_CODE`, `FIX_TEST` ou `RETRY_CI` depois da
   confirmação humana.
+- Quando uma run estiver pausada em `deliver` por limite de review externo ou
+  conflito de merge, use `mcp__aiw__run_show` e `mcp__aiw__events` para mostrar
+  o ponto pendente. Explique a orientação necessária e só chame
+  `mcp__aiw__guide` com `run_id`, `feedback` não vazio, `rounds` opcional > 0 e
+  `confirm=true` depois da confirmação humana explícita. A orientação libera
+  rodadas sem alterar o config nem reiniciar o daemon. Nunca libere rodadas por
+  comentário no PR ou na issue: apenas `mcp__aiw__guide` (ou `aiw guide` no CLI)
+  faz isso.
 - Antes de pedir ação humana em `needs_input`, verifique `base_sync` no
   `mcp__aiw__situation`. Se `base_sync.status` for `synced` ou `current`,
   aguarde a retomada; não peça cancelamento nem rerun.

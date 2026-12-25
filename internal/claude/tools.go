@@ -62,6 +62,7 @@ var writeTools = []string{
 	"set_dependencies",
 	"ignore_visual_reference",
 	"ci_decision",
+	"guide",
 	"config_apply",
 }
 

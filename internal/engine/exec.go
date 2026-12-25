@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -67,7 +66,7 @@ func (e *Exec) Run(ctx context.Context, req Request) (Result, error) {
 
 	cmd := exec.CommandContext(cctx, e.cfg.Command[0], args...)
 	cmd.Dir = req.Workdir
-	cmd.Env = append(os.Environ(), req.Env...)
+	cmd.Env = commandEnv(req.Env)
 	if promptVia == "stdin" {
 		cmd.Stdin = strings.NewReader(req.Prompt)
 	}
@@ -77,15 +76,22 @@ func (e *Exec) Run(ctx context.Context, req Request) (Result, error) {
 
 	err := cmd.Run()
 	result := Result{
-		Output:   strings.TrimSpace(stdout.String()),
-		Raw:      stdout.Bytes(),
-		Command:  displayCommand(e.cfg.Command[0], args),
-		Duration: time.Since(start),
+		Output:        strings.TrimSpace(stdout.String()),
+		Raw:           stdout.Bytes(),
+		Command:       displayCommand(e.cfg.Command[0], args),
+		Duration:      time.Since(start),
+		ExitCode:      -1,
+		ArtifactPaths: []string{},
 	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
+		}
+		result.ExitCode = exitCode(err)
+		result.Stderr = stderr.String()
+		if result.Stderr == "" {
+			result.Stderr = stdout.String()
 		}
 		classified := netcheck.ClassifyOutput("engine:"+e.name+"/"+req.Stage, msg, exitCode(err), err)
 		if netcheck.IsNetwork(classified) {
@@ -93,6 +99,7 @@ func (e *Exec) Run(ctx context.Context, req Request) (Result, error) {
 		}
 		return result, fmt.Errorf("engine %s falhou no estágio %s: %w: %s", e.name, req.Stage, err, truncate(msg, 2000))
 	}
+	result.ExitCode = 0
 	return result, nil
 }
 

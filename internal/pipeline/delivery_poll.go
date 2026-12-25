@@ -187,6 +187,16 @@ func (p *Pipeline) PollDelivery(ctx context.Context, runID string) (*DeliveryPol
 		return result, nil
 	}
 
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		p.fillDeliveryPollResult(result, run)
+		result.Result = DeliveryPollError
+		result.Reason = envErr.Error()
+		p.emitDeliveryPollEvent(run, result)
+		return result, envErr
+	}
+
 	if mode == MergeModeManual {
 		return p.pollManualDelivery(ctx, run, result)
 	}

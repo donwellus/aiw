@@ -1358,8 +1358,8 @@ func TestPollNeedsDecisionLimitPersistsAndDoesNotRepeat(t *testing.T) {
 		return started, limit
 	}
 	first := f.poll(t)
-	if first.Result != DeliveryPollNeedsDecision || f.calls(t) != 0 {
-		t.Fatalf("primeira passagem = %+v calls=%d", first, f.calls(t))
+	if first.Result != DeliveryPollNeedsDecision || f.calls(t) != 1 {
+		t.Fatalf("primeira passagem = %+v calls=%d (triagem no limite)", first, f.calls(t))
 	}
 	loaded := f.reload(t)
 	if loaded.Delivery.Status != DeliveryStatusNeedsDecision || loaded.Delivery.Reason != "limite de rodadas do review externo" ||
@@ -1380,7 +1380,7 @@ func TestPollNeedsDecisionLimitPersistsAndDoesNotRepeat(t *testing.T) {
 		t.Fatalf("segunda passagem = %+v", second)
 	}
 	started2, limits2 := countRoundEvents()
-	if started2 != started || limits2 != limits || len(f.reviewer.calls) != replies || f.calls(t) != 0 {
+	if started2 != started || limits2 != limits || len(f.reviewer.calls) != replies || f.calls(t) != 1 {
 		t.Fatalf("repetiu ruído: started=%d/%d limits=%d/%d replies=%d/%d", started, started2, limits, limits2, replies, len(f.reviewer.calls))
 	}
 	reloaded := f.reload(t)
@@ -1388,11 +1388,11 @@ func TestPollNeedsDecisionLimitPersistsAndDoesNotRepeat(t *testing.T) {
 		t.Fatalf("estado mudou sem novidade: %+v", reloaded.Delivery)
 	}
 
-	// Feedback novo não registrado no limite: persiste o novo pending e na
-	// passagem seguinte não repete resposta/eventos.
+	// Feedback novo não registrado no limite: passa pela triagem uma vez e
+	// persiste o novo pending; a passagem seguinte não repete resposta/eventos.
 	f.reviewer.review.Feedback = append(f.reviewer.review.Feedback, reviewItem("review:R2"))
 	third := f.poll(t)
-	if third.Result != DeliveryPollNeedsDecision || f.calls(t) != 0 {
+	if third.Result != DeliveryPollNeedsDecision || f.calls(t) != 2 {
 		t.Fatalf("terceira passagem = %+v calls=%d", third, f.calls(t))
 	}
 	loaded = f.reload(t)
@@ -1402,17 +1402,19 @@ func TestPollNeedsDecisionLimitPersistsAndDoesNotRepeat(t *testing.T) {
 	}
 	started3, limits3 := countRoundEvents()
 	replies3 := len(f.reviewer.calls)
+	if started3 != 2 || limits3 != 2 || replies3 != 2 {
+		t.Fatalf("triagem do feedback novo deveria emitir uma vez: started=%d limits=%d replies=%d", started3, limits3, replies3)
+	}
 	fourth := f.poll(t)
 	if fourth.Result != DeliveryPollNeedsDecision {
 		t.Fatalf("quarta passagem = %+v", fourth)
 	}
 	started4, limits4 := countRoundEvents()
-	if started4 != started3 || limits4 != limits3 || len(f.reviewer.calls) != replies3 {
-		t.Fatalf("feedback novo não persistido causou reemissão: started=%d/%d limits=%d/%d replies=%d/%d",
+	if started4 != started3 || limits4 != limits3 || len(f.reviewer.calls) != replies3 || f.calls(t) != 2 {
+		t.Fatalf("feedback novo persistido causou reemissão: started=%d/%d limits=%d/%d replies=%d/%d",
 			started3, started4, limits3, limits4, replies3, len(f.reviewer.calls))
 	}
 }
-
 func TestPollNeedsDecisionPendingRemovedReclassifiesWithoutEngine(t *testing.T) {
 	f := newHoldFixture(t, MergeModeManual, "run-poll-needs-removed")
 	run := f.reload(t)

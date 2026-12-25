@@ -8,7 +8,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/donwellus/aiw/internal/envfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -41,9 +43,83 @@ func (d Duration) Std() time.Duration {
 }
 
 type MCPServerConfig struct {
-	URL     string            `yaml:"url"`
-	Headers map[string]string `yaml:"headers"`
-	Enabled *bool             `yaml:"enabled"`
+	Type        string            `yaml:"type"`
+	URL         string            `yaml:"url"`
+	Headers     map[string]string `yaml:"headers"`
+	Command     []string          `yaml:"command"`
+	Cwd         string            `yaml:"cwd"`
+	Environment map[string]string `yaml:"environment"`
+	Enabled     *bool             `yaml:"enabled"`
+}
+
+// ResolveType determina o tipo efetivo do servidor MCP ("remote" ou "local"),
+// inferindo quando type é omitido. Erros nunca incluem valores de configuração.
+func (s MCPServerConfig) ResolveType() (string, error) {
+	resolved, _, err := s.resolveType()
+	return resolved, err
+}
+
+func (s MCPServerConfig) resolveType() (string, string, error) {
+	explicit := strings.ToLower(strings.TrimSpace(s.Type))
+	if explicit != "" {
+		switch explicit {
+		case "remote", "local":
+			return explicit, "type", nil
+		default:
+			return "", "type", fmt.Errorf("type inválido (use remote ou local)")
+		}
+	}
+	hasURL := strings.TrimSpace(s.URL) != ""
+	hasCommand := len(s.Command) > 0
+	switch {
+	case hasURL && hasCommand:
+		return "", "type", fmt.Errorf("config ambígua: url e command definidos; use type remote ou local")
+	case hasURL:
+		return "remote", "type", nil
+	case hasCommand:
+		return "local", "type", nil
+	default:
+		return "", "type", fmt.Errorf("informe url (remote) ou command (local)")
+	}
+}
+
+// ValidateMCPServer valida estruturalmente um servidor MCP. As mensagens citam
+// apenas engine, servidor, campo e motivo estrutural, nunca valores sensíveis.
+func ValidateMCPServer(engineName, serverName string, s MCPServerConfig) error {
+	prefix := fmt.Sprintf("engines.%s.mcp.%s", engineName, serverName)
+	typ, field, err := s.resolveType()
+	if err != nil {
+		return fmt.Errorf("%s.%s: %w", prefix, field, err)
+	}
+	switch typ {
+	case "remote":
+		if strings.TrimSpace(s.URL) == "" {
+			return fmt.Errorf("%s.url: servidor remoto exige url não vazia", prefix)
+		}
+		if len(s.Command) > 0 {
+			return fmt.Errorf("%s.command: não permitido em servidor remoto", prefix)
+		}
+		if strings.TrimSpace(s.Cwd) != "" {
+			return fmt.Errorf("%s.cwd: não permitido em servidor remoto", prefix)
+		}
+		if len(s.Environment) > 0 {
+			return fmt.Errorf("%s.environment: não permitido em servidor remoto", prefix)
+		}
+	case "local":
+		if len(s.Command) == 0 {
+			return fmt.Errorf("%s.command: servidor local exige command não vazio", prefix)
+		}
+		if strings.TrimSpace(s.Command[0]) == "" {
+			return fmt.Errorf("%s.command: command[0] não pode ser vazio", prefix)
+		}
+		if strings.TrimSpace(s.URL) != "" {
+			return fmt.Errorf("%s.url: não permitido em servidor local", prefix)
+		}
+		if len(s.Headers) > 0 {
+			return fmt.Errorf("%s.headers: não permitido em servidor local", prefix)
+		}
+	}
+	return nil
 }
 
 type ModelPricing struct {
@@ -162,6 +238,67 @@ func NormalizeStartAfter(value string) (string, error) {
 	}
 }
 
+// BaseUpdateConfig configura quando atualizar a branch do PR após a base
+// avançar. Ponteiros preservam a presença por chave: nil é ausência (legado) e
+// string vazia é valor presente inválido.
+type BaseUpdateConfig struct {
+	DefaultBranch *string `yaml:"default_branch"`
+	Stacked       *string `yaml:"stacked"`
+}
+
+const (
+	BaseUpdateKindDefaultBranch = "default_branch"
+	BaseUpdateKindStacked       = "stacked"
+
+	BaseUpdatePolicyWait         = "wait"
+	BaseUpdatePolicyOnAdvance    = "on_advance"
+	BaseUpdatePolicyWhenApproved = "when_approved"
+)
+
+// BaseUpdatePath devolve o caminho completo da chave do tipo de base.
+func BaseUpdatePath(baseKind string) string {
+	switch baseKind {
+	case BaseUpdateKindStacked:
+		return "delivery.base_update.stacked"
+	default:
+		return "delivery.base_update.default_branch"
+	}
+}
+
+// NormalizeBaseUpdatePolicy normaliza trim/minúsculas e valida os valores
+// aceitos, citando o caminho completo da chave no erro.
+func NormalizeBaseUpdatePolicy(path, value string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	switch normalized {
+	case BaseUpdatePolicyWait, BaseUpdatePolicyOnAdvance, BaseUpdatePolicyWhenApproved:
+		return normalized, nil
+	default:
+		if strings.TrimSpace(path) == "" {
+			path = "delivery.base_update"
+		}
+		return "", fmt.Errorf("%s inválido %q (use wait, on_advance ou when_approved)", path, value)
+	}
+}
+
+// BaseUpdatePolicy devolve a política configurada para o tipo de base e se a
+// chave correspondente está definida.
+func (d DeliveryConfig) BaseUpdatePolicy(baseKind string) (string, bool) {
+	var value *string
+	switch baseKind {
+	case BaseUpdateKindDefaultBranch:
+		value = d.BaseUpdate.DefaultBranch
+	case BaseUpdateKindStacked:
+		value = d.BaseUpdate.Stacked
+	default:
+		return "", false
+	}
+	if value == nil {
+		return "", false
+	}
+	policy := strings.ToLower(strings.TrimSpace(*value))
+	return policy, true
+}
+
 type DeliveryConfig struct {
 	Mode                      string            `yaml:"mode"` // auto|pr|local|none
 	PR                        *bool             `yaml:"pr"`
@@ -174,6 +311,7 @@ type DeliveryConfig struct {
 	CITimeout                 Duration          `yaml:"ci_timeout"`
 	CIPollInterval            Duration          `yaml:"ci_poll_interval"`
 	MaxFixRounds              int               `yaml:"max_fix_rounds"`
+	GuidedRounds              int               `yaml:"guided_rounds"`
 	CIFix                     *bool             `yaml:"ci_fix"`
 	CIFixChecks               []string          `yaml:"ci_fix_checks"`
 	CIFixTestFiles            []string          `yaml:"ci_fix_test_files"`
@@ -186,6 +324,7 @@ type DeliveryConfig struct {
 	ResolveConflicts          string            `yaml:"resolve_conflicts"`
 	ConflictMaxRounds         int               `yaml:"conflict_max_rounds"`
 	ResumePolicy              string            `yaml:"resume_policy"`
+	BaseUpdate                BaseUpdateConfig  `yaml:"base_update"`
 	Reviewers                 ReviewersConfig   `yaml:"reviewers"`
 	ReviewersCount            int               `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery manual e
@@ -412,6 +551,16 @@ func (d DeliveryConfig) MaxAddedLinesValue() int {
 	return *d.MaxAddedLines
 }
 
+// GuidedRoundsValue devolve o número efetivo de rodadas liberadas quando a
+// orientação humana não informa rounds explicitamente. Ausência ou 0 usa 1;
+// valores negativos são inválidos em Validate.
+func (d DeliveryConfig) GuidedRoundsValue() int {
+	if d.GuidedRounds == 0 {
+		return 1
+	}
+	return d.GuidedRounds
+}
+
 // DrainTimeoutValue devolve o prazo de drain configurado e se o campo existe.
 // Ausente preserva o default de cada caminho (stop/SIGINT 5m, restart 15m).
 func (d Defaults) DrainTimeoutValue() (time.Duration, bool) {
@@ -514,12 +663,69 @@ func (n NetworkConfig) JitterValue() float64 {
 type IntakeConfig struct {
 	RiskLabels          []string `yaml:"risk_labels"`
 	MinDescriptionChars int      `yaml:"min_description_chars"`
+	ScopeMode           string   `yaml:"scope_mode"`
+}
+
+const (
+	ScopeModeOff      = "off"
+	ScopeModeClassify = "classify"
+	ScopeModeShortcut = "shortcut"
+)
+
+// ScopeModeValue devolve o modo efetivo de classificação de escopo.
+// Configs construídas à mão (sem Normalize) tratam vazio/desconhecido como off.
+func (i IntakeConfig) ScopeModeValue() string {
+	switch strings.ToLower(strings.TrimSpace(i.ScopeMode)) {
+	case ScopeModeClassify:
+		return ScopeModeClassify
+	case ScopeModeShortcut:
+		return ScopeModeShortcut
+	default:
+		return ScopeModeOff
+	}
 }
 
 type StageConfig struct {
-	Engine string `yaml:"engine"`
-	Model  string `yaml:"model"`
+	Engine string   `yaml:"engine"`
+	Model  string   `yaml:"model"`
+	Agent  string   `yaml:"agent"`
+	MCP    []string `yaml:"mcp"`
+
+	// agentSet distingue agent ausente de agent explicitamente vazio/inválido.
+	// Não é serializado e não participa do walker de chaves desconhecidas.
+	agentSet bool
 }
+
+// UnmarshalYAML preserva a distinção entre agent ausente e agent presente
+// (inclusive vazio) e entre mcp ausente (nil) e mcp: [] (slice não-nil vazia).
+func (s *StageConfig) UnmarshalYAML(node *yaml.Node) error {
+	type rawStage struct {
+		Engine string   `yaml:"engine"`
+		Model  string   `yaml:"model"`
+		Agent  string   `yaml:"agent"`
+		MCP    []string `yaml:"mcp"`
+	}
+	var raw rawStage
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	*s = StageConfig{Engine: raw.Engine, Model: raw.Model, Agent: raw.Agent, MCP: raw.MCP}
+	if node != nil && node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value != "agent" {
+				continue
+			}
+			if node.Content[i+1].Tag != "!!null" {
+				s.agentSet = true
+			}
+		}
+	}
+	return nil
+}
+
+// IsStageAgentSet informa se o campo agent foi declarado explicitamente no
+// YAML, mesmo que vazio.
+func (s StageConfig) IsStageAgentSet() bool { return s.agentSet }
 
 type TelemetryConfig struct {
 	Provider      string `yaml:"provider"`
@@ -719,6 +925,9 @@ type Config struct {
 	Cleanup       CleanupConfig           `yaml:"cleanup"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
+	// EnvFile é o caminho relativo à raiz do arquivo de variáveis de ambiente
+	// repassadas a testes e engines. Vazio desliga o recurso.
+	EnvFile string `yaml:"env_file,omitempty"`
 
 	// Warnings acumula avisos de chaves desconhecidas do YAML e de
 	// migração/normalização. Não é serializado e não é editável pelo
@@ -937,6 +1146,16 @@ func (c *Config) applyDefaults() {
 	if c.Intake.MinDescriptionChars == 0 {
 		c.Intake.MinDescriptionChars = 10
 	}
+	rawScopeMode := strings.TrimSpace(c.Intake.ScopeMode)
+	switch strings.ToLower(rawScopeMode) {
+	case "":
+		c.Intake.ScopeMode = ScopeModeOff
+	case ScopeModeOff, ScopeModeClassify, ScopeModeShortcut:
+		c.Intake.ScopeMode = strings.ToLower(rawScopeMode)
+	default:
+		c.Intake.ScopeMode = ScopeModeOff
+		c.addWarning(fmt.Sprintf("intake.scope_mode inválido %q (use off, classify ou shortcut); usando off", rawScopeMode))
+	}
 	if c.Delivery.Merge == "" {
 		c.Delivery.Merge = "manual"
 	}
@@ -951,6 +1170,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Delivery.MaxFixRounds == 0 {
 		c.Delivery.MaxFixRounds = 3
+	}
+	if c.Delivery.GuidedRounds == 0 {
+		c.Delivery.GuidedRounds = 1
 	}
 	if len(c.Delivery.CIFixChecks) == 0 {
 		c.Delivery.CIFixChecks = []string{"verify"}
@@ -1030,16 +1252,49 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if _, err := envfile.NormalizePath(c.EnvFile); err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
 	if _, ok := c.Engines[c.Defaults.Engine]; !ok {
 		return fmt.Errorf("engine padrão %q não está configurado", c.Defaults.Engine)
 	}
-	for stage, sc := range c.Stages {
-		if sc.Engine == "" {
-			continue
+	stageNames := make([]string, 0, len(c.Stages))
+	for stage := range c.Stages {
+		stageNames = append(stageNames, stage)
+	}
+	sort.Strings(stageNames)
+	for _, stage := range stageNames {
+		sc := c.Stages[stage]
+		if sc.Engine != "" {
+			if _, ok := c.Engines[sc.Engine]; !ok {
+				return fmt.Errorf("engine %q do estágio %q não está configurado", sc.Engine, stage)
+			}
 		}
-		if _, ok := c.Engines[sc.Engine]; !ok {
-			return fmt.Errorf("engine %q do estágio %q não está configurado", sc.Engine, stage)
+		if sc.Agent != "" || sc.agentSet {
+			agent, err := NormalizeStageAgent(sc.Agent)
+			if err != nil {
+				return fmt.Errorf("stages.%s.agent: %w", stage, err)
+			}
+			if agent != sc.Agent {
+				sc.Agent = agent
+			}
 		}
+		if sc.MCP != nil {
+			normalized, err := NormalizeStageMCP(sc.MCP)
+			if err != nil {
+				return fmt.Errorf("stages.%s.mcp: %w", stage, err)
+			}
+			sc.MCP = normalized
+			engineName := c.StageEngine(stage)
+			ec, err := c.EngineConfig(engineName)
+			if err != nil {
+				return fmt.Errorf("stages.%s.mcp: %w", stage, err)
+			}
+			if err := ValidateStageMCPList(stage, engineName, ec, normalized); err != nil {
+				return err
+			}
+		}
+		c.Stages[stage] = sc
 	}
 	for engineName, ec := range c.Engines {
 		for model, pricing := range ec.Pricing {
@@ -1048,6 +1303,24 @@ func (c *Config) Validate() error {
 					"engines.%s.pricing.%s: valores de pricing não podem ser negativos",
 					engineName, model,
 				)
+			}
+		}
+	}
+	engineNames := make([]string, 0, len(c.Engines))
+	for engineName := range c.Engines {
+		engineNames = append(engineNames, engineName)
+	}
+	sort.Strings(engineNames)
+	for _, engineName := range engineNames {
+		ec := c.Engines[engineName]
+		serverNames := make([]string, 0, len(ec.MCP))
+		for serverName := range ec.MCP {
+			serverNames = append(serverNames, serverName)
+		}
+		sort.Strings(serverNames)
+		for _, serverName := range serverNames {
+			if err := ValidateMCPServer(engineName, serverName, ec.MCP[serverName]); err != nil {
+				return err
 			}
 		}
 	}
@@ -1132,6 +1405,16 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
 	}
+	if c.Delivery.BaseUpdate.DefaultBranch != nil {
+		if _, err := NormalizeBaseUpdatePolicy(BaseUpdatePath(BaseUpdateKindDefaultBranch), *c.Delivery.BaseUpdate.DefaultBranch); err != nil {
+			return err
+		}
+	}
+	if c.Delivery.BaseUpdate.Stacked != nil {
+		if _, err := NormalizeBaseUpdatePolicy(BaseUpdatePath(BaseUpdateKindStacked), *c.Delivery.BaseUpdate.Stacked); err != nil {
+			return err
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.PRMeta)) {
 	case "", "fixed", "agent":
 	default:
@@ -1152,6 +1435,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Delivery.MaxAddedLines != nil && *c.Delivery.MaxAddedLines < 0 {
 		return fmt.Errorf("delivery.max_added_lines não pode ser negativo")
+	}
+	if c.Delivery.GuidedRounds < 0 {
+		return fmt.Errorf("delivery.guided_rounds não pode ser negativo")
 	}
 	if err := c.Delivery.Reviewers.Validate(); err != nil {
 		return err
@@ -1264,6 +1550,119 @@ func (c *Config) EngineConfig(name string) (EngineConfig, error) {
 	return ec, nil
 }
 
+// NormalizeStageAgent normaliza e valida o nome do agente de um estágio. O
+// erro nunca ecoa o valor bruto recebido.
+func NormalizeStageAgent(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", fmt.Errorf("agente não pode ser vazio")
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("nome de agente inválido (não use espaços nem caracteres de controle)")
+		}
+	}
+	return trimmed, nil
+}
+
+// NormalizeStageMCP normaliza a allowlist de MCPs de um estágio. nil permanece
+// nil (campo ausente); slice não-nil vazio permanece não-nil (restrição
+// explícita a nenhum MCP). Itens recebem trim; vazios e duplicatas falham.
+func NormalizeStageMCP(names []string) ([]string, error) {
+	if names == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
+	for _, raw := range names {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, fmt.Errorf("nome de servidor MCP vazio não é permitido")
+		}
+		if seen[trimmed] {
+			return nil, fmt.Errorf("servidor MCP %q duplicado", trimmed)
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out, nil
+}
+
+// IsResearchStage identifica os estágios de investigação que usam o perfil
+// research.
+func IsResearchStage(stage string) bool {
+	switch stage {
+	case "intake", "requirements", "architect":
+		return true
+	default:
+		return false
+	}
+}
+
+// StageProfile devolve o perfil efetivo do estágio.
+func StageProfile(stage string) string {
+	if IsResearchStage(stage) {
+		return "research"
+	}
+	return "default"
+}
+
+// EngineDriver devolve o driver efetivo do engine, com fallback para o nome.
+func (c *Config) EngineDriver(engineName string) string {
+	if ec, ok := c.Engines[engineName]; ok && strings.TrimSpace(ec.Driver) != "" {
+		return strings.TrimSpace(ec.Driver)
+	}
+	return engineName
+}
+
+// StageAgentForEngine devolve o agente efetivo do estágio para o engine
+// resolvido. Configuração explícita tem precedência; nos estágios de pesquisa
+// com driver opencode o default é aiw-research.
+func (c *Config) StageAgentForEngine(stage, engineName string) string {
+	if sc, ok := c.Stages[stage]; ok {
+		if agent := strings.TrimSpace(sc.Agent); agent != "" {
+			return agent
+		}
+	}
+	if IsResearchStage(stage) && c.EngineDriver(engineName) == "opencode" {
+		return "aiw-research"
+	}
+	return ""
+}
+
+// StageMCPAllowlist devolve a allowlist explícita do estágio e se há restrição.
+// Ausente em estágio normal devolve (nil, false) = todos os MCPs ativos;
+// ausente em estágio de pesquisa ou [] explícito devolve lista vazia restrita.
+func (c *Config) StageMCPAllowlist(stage string) ([]string, bool) {
+	if sc, ok := c.Stages[stage]; ok && sc.MCP != nil {
+		names := make([]string, 0, len(sc.MCP))
+		for _, name := range sc.MCP {
+			trimmed := strings.TrimSpace(name)
+			if trimmed != "" {
+				names = append(names, trimmed)
+			}
+		}
+		sort.Strings(names)
+		return names, true
+	}
+	if IsResearchStage(stage) {
+		return []string{}, true
+	}
+	return nil, false
+}
+
+// ValidateStageMCPList valida a allowlist normalizada contra os servidores
+// configurados no engine informado. Erros citam apenas path e nome do servidor,
+// nunca headers/environment/URL.
+func ValidateStageMCPList(stage, engineName string, ec EngineConfig, names []string) error {
+	for _, name := range names {
+		if _, ok := ec.MCP[name]; !ok {
+			return fmt.Errorf("stages.%s.mcp: servidor %q não configurado em engines.%s.mcp", stage, name, engineName)
+		}
+	}
+	return nil
+}
+
 func (c *Config) StageEngine(stage string) string {
 	if sc, ok := c.Stages[stage]; ok && sc.Engine != "" {
 		return sc.Engine
@@ -1280,6 +1679,40 @@ func (c *Config) StageModel(stage string) string {
 		return ""
 	}
 	return ec.Model
+}
+
+// EnvFileEnabled informa se env_file está configurado.
+func (c *Config) EnvFileEnabled() bool {
+	return c != nil && strings.TrimSpace(c.EnvFile) != ""
+}
+
+// LoadEnvFile lê e valida o env_file uma única vez, devolvendo um snapshot
+// imutável. Sem env_file devolve nil, nil.
+func (c *Config) LoadEnvFile() (*envfile.Snapshot, error) {
+	if c == nil || !c.EnvFileEnabled() {
+		return nil, nil
+	}
+	return envfile.Load(c.Root, c.EnvFile)
+}
+
+// ResolveEnvFilePath devolve o caminho absoluto do env_file configurado.
+func (c *Config) ResolveEnvFilePath() string {
+	if c == nil || !c.EnvFileEnabled() {
+		return ""
+	}
+	return filepath.Join(c.Root, c.EnvFile)
+}
+
+// ValidateEnvFile valida existência, leitura e sintaxe do env_file, se
+// configurado. Permissões e git ficam a cargo do aiw doctor.
+func (c *Config) ValidateEnvFile() error {
+	if c == nil || !c.EnvFileEnabled() {
+		return nil
+	}
+	if _, err := c.LoadEnvFile(); err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
+	return nil
 }
 
 func (c *Config) ResolvePath(p string) string {
@@ -1324,6 +1757,12 @@ const DefaultConfigYAML = `engines:
     #     url: https://mcp.linear.app/mcp/readonly
     #     headers:
     #       Authorization: Bearer ${LINEAR_API_KEY}
+    #   fs:
+    #     type: local
+    #     command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    #     cwd: .
+    #     environment:
+    #       API_KEY: ${API_KEY}
     permission_mode: acceptEdits
     allowed_tools:
       - Read
@@ -1342,6 +1781,12 @@ const DefaultConfigYAML = `engines:
     #     url: https://mcp.linear.app/mcp/readonly
     #     headers:
     #       Authorization: Bearer ${LINEAR_API_KEY}
+    #   fs:
+    #     type: local
+    #     command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    #     cwd: .
+    #     environment:
+    #       API_KEY: ${API_KEY}
     # auto_approve: true   # apenas em worktree isolado
     # pricing:             # opt-in; usado só quando o custo reportado é 0
     #   opencode-go/deepseek-v4.1-flash:
@@ -1450,6 +1895,7 @@ tasks:
   #   # key_env: TRELLO_KEY
   #   # token_env: TRELLO_TOKEN
 
+# env_file: .aiw/env   # arquivo opcional CHAVE=valor (relativo à raiz)
 codebase:
   path: .
   # remote: origin
@@ -1496,6 +1942,7 @@ network:
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]
   min_description_chars: 10
+  scope_mode: off      # off|classify|shortcut
 `
 
 func WriteDefault(root string, force bool) (string, error) {

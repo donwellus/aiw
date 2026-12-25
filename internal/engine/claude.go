@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 type Claude struct {
 	name     string
 	cfg      config.EngineConfig
+	dataDir  string
 	mcpPath  string
 	mcpNames []string
 }
@@ -32,7 +32,7 @@ func NewClaude(name string, cfg config.EngineConfig, dataDir string) (*Claude, e
 	if err != nil {
 		return nil, err
 	}
-	return &Claude{name: name, cfg: cfg, mcpPath: mcpPath, mcpNames: mcpNames}, nil
+	return &Claude{name: name, cfg: cfg, dataDir: dataDir, mcpPath: mcpPath, mcpNames: mcpNames}, nil
 }
 
 func (c *Claude) Name() string {
@@ -48,21 +48,27 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 		defer cancel()
 	}
 
-	args := c.claudeArgs(req)
+	mcpPath, mcpNames, err := writeClaudeMCPFiltered(c.dataDir, c.name, c.cfg, req.MCPRestricted, req.MCPAllowlist)
+	if err != nil {
+		return Result{ExitCode: -1, Stderr: err.Error(), ArtifactPaths: []string{}}, err
+	}
+	args := c.claudeArgsFor(req, mcpPath, mcpNames)
 
 	cmd := exec.CommandContext(cctx, c.cfg.Bin, args...)
 	cmd.Dir = req.Workdir
-	cmd.Env = append(os.Environ(), req.Env...)
+	cmd.Env = commandEnv(req.Env)
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	runErr := cmd.Run()
 	result := Result{
-		Raw:      stdout.Bytes(),
-		Command:  displayCommand(c.cfg.Bin, args),
-		Duration: time.Since(start),
+		Raw:           stdout.Bytes(),
+		Command:       displayCommand(c.cfg.Bin, args),
+		Duration:      time.Since(start),
+		ExitCode:      -1,
+		ArtifactPaths: []string{},
 	}
 	parsed, parseErr := parseClaudeOutput(stdout.Bytes())
 	if parseErr == nil {
@@ -76,31 +82,51 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 	} else {
 		result.Output = strings.TrimSpace(stdout.String())
 	}
-	if err != nil {
+	if runErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
-		classified := netcheck.ClassifyOutput("engine:"+c.name+"/"+req.Stage, msg, exitCode(err), err)
+		result.ExitCode = exitCode(runErr)
+		result.Stderr = stderr.String()
+		if result.Stderr == "" {
+			result.Stderr = stdout.String()
+		}
+		classified := netcheck.ClassifyOutput("engine:"+c.name+"/"+req.Stage, msg, exitCode(runErr), runErr)
 		if netcheck.IsNetwork(classified) {
 			return result, classified
 		}
-		return result, fmt.Errorf("claude falhou no estágio %s: %w: %s", req.Stage, err, truncate(msg, 2000))
+		return result, fmt.Errorf("claude falhou no estágio %s: %w: %s", req.Stage, runErr, truncate(msg, 2000))
 	}
 	if parsed != nil && parsed.IsError {
+		result.Stderr = firstNonEmptyString(stderr.String(), parsed.Result, result.Output)
 		classified := netcheck.ClassifyOutput("engine:"+c.name+"/"+req.Stage, parsed.Result, -1, nil)
 		if netcheck.IsNetwork(classified) {
 			return result, classified
 		}
 		return result, fmt.Errorf("claude retornou erro no estágio %s: %s", req.Stage, truncate(parsed.Result, 2000))
 	}
+	result.ExitCode = 0
 	return result, nil
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // claudeArgs monta o argv do Claude CLI. O prompt NÃO entra no argv: é enviado
 // por stdin em Run. Invariante: --allowedTools é variádico no Claude CLI e por
 // isso deve ser SEMPRE o último grupo; novos argumentos entram antes dele.
 func (c *Claude) claudeArgs(req Request) []string {
+	return c.claudeArgsFor(req, c.mcpPath, c.mcpNames)
+}
+
+func (c *Claude) claudeArgsFor(req Request, mcpPath string, mcpNames []string) []string {
 	model := req.Model
 	if model == "" {
 		model = c.cfg.Model
@@ -115,14 +141,14 @@ func (c *Claude) claudeArgs(req Request) []string {
 	if req.SessionID != "" {
 		args = append(args, "--session-id", req.SessionID)
 	}
-	if c.mcpPath != "" {
-		args = append(args, "--mcp-config", c.mcpPath)
+	if mcpPath != "" {
+		args = append(args, "--mcp-config", mcpPath)
 	}
 	args = append(args, c.cfg.ExtraArgs...)
 
-	allowed := make([]string, 0, len(c.cfg.AllowedTools)+len(c.mcpNames))
+	allowed := make([]string, 0, len(c.cfg.AllowedTools)+len(mcpNames))
 	allowed = append(allowed, c.cfg.AllowedTools...)
-	for _, mcpName := range c.mcpNames {
+	for _, mcpName := range mcpNames {
 		allowed = append(allowed, "mcp__"+mcpName)
 	}
 	if len(allowed) > 0 {

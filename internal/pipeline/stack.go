@@ -537,6 +537,13 @@ func (p *Pipeline) CompleteStackPropagation(ctx context.Context, runID string) e
 		parentRun = run.StackParent.RunID
 	}
 	baseRef := baseBranch(ctx, run)
+	if run.BranchSync != nil {
+		p.clearResolutionRef(ctx, run, run.Worktree)
+		if run.BranchSync.Status == "failed" {
+			run.BranchSync = nil
+			run.Error = ""
+		}
+	}
 	run.StackSyncPending = false
 	p.updateDeliveryAfterStackSync(run)
 	p.save(run, p.runDir(run))
@@ -555,6 +562,60 @@ func (p *Pipeline) CompleteStackPropagation(ctx context.Context, runID string) e
 	return nil
 }
 
+// RecordStackSyncSkip persiste a notificação única de pulo do gate de sync
+// para o par de commits atual e emite branch.sync.skipped.
+func (p *Pipeline) RecordStackSyncSkip(ctx context.Context, runID, fromHead, toCommit, reason string) error {
+	if p == nil || p.Cfg == nil {
+		return errors.New("pipeline sem config")
+	}
+	snapshot, err := LoadRun(p.Cfg, runID)
+	if err != nil {
+		return err
+	}
+	guard, ok, err := acquireRunMutation(p.Cfg, snapshot)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errRunBusyForStackMutation
+	}
+	defer guard.Release()
+	run, err := LoadRun(p.Cfg, runID)
+	if err != nil {
+		return err
+	}
+	st := run.BranchSync
+	if st == nil || st.Status != "failed" {
+		return nil
+	}
+	if st.FromHead != fromHead || st.ToCommit != toCommit {
+		return nil
+	}
+	if st.SkipNotified {
+		return nil
+	}
+	st.SkipNotified = true
+	p.save(run, p.runDir(run))
+	nextRetry := ""
+	if !st.NextRetryAt.IsZero() {
+		nextRetry = st.NextRetryAt.UTC().Format(time.RFC3339Nano)
+	}
+	appendEvent(p.runDir(run), "branch.sync.skipped", map[string]any{
+		"run_id":          run.ID,
+		"base_ref":        st.BaseRef,
+		"from_head":       fromHead,
+		"to_commit":       toCommit,
+		"stage":           st.Stage,
+		"failure_kind":    st.FailureKind,
+		"attempts":        st.Attempts,
+		"reason":          reason,
+		"last_error":      st.LastError,
+		"expected_action": BranchSyncAction(st),
+		"next_retry_at":   nextRetry,
+	})
+	return nil
+}
+
 var errRunBusyForStackMutation = errors.New("run ocupada por operação concorrente")
 
 // IsRunBusyForStackMutation informa se uma tentativa de mutação de pilha foi
@@ -564,9 +625,10 @@ func IsRunBusyForStackMutation(err error) bool {
 }
 
 // completeStackAlreadyCurrentWithDelivery finaliza o caminho already_current
-// do SyncBranch para sync de pilha. Quando o delivery é gerenciado pelo ciclo
-// de review, restaura exatamente o estado anterior (sem waiting_ci).
-func (p *Pipeline) completeStackAlreadyCurrentWithDelivery(run *RunState, oldHead, baseCommit, baseRef, strategy string, previous *DeliveryState, manageDelivery bool) {
+// do SyncBranch para sync de pilha, atualizando BranchSync/BaseCommit/CIFix e
+// emitindo stack.synced. Quando o delivery é gerenciado pelo ciclo de review,
+// restaura exatamente o estado anterior (sem waiting_ci).
+func (p *Pipeline) completeStackAlreadyCurrentWithDelivery(ctx context.Context, run *RunState, oldHead, baseCommit, baseRef, strategy string, previous *DeliveryState, manageDelivery bool) {
 	if run == nil {
 		return
 	}
@@ -578,6 +640,7 @@ func (p *Pipeline) completeStackAlreadyCurrentWithDelivery(run *RunState, oldHea
 	run.CIFix.LastHead = oldHead
 	run.CIFix.LastHeadSource = "branch_sync"
 	run.CIFix.UpdatedAt = now
+	p.clearResolutionRef(ctx, run, run.Worktree)
 	run.BranchSync = &BranchSyncState{
 		Status:    "already_current",
 		Strategy:  strategy,
@@ -587,6 +650,7 @@ func (p *Pipeline) completeStackAlreadyCurrentWithDelivery(run *RunState, oldHea
 		ToCommit:  baseCommit,
 		UpdatedAt: now,
 	}
+	run.Error = ""
 	parentTask, parentRun := "", ""
 	if run.StackParent != nil {
 		parentTask = run.StackParent.TaskID

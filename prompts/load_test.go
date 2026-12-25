@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"text/template"
 )
 
 func writePrompt(t *testing.T, dir, name, content string) string {
@@ -300,5 +301,30 @@ func TestLoadRejectsUnreadableDir(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), dir) {
 		t.Fatalf("erro sem caminho: %v", err)
+	}
+}
+
+func TestCustomReviewPromptWithoutNewFieldsRendersZero(t *testing.T) {
+	dir := t.TempDir()
+	const custom = "REVIEW {{.Task.Title}} {{.Diff}} {{.ReviewRound}} {{range .Attachments}}{{.}}{{end}}\n"
+	writePrompt(t, dir, "review.md", custom)
+	set, _, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	sel, ok := set.Selected("review")
+	if !ok || sel.Source != SourceCustom {
+		t.Fatalf("seleção custom inesperada: %+v, %v", sel, ok)
+	}
+	tmpl, err := template.New("review").Option("missingkey=zero").Parse(sel.Body)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var rendered strings.Builder
+	if err := tmpl.Execute(&rendered, Data{}); err != nil {
+		t.Fatalf("Execute com dado zero: %v", err)
+	}
+	if !strings.HasPrefix(rendered.String(), "REVIEW ") {
+		t.Fatalf("renderização inesperada: %q", rendered.String())
 	}
 }

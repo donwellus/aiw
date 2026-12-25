@@ -55,32 +55,36 @@ type StatusCount struct {
 }
 
 type Task struct {
-	ID             string                         `json:"id" yaml:"id"`
-	Title          string                         `json:"title" yaml:"title"`
-	Source         string                         `json:"source" yaml:"source"`
-	Status         string                         `json:"status" yaml:"status"`
-	Stage          string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
-	Delivery       string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
-	DeliveryState  *pipeline.DeliveryStateView    `json:"delivery_state,omitempty" yaml:"delivery_state,omitempty"`
-	BaseSync       *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
-	BaseCommit     string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
-	BaseBranch     string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
-	StackParent    *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
-	Network        *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
-	RunID          string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
-	Location       string                         `json:"location,omitempty" yaml:"location,omitempty"`
-	DependsOn      []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
-	BlockedBy      []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
-	BlockedReason  string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
-	Author         string                         `json:"author,omitempty" yaml:"author,omitempty"`
-	ApprovalReason string                         `json:"approval_reason,omitempty" yaml:"approval_reason,omitempty"`
-	CostUSD        float64                        `json:"cost_usd" yaml:"cost_usd"`
-	InputTokens    int                            `json:"input_tokens" yaml:"input_tokens"`
-	OutputTokens   int                            `json:"output_tokens" yaml:"output_tokens"`
-	UpdatedAt      time.Time                      `json:"updated_at" yaml:"updated_at"`
-	PRURL          string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
-	CILogs         map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
-	Error          string                         `json:"error,omitempty" yaml:"error,omitempty"`
+	ID               string                         `json:"id" yaml:"id"`
+	Title            string                         `json:"title" yaml:"title"`
+	Source           string                         `json:"source" yaml:"source"`
+	Status           string                         `json:"status" yaml:"status"`
+	Stage            string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
+	Delivery         string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	DeliveryState    *pipeline.DeliveryStateView    `json:"delivery_state,omitempty" yaml:"delivery_state,omitempty"`
+	BaseSync         *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	BranchSync       *pipeline.BranchSyncState      `json:"branch_sync,omitempty" yaml:"branch_sync,omitempty"`
+	BranchSyncAction string                         `json:"branch_sync_action,omitempty" yaml:"branch_sync_action,omitempty"`
+	BaseUpdate       *pipeline.BaseUpdateState      `json:"base_update,omitempty" yaml:"base_update,omitempty"`
+	BaseCommit       string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
+	BaseBranch       string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
+	StackParent      *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
+	Network          *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
+	Scope            *pipeline.ScopeState           `json:"scope,omitempty" yaml:"scope,omitempty"`
+	RunID            string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Location         string                         `json:"location,omitempty" yaml:"location,omitempty"`
+	DependsOn        []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	BlockedBy        []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
+	BlockedReason    string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
+	Author           string                         `json:"author,omitempty" yaml:"author,omitempty"`
+	ApprovalReason   string                         `json:"approval_reason,omitempty" yaml:"approval_reason,omitempty"`
+	CostUSD          float64                        `json:"cost_usd" yaml:"cost_usd"`
+	InputTokens      int                            `json:"input_tokens" yaml:"input_tokens"`
+	OutputTokens     int                            `json:"output_tokens" yaml:"output_tokens"`
+	UpdatedAt        time.Time                      `json:"updated_at" yaml:"updated_at"`
+	PRURL            string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
+	CILogs           map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
+	Error            string                         `json:"error,omitempty" yaml:"error,omitempty"`
 	// DeliveryNextPollAt é o hint de quando o daemon pretende executar a
 	// próxima passagem periódica de delivery (delivery.merge: manual ou
 	// delegated).
@@ -348,10 +352,19 @@ func applyRun(row *Task, run *pipeline.RunState) {
 		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}
 	row.BaseSync = run.BaseSync
+	row.BaseUpdate = run.BaseUpdate
+	row.BranchSync = run.BranchSync
+	if run.BranchSync != nil {
+		row.BranchSyncAction = pipeline.BranchSyncAction(run.BranchSync)
+	}
 	row.BaseCommit = run.BaseCommit
 	row.BaseBranch = run.BaseBranch
 	row.StackParent = run.StackParent
 	row.Network = run.Network
+	if run.Scope != nil {
+		scope := *run.Scope
+		row.Scope = &scope
+	}
 	if row.Title == "" {
 		row.Title = run.Task.Title
 	}

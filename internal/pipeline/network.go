@@ -35,6 +35,7 @@ func (p *Pipeline) handleNetworkFailure(run *RunState, runErr error, dir string)
 	if run == nil || !p.networkEnabled() || !netcheck.IsNetwork(runErr) {
 		return nil
 	}
+	run.DrainPauseRequestID = ""
 	now := time.Now().UTC()
 	if run.Network == nil {
 		run.Network = &NetworkState{}

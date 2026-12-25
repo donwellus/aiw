@@ -19,6 +19,7 @@ import (
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/control"
 	"github.com/donwellus/aiw/internal/daemonevents"
+	"github.com/donwellus/aiw/internal/daemonrestart"
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -164,6 +165,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			printConfigWarnings(cmd, cfg)
+			if err := cfg.ValidateEnvFile(); err != nil {
+				return err
+			}
 			resolvedDrainTimeout, drainOrigin := resolveDrainTimeout(
 				cmd.Flags().Changed("drain-timeout"), drainTimeout, cfg)
 			set, err := loadPromptSet(cmd, cfg, repoFlag)
@@ -455,6 +459,15 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					case drainAborted:
 						pool.SetPaused(false)
 						fmt.Fprintln(logOut, "[daemon] draining cancelado; retomando")
+						if drainState.RequestID != "" {
+							if restartState, ok := daemonrestart.LoadState(cfg, drainState.RequestID); ok && restartState.Status == daemonrestart.StatusCanceled {
+								if resumed, resumeErr := control.ResumeDrainPaused(context.Background(), cfg, drainState.RequestID); resumeErr != nil {
+									fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: retomada seletiva de runs: %v\n", resumeErr)
+								} else if len(resumed.Runs) > 0 {
+									fmt.Fprintf(logOut, "[daemon] retomada seletiva: %d run(s) processada(s)\n", len(resumed.Runs))
+								}
+							}
+						}
 						continue
 					case drainCompleted:
 						drained = true
@@ -785,6 +798,11 @@ func waitDrain(ctx context.Context, dataDir string, pool *runner.Pool, cleanupWo
 		poolIdle := pool.Active() == 0
 		cleanupIdle := cleanupWorker.BeginDrain()
 		if poolIdle && cleanupIdle && executor.BeginDrain() {
+			if err := draining.CommitActive(dataDir); err != nil {
+				cleanupWorker.AbortDrain()
+				executor.AbortDrain()
+				return drainAborted
+			}
 			cleanupWorker.DiscardPending()
 			return drainCompleted
 		}

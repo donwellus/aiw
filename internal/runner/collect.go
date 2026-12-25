@@ -166,11 +166,22 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			})
 			continue
 		}
-		if !force {
-			if outcome, skip := r.Check(task, false); skip {
-				skips = append(skips, outcome)
-				continue
+		sourceName := task.Source
+		if sourceName == "" {
+			sourceName = src.Name()
+		}
+		if outcome, skip := r.Check(task, force); skip {
+			if outcome.Status == "paused" {
+				dependencyResult := resolver.EvaluateScoped(ctx, tasks, task, dependency.Scope{Source: sourceName, Repo: repo})
+				if err := r.syncPausedDependency(task, dependencyResult); err != nil {
+					r.warn("falha ao atualizar dependências de tarefa pausada", "task", task.ExternalID, "error", err)
+				}
+				if dependencyResult.Blocked {
+					outcome.BlockedBy = append([]string(nil), dependencyResult.BlockedBy...)
+				}
 			}
+			skips = append(skips, outcome)
+			continue
 		}
 		if authorizer, ok := src.(source.Authorizer); ok && authorizer.CollectionPolicyEnabled() {
 			decision, authErr := authorizer.Authorize(ctx, task)
@@ -217,10 +228,6 @@ func (r *Runner) Collect(ctx context.Context, src source.Source, filter source.F
 			})
 			continue
 		}
-		sourceName := task.Source
-		if sourceName == "" {
-			sourceName = src.Name()
-		}
 		dependencyResult := resolver.EvaluateScoped(ctx, tasks, task, dependency.Scope{Source: sourceName, Repo: repo})
 		if dependencyResult.Blocked {
 			if err := r.markBlocked(task, dependencyResult); err != nil {
@@ -265,11 +272,34 @@ func (r *Runner) markBlocked(task *source.Task, result dependency.Result) error 
 			record.DependsOn = append([]string(nil), current.DependsOn...)
 		}
 		record.RunID = current.RunID
+		if current.Status == "paused" {
+			record.Status = "paused"
+		}
 		if sameBlockedRecord(current, record) {
 			return nil
 		}
 	}
 	return r.store.Put(record)
+}
+
+func (r *Runner) syncPausedDependency(task *source.Task, result dependency.Result) error {
+	record, found := r.lookupRecord(task)
+	if !found || record.Status != "paused" {
+		return nil
+	}
+	updated := record
+	updated.DependsOn = source.NormalizeDependencies(task.DependsOn)
+	if result.Blocked {
+		updated.BlockedBy = append([]string(nil), result.BlockedBy...)
+		updated.BlockedReason = result.Reason
+	} else {
+		updated.BlockedBy = nil
+		updated.BlockedReason = ""
+	}
+	if sameBlockedRecord(record, updated) {
+		return nil
+	}
+	return r.store.Put(updated)
 }
 
 func sameBlockedRecord(left, right state.TaskRecord) bool {
@@ -287,7 +317,20 @@ func sameBlockedRecord(left, right state.TaskRecord) bool {
 
 func (r *Runner) clearBlocked(task *source.Task) error {
 	record, found := r.lookupRecord(task)
-	if !found || record.Status != "blocked" {
+	if !found {
+		return nil
+	}
+	if record.Status == "paused" {
+		updated := record
+		updated.DependsOn = source.NormalizeDependencies(task.DependsOn)
+		updated.BlockedBy = nil
+		updated.BlockedReason = ""
+		if sameBlockedRecord(record, updated) {
+			return nil
+		}
+		return r.store.Put(updated)
+	}
+	if record.Status != "blocked" {
 		return nil
 	}
 	record.Status = "todo"

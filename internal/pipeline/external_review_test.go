@@ -496,8 +496,19 @@ func TestExternalReviewCommitRetryThenFixed(t *testing.T) {
 	if calls := countStepEngineCalls(t, cfg, run.ID, "external-review"); calls != 2 {
 		t.Fatalf("engine external-review chamado %d vez(es); esperado 2", calls)
 	}
-	if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.commit_invalid"); len(events) != 1 {
-		t.Fatalf("eventos external_review.commit_invalid = %d; esperado 1", len(events))
+	events := prJSONDeliveryEvents(t, cfg, run.ID)
+	invalid := findPRJSONEvent(events, "external_review.commit_invalid")
+	if len(invalid) != 1 || invalid[0]["attempt"] != float64(1) || invalid[0]["blocked"] != false || invalid[0]["counted"] != true || invalid[0]["round"] != float64(1) {
+		t.Fatalf("eventos external_review.commit_invalid = %+v", invalid)
+	}
+	if fixed := findPRJSONEvent(events, "external_review.fixed"); len(fixed) != 1 || fixed[0]["counted"] != true || fixed[0]["round"] != float64(1) {
+		t.Fatalf("eventos external_review.fixed = %+v", fixed)
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-blocked.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retry válido não pode criar external-review-blocked.md: %v", err)
+	}
+	if loaded.ExternalReview.AnalysisSeq != 1 {
+		t.Fatalf("AnalysisSeq = %d; esperado 1", loaded.ExternalReview.AnalysisSeq)
 	}
 }
 
@@ -541,12 +552,22 @@ func TestExternalReviewCommitInvalidBlocks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-blocked.md")); err != nil {
 		t.Fatalf("artefato de bloqueio ausente: %v", err)
 	}
-	events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.commit_invalid")
+	allEvents := prJSONDeliveryEvents(t, cfg, run.ID)
+	events := findPRJSONEvent(allEvents, "external_review.commit_invalid")
 	if len(events) != 2 {
 		t.Fatalf("eventos external_review.commit_invalid = %d; esperado 2", len(events))
 	}
-	if events[1]["blocked"] != true {
-		t.Fatalf("segundo evento deveria ter blocked=true: %+v", events[1])
+	if events[0]["attempt"] != float64(1) || events[0]["blocked"] != false || events[0]["counted"] != true || events[0]["round"] != float64(1) {
+		t.Fatalf("primeiro evento inesperado: %+v", events[0])
+	}
+	if events[1]["attempt"] != float64(2) || events[1]["blocked"] != true || events[1]["counted"] != true || events[1]["round"] != float64(1) {
+		t.Fatalf("segundo evento deveria ter attempt=2, blocked=true, counted=true: %+v", events[1])
+	}
+	if fixed := findPRJSONEvent(allEvents, "external_review.fixed"); len(fixed) != 0 {
+		t.Fatalf("bloqueio não pode emitir fixed: %+v", fixed)
+	}
+	if loaded.ExternalReview.AnalysisSeq != 1 {
+		t.Fatalf("AnalysisSeq = %d; esperado 1", loaded.ExternalReview.AnalysisSeq)
 	}
 	if calls := countStepEngineCalls(t, cfg, run.ID, "external-review"); calls != 2 {
 		t.Fatalf("engine external-review chamado %d vez(es); esperado 2", calls)
@@ -577,6 +598,16 @@ func TestExternalReviewNoActionDoesNotRequireCommit(t *testing.T) {
 	if len(loaded.ExternalReview.Processed) == 0 {
 		t.Fatal("NO_ACTION deveria marcar feedback como processado")
 	}
+	if loaded.ExternalReview.Rounds != 0 {
+		t.Fatalf("Rounds = %d; NO_ACTION não consome rodada", loaded.ExternalReview.Rounds)
+	}
+	if loaded.ExternalReview.AnalysisSeq != 1 {
+		t.Fatalf("AnalysisSeq = %d; esperado 1", loaded.ExternalReview.AnalysisSeq)
+	}
+	noActionEvents := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.no_action")
+	if len(noActionEvents) != 1 || noActionEvents[0]["counted"] != false || noActionEvents[0]["round"] != float64(1) {
+		t.Fatalf("eventos external_review.no_action = %+v", noActionEvents)
+	}
 	if events := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.commit_invalid"); len(events) != 0 {
 		t.Fatalf("NO_ACTION não pode emitir commit_invalid: %+v", events)
 	}
@@ -586,7 +617,7 @@ func TestExternalReviewNoActionDoesNotRequireCommit(t *testing.T) {
 }
 
 func TestExternalReviewConflictResumesNextRound(t *testing.T) {
-	p, cfg, run, _, logPath, reviewFile := externalReviewFixture(t, "run-external-conflict-resume", "linear", externalReviewFeedbackFixture)
+	p, cfg, run, _, logPath, _ := externalReviewFixture(t, "run-external-conflict-resume", "linear", externalReviewFeedbackFixture)
 
 	conflictFixer := filepath.Join(t.TempDir(), "conflict-fixer.sh")
 	script := "#!/bin/sh\nprintf 'DECISION: CONFLICT\\nREPLY: conflito de escopo\\nITEM_REPLY: thread-comment:C_external | precisa decidir\\nDETAILS: o pedido muda a spec\\n'\n"
@@ -636,53 +667,19 @@ func TestExternalReviewConflictResumesNextRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.ExternalReview.Rounds != 1 {
-		t.Fatalf("Rounds = %d; esperado 1 (resume sem feedback novo não reanalisa)", loaded.ExternalReview.Rounds)
+	if loaded.ExternalReview.Rounds != 0 {
+		t.Fatalf("Rounds = %d; conflito não consome rodada de correção", loaded.ExternalReview.Rounds)
 	}
-	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); !os.IsNotExist(err) {
-		t.Fatalf("resume sem novidade não deveria gerar nova rodada: %v", err)
+	if loaded.ExternalReview.AnalysisSeq != 2 {
+		t.Fatalf("AnalysisSeq = %d; esperado 2 (a fila não pode ser ignorada)", loaded.ExternalReview.AnalysisSeq)
+	}
+	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); err != nil {
+		t.Fatalf("nova análise não foi gerada: %v", err)
 	}
 	if len(loaded.ExternalReview.Processed) != 0 {
 		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
 	}
 	assertIDs(t, loaded.ExternalReview.PendingDecision, wantPending)
-
-	// Feedback novo no PR reabre o ciclo na rodada seguinte.
-	withNew := strings.Replace(externalReviewFeedbackFixture,
-		`{"id":"IC_external","body":"Comentário geral externo.","createdAt":"2026-01-04T00:00:00Z","url":"u4","author":{"login":"caio"}},`,
-		`{"id":"IC_external","body":"Comentário geral externo.","createdAt":"2026-01-04T00:00:00Z","url":"u4","author":{"login":"caio"}},{"id":"IC_new","body":"Ponto novo.","createdAt":"2026-01-05T00:00:00Z","url":"u5","author":{"login":"caio"}},`, 1)
-	if withNew == externalReviewFeedbackFixture {
-		t.Fatal("fixture não ganhou o comentário novo")
-	}
-	if err := os.WriteFile(reviewFile, []byte(withNew), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err = p.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
-	if !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("terceira passagem = %+v, %v; esperado ErrDeliveryPending", res, err)
-	}
-	loaded, err = LoadRun(cfg, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ExternalReview.Rounds != 2 {
-		t.Fatalf("Rounds = %d; esperado 2 com feedback novo", loaded.ExternalReview.Rounds)
-	}
-	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-round-2.md")); err != nil {
-		t.Fatalf("nova rodada não foi gerada: %v", err)
-	}
-	if len(loaded.ExternalReview.Processed) != 0 {
-		t.Fatalf("conflito não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
-	}
-	foundNew := false
-	for _, id := range loaded.ExternalReview.PendingDecision {
-		if id == "pr-comment:IC_new" {
-			foundNew = true
-		}
-	}
-	if !foundNew {
-		t.Fatalf("PendingDecision = %v; esperado conter pr-comment:IC_new", loaded.ExternalReview.PendingDecision)
-	}
 }
 
 func TestExternalReviewFixedFailsWhenSHAUnavailable(t *testing.T) {

@@ -679,23 +679,23 @@ func TestNeedsDecisionNoNoveltyNoOpAndLimitEvents(t *testing.T) {
 	if limitLoaded.Delivery.Status != DeliveryStatusNeedsDecision || limitLoaded.Delivery.Round != 1 {
 		t.Fatalf("limite delivery = %+v", limitLoaded.Delivery)
 	}
-	if limitF.calls(t) != 0 {
-		t.Fatalf("limite não deveria chamar corretor: %d", limitF.calls(t))
+	if limitF.calls(t) != 1 {
+		t.Fatalf("limite com feedback novo faz triagem no corretor: chamadas=%d", limitF.calls(t))
 	}
-	if containsSubsequence(deliveryStateStartedStatuses(t, limitF.cfg, limitF.run.ID), []string{DeliveryStatusFixing}) {
-		t.Fatalf("limite não deveria passar por fixing: %v", deliveryStateStartedStatuses(t, limitF.cfg, limitF.run.ID))
+	if !containsSubsequence(deliveryStateStartedStatuses(t, limitF.cfg, limitF.run.ID), []string{DeliveryStatusFixing, DeliveryStatusNeedsDecision}) {
+		t.Fatalf("triagem no limite deveria passar por fixing até needs_decision: %v", deliveryStateStartedStatuses(t, limitF.cfg, limitF.run.ID))
 	}
 	validateDeliveryStateTransitions(t, limitF.cfg, limitF.run.ID)
-	limitEnded := deliveryTransitionEvent(t, limitF.cfg, limitF.run.ID, "delivery.state.ended", DeliveryStatusAwaitingReview, DeliveryStatusNeedsDecision, 0)
+	limitEnded := deliveryTransitionEvent(t, limitF.cfg, limitF.run.ID, "delivery.state.ended", DeliveryStatusFixing, DeliveryStatusNeedsDecision, 2)
 	if _, ok := limitEnded["reason"].(string); !ok {
 		t.Fatalf("ended do limite sem reason = %+v", limitEnded)
 	}
-	if limitEnded["status"] != DeliveryStatusAwaitingReview || limitEnded["next_status"] != DeliveryStatusNeedsDecision ||
-		limitEnded["owner"] != DeliveryOwnerReviewer || limitEnded["worktree_in_use"] != false ||
-		strings.TrimSpace(limitEnded["worktree_reason"].(string)) != "" || limitEnded["ended_at"] == nil {
+	if limitEnded["status"] != DeliveryStatusFixing || limitEnded["next_status"] != DeliveryStatusNeedsDecision ||
+		limitEnded["owner"] != DeliveryOwnerAIW || limitEnded["worktree_in_use"] != true ||
+		strings.TrimSpace(limitEnded["worktree_reason"].(string)) == "" || limitEnded["ended_at"] == nil {
 		t.Fatalf("ended do limite = %+v", limitEnded)
 	}
-	limitStarted := deliveryTransitionEvent(t, limitF.cfg, limitF.run.ID, "delivery.state.started", DeliveryStatusAwaitingReview, DeliveryStatusNeedsDecision, 1)
+	limitStarted := deliveryTransitionEvent(t, limitF.cfg, limitF.run.ID, "delivery.state.started", DeliveryStatusFixing, DeliveryStatusNeedsDecision, 1)
 	if limitStarted["status"] != DeliveryStatusNeedsDecision || limitStarted["owner"] != DeliveryOwnerHuman ||
 		limitStarted["review_origin"] != ReviewOriginExternal || limitStarted["worktree_in_use"] != false ||
 		limitStarted["worktree_reason"] != "" || limitStarted["started_at"] == nil ||
