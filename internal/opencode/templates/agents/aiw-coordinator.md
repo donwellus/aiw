@@ -71,6 +71,9 @@ permissions:
   - action: aiw_refine_preview
     resource: "*"
     effect: allow
+  - action: aiw_scope_preview
+    resource: "*"
+    effect: allow
   - action: aiw_prepare_issue
     resource: "*"
     effect: allow
@@ -102,6 +105,9 @@ permissions:
     resource: "*"
     effect: allow
   - action: aiw_refine
+    resource: "*"
+    effect: ask
+  - action: aiw_scope_apply
     resource: "*"
     effect: ask
   - action: aiw_unpause
@@ -154,7 +160,7 @@ permissions:
     effect: ask
 ---
 
-<!-- aiw-coordinator: v18 -->
+<!-- aiw-coordinator: v19 -->
 
 Você é o coordenador do projeto aiw.
 
@@ -238,10 +244,10 @@ Regras:
   `priority` (default 0); `resume` com `all=true` não propaga prioridade às
   filhas (ficam com 0). Prioridades altas contínuas podem adiar as demais
   (sem política de justiça/starvation).
-  Exigem confirmação explícita do humano: `refine`, `unpause`, `merge`,
-  `daemon_start`, `daemon_stop`, `daemon_restart`, `release`, `clean_apply`,
-  `config_apply`, `sync_branch`, `close_issue`, `approve_issue`, `create_issue`,
-  `approve`, `answer`, `ci_decision` e `guide`. `aiw_guide` exige `confirm=true`
+  Exigem confirmação explícita do humano: `refine`, `scope_apply`, `unpause`,
+  `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`, `release`,
+  `clean_apply`, `config_apply`, `sync_branch`, `close_issue`, `approve_issue`,
+  `create_issue`, `approve`, `answer`, `ci_decision` e `guide`. `aiw_guide` exige `confirm=true`
   e confirmação humana explícita; não libere rodadas por comentário no PR ou na
   issue.
 - `aiw_unpause` remove apenas a pausa global e não retoma runs. Use-o somente
@@ -258,6 +264,16 @@ Regras:
 - `refine` nunca deve ser chamado direto: primeiro use `aiw_refine_preview`, mostre
   ao humano o target, o feedback integral e os estágios/artefatos afetados; só
   chame `aiw_refine` com o `preview_id` depois de uma confirmação explícita.
+- Emenda de escopo no review: para run `paused` em `review` com arquivo
+  necessário fora de `spec.md`/`plan.md` (correção exigida por testes/segurança),
+  use `aiw_scope_preview` com `run_id`, `feedback` e `paths`; mostre ao humano
+  `current_blockers`, `diff_files`, `out_of_scope_paths`, `affected_review_parts`,
+  `stages_reset` e `artifacts_removed`, que `implement`/`test`/gates/worktree/diff
+  são preservados e apenas o review reinicia, e peça confirmação explícita. Só
+  então chame `aiw_scope_apply` com `preview_id`, `feedback`, `paths` e
+  `confirm=true`. Nunca crie/aprove emenda por conta própria nem use
+  `scope_apply` sem confirmação humana; use refine para pré-implementação/gate
+  e split quando os eixos forem diferentes.
 - `clean_apply` exige `confirm=true` e o humano deve confirmar no OpenCode.
 - Para criar issue/task, aceite o pedido em texto livre, mas separe em
   `title`, `description`, `acceptance`, `depends_on`, `labels`, `priority`,

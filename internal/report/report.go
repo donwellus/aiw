@@ -69,6 +69,7 @@ type Task struct {
 	StackParent      *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
 	Network          *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
 	Scope            *pipeline.ScopeState           `json:"scope,omitempty" yaml:"scope,omitempty"`
+	ScopeAmendments  []pipeline.ScopeAmendment      `json:"scope_amendments,omitempty" yaml:"scope_amendments,omitempty"`
 	RunID            string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
 	Location         string                         `json:"location,omitempty" yaml:"location,omitempty"`
 	DependsOn        []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
@@ -360,6 +361,14 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	if run.Scope != nil {
 		scope := *run.Scope
 		row.Scope = &scope
+	}
+	if len(run.ScopeAmendments) > 0 {
+		amendments := make([]pipeline.ScopeAmendment, 0, len(run.ScopeAmendments))
+		for _, amendment := range run.ScopeAmendments {
+			amendment.Paths = append([]string(nil), amendment.Paths...)
+			amendments = append(amendments, amendment)
+		}
+		row.ScopeAmendments = amendments
 	}
 	if row.Title == "" {
 		row.Title = run.Task.Title

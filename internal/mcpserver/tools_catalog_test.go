@@ -5,8 +5,8 @@ import "testing"
 func TestToolCatalogHasNoGenericBridge(t *testing.T) {
 	for _, allowWrite := range []bool{false, true} {
 		tools := toolDefinitions(allowWrite)
-		if allowWrite && len(tools) != 46 {
-			t.Fatalf("allowWrite=%v: catálogo com %d tools, esperado 46", allowWrite, len(tools))
+		if allowWrite && len(tools) != 48 {
+			t.Fatalf("allowWrite=%v: catálogo com %d tools, esperado 48", allowWrite, len(tools))
 		}
 		if len(tools) == 0 {
 			t.Fatalf("allowWrite=%v: catálogo vazio", allowWrite)

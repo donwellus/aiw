@@ -275,6 +275,8 @@ Controle:
 | `aiw_answer` | publica resposta na fonte e enfileira rerun (só `needs_input`) — confirmação no OpenCode |
 | `aiw_refine_preview` | prévia read-only do feedback/impacto do refine |
 | `aiw_refine` | refina gate pausado; exige `preview_id` e confirmação |
+| `aiw_scope_preview` | prévia read-only de emenda de escopo no review (bloqueadores, diff, paths fora de escopo, partes/checkpoints e reset) |
+| `aiw_scope_apply` | aplica emenda de escopo em run pausada em review com `preview_id`, `feedback`, `paths` e `confirm=true`, daemon ativo — confirmação no OpenCode |
 | `aiw_sources` | lista fontes configuradas, fonte ativa e suporte a criação |
 | `aiw_prepare_issue` | valida e formata draft de issue; não cria |
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
@@ -336,6 +338,37 @@ orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
   de CI (`aiw_ci_decision`, `FIX_CODE`/`FIX_TEST`/`RETRY_CI`, reset de
   `CIFix.Rounds` por `max_ci_fix_rounds`) permanece inalterado. Comentário no PR
   ou na issue, texto do revisor ou `resume` isolado nunca liberam rodadas.
+
+### Emenda de escopo no review
+
+Correções pequenas e necessárias fora de `spec.md`/`plan.md` durante o review
+(por exemplo, normalização de `umask` exigida por testes) não exigem nova run
+nem mudança global de ambiente. O fluxo auditável é:
+
+1. Confirme que a run está `paused` no estágio `review` e que o arquivo
+   necessário está fora de `spec.md`/`plan.md` (use `aiw_refine_preview` apenas
+   para pré-implementação/gate e split quando os eixos forem diferentes).
+2. Chame `aiw_scope_preview` com `run_id`, `feedback` (justificativa humana) e
+   `paths` (arquivos/paths/globs relativos ao worktree).
+3. Mostre ao humano `current_blockers`, `diff_files`, `out_of_scope_paths`,
+   `uncovered_paths`, `review_progress`, `review_checkpoints`,
+   `affected_review_parts`, `stages_reset` (`review`), `artifacts_removed` e
+   `warnings`. O preview não aprova a emenda: a confirmação final é humana.
+4. Só após confirmação humana explícita, chame `aiw_scope_apply` com
+   `run_id`, `preview_id`, o mesmo `feedback` e `paths` e `confirm=true`. O MCP
+   revalida o preview antes de enfileirar; o executor revalida imediatamente
+   antes de aplicar. Qualquer mudança de estado/diff/`spec.md`/`plan.md`/paths/
+   feedback invalida o preview e exige novo preview.
+5. A operação `scope_amend` persiste a emenda em `scope_amendments`, emite
+   `scope.amended`, limpa `ReviewProgress`/checkpoints/estado do review e grava
+   `review-state-invalidated.json` com motivo `scope_amend`, resetando apenas
+   o estágio `review` para `pending` e enfileirando o resume. `implement`,
+   `test`, gates, worktree, diff e `spec.md`/`plan.md` são preservados.
+6. O prompt do review passa a declarar os paths autorizados como escopo
+   normativo adicional: eles deixam de gerar `BLOCKING` apenas por estarem fora
+   de `spec.md`/`plan.md`, mas continuam sujeitos a corretude, cobertura de
+   testes, segurança e demais critérios. Arquivo fora de
+   `spec.md`/`plan.md` somado às emendas continua gerando `BLOCKING`.
 
 ### Alteração de config
 
@@ -702,10 +735,11 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 
 - O agente nega `edit`, `bash` e `subagent`; só usa `aiw_*` e leitura de
   arquivos.
-- `refine`, `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`,
-  `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
-  `approve_issue`, `create_issue`, `approve`, `answer`, `ci_decision` e `guide`
-  pedem confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
+- `refine`, `scope_apply`, `unpause`, `merge`, `daemon_start`, `daemon_stop`,
+  `daemon_restart`, `release`, `clean_apply`, `config_apply`, `sync_branch`,
+  `close_issue`, `approve_issue`, `create_issue`, `approve`, `answer`,
+  `ci_decision` e `guide` pedem confirmação no OpenCode. `pause`, `resume`,
+  `cancel`, `operation_cancel`,
   `operation_priority`, `hold`, `unhold`, `set_dependencies` e
   `ignore_visual_reference` são diretos.
 - O fluxo preview → confirmação humana permanece obrigatório para
@@ -748,6 +782,14 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   imagem real ou um download quebrado.
 - `refine` exige `preview_id` de `aiw_refine_preview`; o MCP revalida o token
   antes de enfileirar e o executor revalida antes de aplicar.
+- Emenda de escopo (`scope_preview`/`scope_apply`) vale somente para run
+  pausada em `review`, exige `confirm=true` e confirmação humana explícita e
+  valida paths (relativos, sem `..`, sem escape do worktree inclusive por
+  symlink, sem absolutos/volumes, deny-list de estado/segredos como `.aiw-run`,
+  `.aiw`, `.git`, `.ssh`, `.aws`, `.gnupg`, `.env*`, `*.key`, `*.pem`,
+  `id_rsa*`). Ela não é criada nem aprovada por worker/revisor/corretor, não
+  cria nova run, não descarta diff/worktree, preserva `implement`/`test`/gates
+  e reseta apenas o review; `spec.md`/`plan.md` não são alterados.
 - `close_issue` exige motivo. Com run ativa, use `cancel_run=true`; se retornar
   `closed=false`, aguarde o cancelamento e tente novamente; não feche issue com
   PR aberto. Com Linear, o fechamento exige `tasks.canceled_state` e comenta o

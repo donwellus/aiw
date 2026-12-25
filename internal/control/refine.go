@@ -309,6 +309,10 @@ func hasAnyReviewArtifact(paths []string) bool {
 }
 
 func writeRefineMarker(path string) error {
+	return writeReviewStateInvalidatedMarker(path, "refine")
+}
+
+func writeReviewStateInvalidatedMarker(path, reason string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -318,7 +322,7 @@ func writeRefineMarker(path string) error {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err := tmp.Write([]byte("{\"reason\":\"refine\"}\n")); err != nil {
+	if _, err := tmp.Write([]byte(fmt.Sprintf("{\"reason\":%q}\n", reason))); err != nil {
 		tmp.Close()
 		return err
 	}

@@ -98,7 +98,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "run_show",
 			"title":       "Detalhar run",
-			"description": "Mostra run.json e os últimos eventos de uma execução, incluindo branch_sync e branch_sync_action quando houver estado de sync de branch.",
+			"description": "Mostra run.json (incluindo scope_amendments quando presentes) e os últimos eventos de uma execução, incluindo branch_sync e branch_sync_action quando houver estado de sync de branch.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":       map[string]any{"type": "string", "description": "ID da run"},
 				"events_limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
@@ -238,6 +238,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": readOnly,
 		},
 		{
+			"name":        "scope_preview",
+			"title":       "Prévia de emenda de escopo",
+			"description": "Mostra bloqueador atual, diff, paths fora de spec/plano, partes/checkpoints afetados e o que será resetado no review, sem alterar a run. Exige run pausada em review.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":   map[string]any{"type": "string"},
+				"feedback": map[string]any{"type": "string", "description": "Justificativa humana da emenda"},
+				"paths":    map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "Arquivos/paths/globs autorizados fora de spec/plano"},
+			}, "run_id", "feedback", "paths"),
+			"annotations": readOnly,
+		},
+		{
 			"name":        "sources",
 			"title":       "Fontes configuradas",
 			"description": "Lista fontes configuradas, a fonte ativa e quais suportam criação de tarefas.",
@@ -372,6 +383,19 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"auto":       map[string]any{"type": "boolean", "description": "Aprova gates automáticos após regenerar"},
 				"budget_usd": map[string]any{"type": "number", "minimum": 0},
 			}, "run_id", "target", "feedback", "preview_id"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "scope_apply",
+			"title":       "Aplicar emenda de escopo",
+			"description": "Aplica emenda de escopo em run pausada em review, resetando apenas o review. Exige preview_id, confirm=true, confirmação humana explícita, daemon ativo e run pausada em review.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":     map[string]any{"type": "string"},
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por scope_preview"},
+				"feedback":   map[string]any{"type": "string", "description": "Justificativa humana da emenda"},
+				"paths":      map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "Arquivos/paths/globs autorizados fora de spec/plano"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirmação humana explícita da emenda"},
+			}, "run_id", "preview_id", "feedback", "paths", "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
@@ -630,6 +654,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolRefinePreview(params.Arguments)
 	case "refine":
 		return s.toolRefine(params.Arguments)
+	case "scope_preview":
+		return s.toolScopePreview(params.Arguments)
+	case "scope_apply":
+		return s.toolScopeApply(params.Arguments)
 	case "create_issue":
 		return s.toolCreateIssue(ctx, params.Arguments)
 	case "close_issue":
@@ -665,7 +693,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "scope_apply", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply":
 		return true
 	default:
 		return false
@@ -1545,6 +1573,89 @@ func (s *Server) toolRefine(raw json.RawMessage) (any, *rpcError) {
 		"preview_id": strings.TrimSpace(args.PreviewID),
 		"auto":       args.Auto,
 		"budget_usd": args.BudgetUSD,
+	}, nil)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
+	}
+	value, err := toolResult(map[string]any{"operation": operation})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	return value, nil
+}
+
+func (s *Server) toolScopePreview(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID    string   `json:"run_id"`
+		Feedback string   `json:"feedback"`
+		Paths    []string `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Feedback) == "" {
+		return nil, invalidParams(errors.New("feedback vazio"))
+	}
+	if len(args.Paths) == 0 {
+		return nil, invalidParams(errors.New("paths vazio"))
+	}
+	preview, err := control.PreviewScopeAmend(s.cfg, args.RunID, args.Feedback, args.Paths)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(preview)
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolScopeApply(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID     string   `json:"run_id"`
+		PreviewID string   `json:"preview_id"`
+		Feedback  string   `json:"feedback"`
+		Paths     []string `json:"paths"`
+		Confirm   bool     `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("scope_apply exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Feedback) == "" {
+		return nil, invalidParams(errors.New("feedback vazio"))
+	}
+	if len(args.Paths) == 0 {
+		return nil, invalidParams(errors.New("paths vazio"))
+	}
+	if strings.TrimSpace(args.PreviewID) == "" {
+		return toolError("preview_id obrigatório; chame aiw_scope_preview antes de aplicar a emenda"), nil
+	}
+	if _, err := control.ValidateScopeAmendPreview(s.cfg, args.RunID, args.Feedback, args.Paths, args.PreviewID); err != nil {
+		return toolError(err.Error()), nil
+	}
+	if _, active := control.DaemonActive(s.cfg, 15*time.Second); !active {
+		return toolError("daemon não está ativo; inicie aiw daemon para processar a emenda de escopo"), nil
+	}
+	ops, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	operation, ok, err := ops.EnqueueIfIdle(control.ActionScopeAmend, args.RunID, map[string]any{
+		"preview_id": strings.TrimSpace(args.PreviewID),
+		"feedback":   args.Feedback,
+		"paths":      args.Paths,
 	}, nil)
 	if err != nil {
 		return toolError(err.Error()), nil

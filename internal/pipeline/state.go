@@ -229,6 +229,18 @@ type ScopeState struct {
 	Escalated bool   `json:"escalated,omitempty" yaml:"escalated,omitempty"`
 }
 
+// ScopeAmendmentOriginHuman identifica emendas de escopo autorizadas por humano.
+const ScopeAmendmentOriginHuman = "human"
+
+// ScopeAmendment registra uma emenda aditiva de escopo autorizada no review.
+type ScopeAmendment struct {
+	Paths     []string  `json:"paths" yaml:"paths"`
+	Feedback  string    `json:"feedback" yaml:"feedback"`
+	Round     int       `json:"round" yaml:"round"`
+	Origin    string    `json:"origin" yaml:"origin"`
+	CreatedAt time.Time `json:"created_at" yaml:"created_at"`
+}
+
 // ScopeShortcutActive indica se o caminho curto da BOUNDED está ativo no
 // estado persistido. Runs legadas (Scope nil), ARCHITECTURAL, classify ou já
 // escaladas seguem o caminho completo.
@@ -293,6 +305,7 @@ type RunState struct {
 	Guidance            *GuidanceState       `json:"guidance,omitempty"`
 	Network             *NetworkState        `json:"network,omitempty"`
 	Scope               *ScopeState          `json:"scope,omitempty"`
+	ScopeAmendments     []ScopeAmendment     `json:"scope_amendments,omitempty"`
 	StackParent         *StackParentState    `json:"stack_parent,omitempty"`
 	Stacked             bool                 `json:"stacked,omitempty"`
 	StackRetargetBase   string               `json:"stack_retarget_base,omitempty"`

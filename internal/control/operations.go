@@ -28,6 +28,7 @@ const (
 	ActionResumeAll    = "resume_all"
 	ActionRerun        = "rerun"
 	ActionRefine       = "refine"
+	ActionScopeAmend   = "scope_amend"
 	ActionMerge        = "merge"
 	ActionSyncBranch   = "sync_branch"
 	ActionDeliveryPoll = "delivery_poll"
@@ -116,7 +117,7 @@ func newQueuedOperation(action, runID string, args map[string]any, priority ...i
 // validAction lista as ações de controle aceitas pela fila.
 func validAction(action string) bool {
 	switch action {
-	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionMerge, ActionSyncBranch, ActionDeliveryPoll:
+	case ActionResume, ActionResumeAll, ActionRerun, ActionRefine, ActionScopeAmend, ActionMerge, ActionSyncBranch, ActionDeliveryPoll:
 		return true
 	default:
 		return false

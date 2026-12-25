@@ -3113,6 +3113,17 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		data.ScopeClass = run.Scope.Class
 		data.ScopeReason = run.Scope.Reason
 	}
+	if len(run.ScopeAmendments) > 0 {
+		amendments := make([]prompts.ScopeAmendment, 0, len(run.ScopeAmendments))
+		for _, amendment := range run.ScopeAmendments {
+			amendments = append(amendments, prompts.ScopeAmendment{
+				Paths:    append([]string(nil), amendment.Paths...),
+				Feedback: amendment.Feedback,
+				Round:    amendment.Round,
+			})
+		}
+		data.ScopeAmendments = amendments
+	}
 	return data
 }
 
@@ -3379,6 +3390,12 @@ func slugify(value string) string {
 		}
 	}
 	return strings.Trim(buf.String(), "-")
+}
+
+// ParseReviewBlocking extrai linhas BLOCKING de um conteúdo no mesmo formato
+// usado pelo review (prefixo opcional "- "/"* ", BLOCKING: case-insensitive).
+func ParseReviewBlocking(content string) []string {
+	return parseBlocking(content)
 }
 
 func parseBlocking(review string) []string {
