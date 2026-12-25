@@ -53,6 +53,11 @@ type ExternalReviewState struct {
 	// itens daqui na fila, a passagem periódica não os reanalisa e a entrega
 	// fica pendente. O que já foi tratado continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
+
+	// PendingRetry libera uma passagem com saldo após orientação humana, mesmo
+	// que todos os itens já estejam em pending_decision. É limpo ao iniciar a
+	// análise (restaurado pelo rollback de pausa via keepState).
+	PendingRetry bool `json:"pending_retry,omitempty"`
 }
 
 type CILogState struct {
@@ -106,6 +111,18 @@ type ConflictState struct {
 	LastError    string    `json:"last_error,omitempty"`
 	ResolvedAt   time.Time `json:"resolved_at,omitempty"`
 	ConflictPath string    `json:"conflict_path,omitempty"`
+
+	// RoundSeq numera sequencialmente os artefatos conflict-round-N.md e o
+	// ConflictRound do prompt. Attempts continua sendo o contador acumulado que
+	// alimenta o limite efetivo.
+	RoundSeq int `json:"round_seq,omitempty"`
+
+	// PendingDecision indica veredito CONFLICT/NEEDS_CLARIFICATION após uma
+	// orientação humana. PendingHead/PendingBase registram a evidência observada
+	// para que uma mudança de head/base volte a permitir a chamada ao corretor.
+	PendingDecision bool   `json:"pending_decision,omitempty"`
+	PendingHead     string `json:"pending_head,omitempty"`
+	PendingBase     string `json:"pending_base,omitempty"`
 }
 
 type BaseSyncState struct {
@@ -219,6 +236,7 @@ type RunState struct {
 	CIFix               *CIFixState          `json:"ci_fix,omitempty"`
 	ReviewProgress      *ReviewProgressState `json:"review_progress,omitempty"`
 	Conflict            *ConflictState       `json:"conflict,omitempty"`
+	Guidance            *GuidanceState       `json:"guidance,omitempty"`
 	Network             *NetworkState        `json:"network,omitempty"`
 	StackParent         *StackParentState    `json:"stack_parent,omitempty"`
 	Stacked             bool                 `json:"stacked,omitempty"`

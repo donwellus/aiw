@@ -354,3 +354,58 @@ correção já completa terminava testes, commit e push antes de observar a paus
   ausentes derivam/começam vazios).
 - Pausas não deixam contador, artefato ou evento de análise pela metade, e um
   push já publicado nunca é desfeito.
+
+## Atualização #197 — orientação humana libera novas rodadas
+
+### Contexto
+
+`delivery.max_fix_rounds` e `delivery.conflict_max_rounds` eram tetos vitalícios
+da run: ao atingir o limite, a única saída era alterar o config global e
+reiniciar o daemon, afetando todas as runs. A orientação humana existente
+(`feedback/delivery.md`) só chegava ao corretor de CI, não aos corretores de
+review externo e conflito, e o conflito usava `Attempts` tanto como limite
+quanto como número do artefato `conflict-round-N.md`.
+
+### Decisão
+
+1. A orientação humana é persistida em `run.json` (`run.guidance.history`,
+   append-only). A última entrada é a vigente e congela texto, número resolvido
+   de rodadas, origem (`informado`/`config`), ator local/fallback, canal
+   (`cli`/`mcp`), timestamp UTC, custo-base (`run.usage.cost_usd`) e bases e
+   saldos independentes de review externo (`external_review.rounds`) e conflito
+   (`conflict.attempts`). Nova orientação substitui o saldo anterior e reinicia
+   o custo-base e o freio `no_progress`.
+2. Antes da primeira orientação valem os limites de config atuais (defaults
+   `max_fix_rounds: 3`, `conflict_max_rounds: 2`). Depois, cada mecanismo compara
+   `usadas = contador atual - base` com `liberadas`; o config alterado depois não
+   muda o saldo já gravado. Runs antigas carregam sem migração e, na primeira
+   orientação, usam o contador atual como base.
+3. `delivery.guided_rounds` (default 1; `0` normaliza para 1; negativo inválido)
+   define o número quando `rounds` não é informado. A liberação é feita por
+   `aiw guide <run-id> <orientação> [--rounds N]` (retomada síncrona) ou pela
+   tool MCP `guide`/`aiw_guide` (`confirm=true`, persistência no `prepare` de
+   `EnqueueIfIdle(ActionResume, ...)`). Entrada inválida ou run não pausada em
+   `deliver` não altera estado, eventos nem operações. `feedback/delivery.md` e
+   `CIFix` continuam exclusivos do fluxo `aiw_ci_decision`.
+4. Somente `external-correct` e `conflict-correct` recebem
+   `prompts.Data.Guidance` (última orientação, seção própria antes do
+   feedback/arquivos de conflito, com precedência sobre o comentário do revisor
+   e proibição de alterar `intake.md`/`spec.md`/`plan.md`). Os demais prompts,
+   inclusive `ci-correct`, não recebem orientação.
+5. A orientação reabilita uma passagem dos itens retidos (`PendingRetry` no
+   review externo; limpeza de `Conflict.PendingDecision` no conflito) sem tocar
+   em `Processed`. No conflito, `Attempts` continua como contador acumulado e um
+   novo `RoundSeq` numera `conflict-round-N.md` e `ConflictRound`, com fallback
+   legado `max(Attempts, maior sufixo) + 1`; `AnalysisSeq` do review externo é
+   preservado.
+6. Observabilidade derivada (`GuidanceSummary`: liberadas, usadas, restantes,
+   custo desde a última orientação e pendentes por mecanismo) aparece em pausa
+   por limite, `run_show` e `situation`; cada orientação registra o evento
+   `guidance.recorded`.
+
+### Consequências
+
+- Runs pausadas no limite voltam a avançar sem config global nem restart.
+- O histórico e o saldo sobrevivem a restart e ficam isolados por run.
+- O fluxo de correção de CI e os defaults de `max_fix_rounds`/
+  `conflict_max_rounds` permanecem inalterados.

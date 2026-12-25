@@ -58,6 +58,7 @@ var aiwWriteFlow = []string{
 	"aiw_config_preview",
 	"aiw_create_issue",
 	"aiw_daemon_restart",
+	"aiw_guide",
 	"aiw_daemon_start",
 	"aiw_daemon_stop",
 	"aiw_hold",
@@ -113,6 +114,7 @@ var coordinatorAsk = []string{
 	"aiw_approve",
 	"aiw_answer",
 	"aiw_ci_decision",
+	"aiw_guide",
 }
 
 func matchPattern(pattern, value string) bool {
@@ -230,7 +232,7 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	if !strings.Contains(content, "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatalf("marcador v%s ausente", CoordinatorVersion)
 	}
-	if CoordinatorVersion != "17" {
+	if CoordinatorVersion != "18" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
 	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {

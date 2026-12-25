@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,8 +55,8 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 	if maxRounds <= 0 {
 		maxRounds = 2
 	}
-	if state.Attempts >= maxRounds {
-		message := fmt.Sprintf("conflito de merge excedeu %d rodada(s)", maxRounds)
+	if conflictLimitReached(run, state, maxRounds) {
+		message := conflictLimitMessage(run, maxRounds)
 		p.writeWork(run, "conflict-limit.md", "# Conflito de merge bloqueado\n\n"+message+"\n")
 		state.Status = "paused"
 		state.LastError = message
@@ -65,16 +67,114 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 		return false, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
 	}
 
+	if latestGuidance(run) != nil && state.PendingDecision {
+		baseRef := strings.TrimSpace(status.BaseRefName)
+		if baseRef == "" {
+			baseRef = baseBranch(ctx, run)
+		}
+		currentHead := strings.TrimSpace(status.HeadRefOid)
+		if currentHead == "" {
+			if head, err := wt.Head(ctx); err == nil {
+				currentHead = strings.TrimSpace(head)
+			}
+		}
+		if guidanceConflictPendingBlocked(run, state, currentHead, baseRef) {
+			message := "conflito de merge aguarda decisão humana; nova orientação ou mudança de head/base é necessária"
+			state.Status = "paused"
+			state.LastError = message
+			p.setDeliveryStatus(run, "conflict")
+			p.save(run, p.runDir(run))
+			p.mirror(run)
+			return false, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
+		}
+	}
+
+	seq := p.conflictNextRoundSeq(run, state)
 	round, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.Conflict),
-		"conflict.md", fmt.Sprintf("conflict-round-%d.md", state.Attempts+1))
+		"conflict.md", fmt.Sprintf("conflict-round-%d.md", seq))
 	if err != nil {
 		return false, err
 	}
-	handled, err := p.runMergeConflictRound(ctx, run, trace, wt, status, budget)
+	handled, err := p.runMergeConflictRound(ctx, run, trace, wt, status, budget, seq)
 	return handled, round.settle(ctx, err)
 }
 
-func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, status prStatus, budget float64) (bool, error) {
+// conflictLimitMessage mantém a mensagem histórica e acrescenta o resumo da
+// orientação vigente apenas quando ela existe.
+func conflictLimitMessage(run *RunState, maxRounds int) string {
+	message := fmt.Sprintf("conflito de merge excedeu %d rodada(s)", maxRounds)
+	if details := guidancePauseDetails(run); details != "" {
+		message += "\n\n" + details
+	}
+	return message
+}
+
+var conflictRoundArtifactRe = regexp.MustCompile(`^conflict-round-([0-9]+)\.md$`)
+
+// conflictMaxArtifactSuffix encontra o maior sufixo N dos artefatos
+// conflict-round-N.md no worktree (.aiw-run) e no diretório da run.
+func (p *Pipeline) conflictMaxArtifactSuffix(run *RunState) int {
+	maxSuffix := 0
+	dirs := []string{filepath.Join(run.Worktree, ".aiw-run"), p.runDir(run)}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			match := conflictRoundArtifactRe.FindStringSubmatch(entry.Name())
+			if match == nil {
+				continue
+			}
+			n, err := strconv.Atoi(match[1])
+			if err != nil || n <= maxSuffix {
+				continue
+			}
+			maxSuffix = n
+		}
+	}
+	return maxSuffix
+}
+
+// conflictNextRoundSeq devolve o próximo número sequencial de artefato de
+// conflito para o estado persistido da run, onde Attempts conta as tentativas
+// já concluídas. Runs antigas sem round_seq derivam de max(Attempts, maior
+// sufixo de conflict-round-N.md encontrado no worktree e no diretório da run)
+// + 1.
+func (p *Pipeline) conflictNextRoundSeq(run *RunState, state *ConflictState) int {
+	if state != nil && state.RoundSeq > 0 {
+		return state.RoundSeq + 1
+	}
+	base := 0
+	if state != nil {
+		base = state.Attempts
+	}
+	if maxSuffix := p.conflictMaxArtifactSuffix(run); maxSuffix > base {
+		base = maxSuffix
+	}
+	return base + 1
+}
+
+// conflictRoundSeqForCurrentAttempt deriva a sequência para um ConflictState
+// efêmero cujo Attempts já representa a tentativa corrente (base sync, branch
+// sync e delivery local). Não soma o Attempts corrente novamente: o primeiro
+// conflito continua usando conflict-round-1.md, sem sobrescrever sufixos
+// existentes.
+func (p *Pipeline) conflictRoundSeqForCurrentAttempt(run *RunState, attempts int) int {
+	previous := attempts - 1
+	if previous < 0 {
+		previous = 0
+	}
+	if maxSuffix := p.conflictMaxArtifactSuffix(run); maxSuffix > previous {
+		previous = maxSuffix
+	}
+	return previous + 1
+}
+
+func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, status prStatus, budget float64, seq int) (bool, error) {
 	state := p.conflictState(run)
 	baseRef := strings.TrimSpace(status.BaseRefName)
 	if baseRef == "" {
@@ -82,11 +182,17 @@ func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, tra
 	}
 	remote := remoteEfetivo(run)
 	state.Attempts++
+	if seq > 0 {
+		state.RoundSeq = seq
+	}
+	state.PendingDecision = false
+	state.PendingHead = ""
+	state.PendingBase = ""
 	state.BaseRef = baseRef
 	state.Status = "resolving"
 	state.LastError = ""
 	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "conflict.detected", map[string]any{"attempt": state.Attempts, "base": baseRef})
+	appendEvent(p.runDir(run), "conflict.detected", map[string]any{"attempt": state.Attempts, "round_seq": state.RoundSeq, "base": baseRef})
 
 	if remote != "" {
 		if err := wt.Fetch(ctx, remote, baseRef); err != nil {
@@ -182,8 +288,16 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 			return p.failConflictNoAbort(run, state, err)
 		}
 	}
-	round := state.Attempts
+	round := state.RoundSeq
+	if round <= 0 {
+		// Aqui só chegam estados efêmeros (base/branch sync, delivery local),
+		// cujo Attempts já inclui a tentativa corrente; o caminho persistido
+		// (resolveMergeConflict/runMergeConflictRound) já define RoundSeq.
+		round = p.conflictRoundSeqForCurrentAttempt(run, state.Attempts)
+		state.RoundSeq = round
+	}
 	data := p.promptData(run)
+	data.Guidance = currentGuidanceText(run)
 	data.ConflictFiles = strings.Join(conflicts, "\n")
 	data.ConflictPath = p.workArtifact(run, fmt.Sprintf("conflict-round-%d.md", round))
 	data.ConflictRound = round
@@ -214,6 +328,12 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	}
 	verdict := parseConflictVerdict(p.readWork(run, fmt.Sprintf("conflict-round-%d.md", round)))
 	if verdict.Decision != "RESOLVED" {
+		if state == run.Conflict && latestGuidance(run) != nil {
+			state.PendingDecision = true
+			state.PendingHead = oldHead
+			state.PendingBase = baseRef
+			p.save(run, p.runDir(run))
+		}
 		p.writeWork(run, "conflict.md", "# Conflito de merge exige decisão\n\nDECISION: "+verdict.Decision+"\n\n"+verdict.Details+"\n\n## Arquivos\n\n```\n"+strings.Join(conflicts, "\n")+"\n```\n")
 		return failAfterReset(p, ctx, wt, oldHead, errors.New("resolvedor não concluiu o conflito: "+verdict.Decision), onFail)
 	}
@@ -253,7 +373,12 @@ func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState,
 	if err := wt.RequireClean(ctx); err != nil {
 		return afterCommitFail(fmt.Errorf("commit de merge deixou alterações não commitadas: %w", err))
 	}
-	appendEvent(p.runDir(run), "conflict.engine_resolved", map[string]any{"attempt": round, "base": baseRef, "files": conflicts})
+	if state == run.Conflict {
+		state.PendingDecision = false
+		state.PendingHead = ""
+		state.PendingBase = ""
+	}
+	appendEvent(p.runDir(run), "conflict.engine_resolved", map[string]any{"attempt": state.Attempts, "round_seq": round, "base": baseRef, "files": conflicts})
 	p.mirror(run)
 	return true, nil
 }

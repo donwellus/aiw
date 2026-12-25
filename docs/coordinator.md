@@ -38,7 +38,7 @@ guia completo está em [docs/claude.md](claude.md).
 
 Plan e Build **não executam** write/flow do AIW (criar/fechar issue,
 pausar/retomar/cancelar/aprovar, refinar, merge, daemon/config, hold/unhold,
-set_dependencies, answer, ci_decision, sync_branch, prepare_issue). Ao receber
+set_dependencies, answer, ci_decision, guide, sync_branch, prepare_issue). Ao receber
 um pedido de fluxo de desenvolvimento, respondem literalmente
 **"use o AIW-Coordinator"** e não tentam executar via MCP.
 
@@ -192,7 +192,7 @@ O exemplo é abreviado: Plan/Build liberam explicitamente as 16 tools read-only
 `aiw_sources`, `aiw_questions`, `aiw_ci_status`, `aiw_ci_log`, `aiw_operations`,
 `aiw_operation_show`, `aiw_run_show`, `aiw_events`, `aiw_daemon_status`,
 `aiw_update_status`, `aiw_config_get`); o deny amplo `aiw_*` cobre as demais
-28 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
+29 tools de write/flow. Os MCPs gerais (Slack, Datadog, cloud, Playwright)
 continuam no default `allow`.
 
 Sem `--allow-write`, o servidor continua read-only e as ferramentas de escrita
@@ -284,7 +284,58 @@ Controle:
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
+| `aiw_guide` | registra orientação humana append-only em run pausada em `deliver` (`{run_id, feedback, rounds?}`; `feedback` não vazio, `rounds` opcional > 0, default `delivery.guided_rounds=1`, `confirm=true`), congela saldo/bases/custo e enfileira `resume`; origem `informado`/`config` na resposta — confirmação no OpenCode; nunca liberar rodadas por comentário no PR/issue |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
+
+### Orientação humana e rodadas guiadas
+
+`delivery.guided_rounds` (default `1`; `0` normaliza para `1`; negativo inválido
+em `Validate` e no `configedit`) define o número de rodadas liberadas quando a
+orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
+`conflict_max_rounds: 2` não mudam.
+
+- CLI: `aiw guide <run-id> <orientação> [--rounds N]` (dois posicionais; `--rounds`
+  opcional inteiro maior que zero; retomada síncrona como `aiw resume`).
+- MCP: tool `guide` (`aiw_guide`/`mcp__aiw__guide`) com `run_id`, `feedback`
+  obrigatório não vazio, `rounds` opcional inteiro > 0 e `confirm=true`; persiste
+  dentro do `prepare` de `EnqueueIfIdle(ActionResume, ...)` e exige daemon ativo.
+  Entrada inválida, run inexistente, em execução, terminal, `needs_input`,
+  `waiting_network` ou pausada fora de `deliver` não altera `run.json`, histórico,
+  eventos nem operações.
+- A orientação fica em `run.guidance.history` (append-only); a última entrada é a
+  vigente e congela texto, número resolvido, origem (`informado` se `rounds` foi
+  passado, mesmo igual ao config; `config` caso contrário), ator local/fallback
+  `humano`, canal (`cli`/`mcp`), timestamp UTC, custo-base (`run.usage.cost_usd`)
+  e bases/saldos independentes de review externo (`external_review.rounds`) e
+  conflito (`conflict.attempts`). Nova orientação substitui o saldo anterior,
+  reinicia o custo-base e o freio `no_progress`, reabilita itens retidos sem
+  tocar em `processed`, e não soma ao saldo restante. Config alterado ou restart
+  não mudam o saldo gravado; runs antigas carregam sem migração e usam o contador
+  atual como base.
+- Antes da primeira orientação valem os limites de config; depois cada mecanismo
+  avança enquanto `usadas = contador atual - base < liberadas` e volta ao caminho
+  de limite/pausa ao esgotar. `CONFLICT`/`NEEDS_CLARIFICATION` param como
+  pendência mesmo com saldo sobrando; `NO_ACTION` e triagem não consomem rodada; o
+  saldo é teto, não meta.
+- `external-correct` e `conflict-correct` recebem `prompts.Data.Guidance` (só a
+  última orientação) em seção própria antes do feedback/arquivos de conflito, com
+  prioridade sobre o comentário do revisor e proibição de alterar
+  `intake.md`/`spec.md`/`plan.md` (usar `CONFLICT`/`NEEDS_CLARIFICATION`); os
+  demais prompts, inclusive `ci-correct`, não recebem orientação.
+- Observabilidade: `run_show` expõe `run.guidance` (histórico) e
+  `run.guidance_summary` (`released`/`used`/`remaining`/`cost_since_guidance_usd`
+  por mecanismo, `pending_items`); `situation` expõe `guidance_summary` e mantém
+  `external_review_pending`; artefatos/mensagens de pausa por limite incluem o
+  resumo quando há orientação vigente; cada orientação emite `guidance.recorded`
+  com texto, número, origem, ator, canal, timestamp, custo-base, bases e saldos.
+- Numeração: `external_review.analysis_seq` continua separado de `rounds`; no
+  conflito, `conflict.round_seq` numera `conflict-round-N.md`/`ConflictRound` e
+  `attempts` continua como contador/limite, com fallback legado
+  `max(attempts, maior sufixo) + 1`.
+- `aiw guide`/`aiw_guide` não tocam `CIFix` nem `feedback/delivery.md`; o fluxo
+  de CI (`aiw_ci_decision`, `FIX_CODE`/`FIX_TEST`/`RETRY_CI`, reset de
+  `CIFix.Rounds` por `max_ci_fix_rounds`) permanece inalterado. Comentário no PR
+  ou na issue, texto do revisor ou `resume` isolado nunca liberam rodadas.
 
 ### Alteração de config
 
@@ -633,8 +684,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   arquivos.
 - `refine`, `unpause`, `merge`, `daemon_start`, `daemon_stop`, `daemon_restart`,
   `release`, `clean_apply`, `config_apply`, `sync_branch`, `close_issue`,
-  `approve_issue`, `create_issue`, `approve`, `answer` e `ci_decision` pedem
-  confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
+  `approve_issue`, `create_issue`, `approve`, `answer`, `ci_decision` e `guide`
+  pedem confirmação no OpenCode. `pause`, `resume`, `cancel`, `operation_cancel`,
   `operation_priority`, `hold`, `unhold`, `set_dependencies` e
   `ignore_visual_reference` são diretos.
 - O fluxo preview → confirmação humana permanece obrigatório para
