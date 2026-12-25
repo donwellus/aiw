@@ -60,10 +60,6 @@ type reviewState struct {
 	ReviewedFiles []string `json:"reviewed_files"`
 }
 
-type reviewStateInvalidated struct {
-	Reason string `json:"reason"`
-}
-
 type reviewModeDecision struct {
 	Mode        string
 	Reasons     []string
