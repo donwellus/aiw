@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -94,6 +95,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if err != nil {
 		return prPassOutcome{}, err
 	}
+	p.pruneCILogWaits(run, status)
 	out := prPassOutcome{Status: status, AlreadyArmed: status.AutoMergeRequest != nil}
 
 	seenHeads := map[string]bool{}
@@ -210,8 +212,14 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	}
 
 	if failures := p.failedCIFixChecks(status); len(failures) > 0 {
+		if origin == passRequested {
+			// Retomada humana por resume/aiw merge recomeça o orçamento de
+			// tentativas transitórias do log.
+			p.resetCILogWaits(run)
+		}
+		// O status real de rodada (remediating) é gravado no início da rodada
+		// de ci-correct; tentativa transitória não alterna o status.
 		previous := deliveryStatusOf(run)
-		p.setDeliveryStatus(run, "remediating")
 		fixed, transient, err := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
 		if err != nil {
 			p.restoreStatusIfPaused(run, previous, err)
@@ -234,8 +242,14 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			return out, nil
 		}
 		if transient != nil {
+			wait, pauseErr := p.ciTransientWait(run, *transient, time.Time{})
+			if pauseErr != nil {
+				out.Result = DeliveryPollChecksFailed
+				out.Reason = strings.TrimSpace(pauseErr.Error())
+				return out, out.pendingError(pauseErr)
+			}
 			out.Result = DeliveryPollChecksPending
-			out.Reason = "CI transitório; nova passagem necessária"
+			out.Reason = fmt.Sprintf("CI transitório; nova tentativa em %s", wait.Round(time.Second))
 			return out, nil
 		}
 	}

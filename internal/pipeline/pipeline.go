@@ -2223,6 +2223,11 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 		_, err := p.recordPRMerged(ctx, run, prStatus{})
 		return err
 	}
+	if resume {
+		// Retomada humana recomeça o orçamento de tentativas transitórias
+		// do log de CI.
+		p.resetCILogWaits(run)
+	}
 	if StackMergeLocked(run) {
 		reason := stackMergeBlockedReason(run)
 		return fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
@@ -2267,6 +2272,7 @@ retry:
 		if err != nil {
 			return err
 		}
+		p.pruneCILogWaits(run, status)
 		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
 			p.recordPRClosed(ctx, run, status)
 			return fmt.Errorf("%w: entrega bloqueada: PR está CLOSED", ErrDeliveryPending)
@@ -2351,7 +2357,6 @@ retry:
 		}
 		if failures := p.failedCIFixChecks(status); len(failures) > 0 {
 			previous := deliveryStatusOf(run)
-			p.setDeliveryStatus(run, "remediating")
 			fixed, transient, fixErr := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
 			if fixErr != nil {
 				p.restoreStatusIfPaused(run, previous, fixErr)
@@ -2372,12 +2377,14 @@ retry:
 				continue
 			}
 			if transient != nil {
-				p.setDeliveryStatus(run, "waiting_ci")
-				if time.Now().After(deadline) {
-					reason := p.ciTimeoutReason(run, *transient)
-					return p.pauseCIFixKind(run, checkName(*transient), "timeout", reason, "")
+				// Backoff/limite persistidos por check: transitório mantém
+				// waiting_ci estável sem consumir rodada; esgotar pausa timeout.
+				wait, pauseErr := p.ciTransientWait(run, *transient, deadline)
+				if pauseErr != nil {
+					return pauseErr
 				}
-				if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+				p.setDeliveryStatus(run, "waiting_ci")
+				if err := p.waitPoll(ctx, p.runDir(run), wait); err != nil {
 					return err
 				}
 				continue
@@ -2402,6 +2409,16 @@ retry:
 			if strings.HasPrefix(reason, "check ") && strings.HasSuffix(reason, " falhou") {
 				name := strings.TrimSuffix(strings.TrimPrefix(reason, "check "), " falhou")
 				check, _ := findStatusCheck(status, name)
+				if blockedReason, blocked := p.ciLogWaitBlocked(run, check); blocked {
+					return fmt.Errorf("%w: %s", ErrDeliveryPending, blockedReason)
+				}
+				if wait, pending := p.ciLogWaitBackoffPending(run, check, time.Now()); pending {
+					p.setDeliveryStatus(run, "waiting_ci")
+					if err := p.waitPoll(ctx, p.runDir(run), wait); err != nil {
+						return err
+					}
+					continue
+				}
 				res, capErr := p.captureCIFailureLog(ctx, run, check)
 				switch {
 				case capErr == nil:
@@ -2409,12 +2426,13 @@ retry:
 				case netcheck.IsNetwork(capErr):
 					return capErr
 				case errors.Is(capErr, ci.ErrTransient):
-					p.setDeliveryStatus(run, "waiting_ci")
-					if time.Now().After(deadline) {
-						timeoutReason := p.ciTimeoutReason(run, check)
-						return p.pauseCIFixKind(run, name, "timeout", timeoutReason, "")
+					p.recordCILogTransient(run, check)
+					wait, pauseErr := p.ciTransientWait(run, check, deadline)
+					if pauseErr != nil {
+						return pauseErr
 					}
-					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+					p.setDeliveryStatus(run, "waiting_ci")
+					if err := p.waitPoll(ctx, p.runDir(run), wait); err != nil {
 						return err
 					}
 					continue
