@@ -130,6 +130,14 @@ func (p *Pipeline) SyncBranch(ctx context.Context, runID string, opts SyncBranch
 		}
 	}
 
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		result.Result = "failed"
+		result.Error = envErr.Error()
+		return result, envErr
+	}
+
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "aiw.sync_branch"})
 	defer trace.End(map[string]any{"run_id": run.ID, "result": result.Result}, nil)
 
@@ -487,7 +495,163 @@ func (p *Pipeline) persistStackSyncConflict(run *RunState, result *SyncBranchRes
 	p.mirror(run)
 }
 
-func (p *Pipeline) tryReusePreservedResolution(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string) (bool, error) {
+// fetchAndResolveBase faz fetch da base no remoto (quando houver) e resolve o
+// SHA real da ref de rastreamento. Devolve o estágio ("fetch"/"rev-parse") em
+// caso de erro para os chamadores registrarem eventos compatíveis.
+func (p *Pipeline) fetchAndResolveBase(ctx context.Context, run *RunState, wt *worktree.Worktree, baseRef string) (baseCommit, stage string, err error) {
+	if remote := remoteEfetivo(run); remote != "" {
+		if err := wt.Fetch(ctx, remote, baseRef); err != nil {
+			return "", "fetch", err
+		}
+	}
+	baseCommit, err = wt.RevParse(ctx, remoteRef(run, baseRef))
+	if err != nil {
+		return "", "rev-parse", err
+	}
+	return strings.TrimSpace(baseCommit), "", nil
+}
+
+// branchSyncStage identifica em que etapa o fluxo comum de merge/testes/push
+// falhou, permitindo que SyncBranch e base_update mapeiem o erro cada um para
+// seu contrato (BranchSync/failed vs BaseUpdateState/reason).
+type branchSyncStage string
+
+const (
+	branchSyncStageMerge      branchSyncStage = "merge"
+	branchSyncStageConflict   branchSyncStage = "conflict"
+	branchSyncStagePause      branchSyncStage = "pause"
+	branchSyncStageHead       branchSyncStage = "head"
+	branchSyncStageTests      branchSyncStage = "tests"
+	branchSyncStagePins       branchSyncStage = "pins"
+	branchSyncStagePush       branchSyncStage = "push"
+	branchSyncStageResolution branchSyncStage = "resolution"
+)
+
+type branchSyncFlowError struct {
+	Stage           branchSyncStage
+	Err             error
+	Conflicts       []string
+	NewHead         string
+	Resolution      *preservedResolution
+	PreservationErr error
+}
+
+func (e *branchSyncFlowError) Error() string { return e.Err.Error() }
+func (e *branchSyncFlowError) Unwrap() error { return e.Err }
+
+// mergeBaseWithTestsAndPush é o miolo comum reutilizado por SyncBranch e pelo
+// caminho novo de delivery.base_update: merge --no-ff da base no worktree,
+// resolução de conflito existente, testes locais obrigatórios quando o head
+// muda, pins de push e push sem force. Em qualquer falha o worktree volta ao
+// head anterior e nada é enviado. O chamador decide persistência/eventos.
+func (p *Pipeline) mergeBaseWithTestsAndPush(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead, baseCommit, baseRef string, budgetUSD float64, trace telemetry.Trace) (newHead string, pushed bool, flowErr *branchSyncFlowError) {
+	return p.mergeBaseFlow(ctx, run, wt, oldHead, baseCommit, baseRef, budgetUSD, trace, false)
+}
+
+// mergeBaseFlow é o fluxo comum acima com a opção de preservar a resolução do
+// merge em ref dedicada quando a falha ocorre depois do merge (testes/pins/push),
+// como exige o retry/reuso do SyncBranch. O caminho base_update não preserva.
+func (p *Pipeline) mergeBaseFlow(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead, baseCommit, baseRef string, budgetUSD float64, trace telemetry.Trace, preserveResolutionOnFailure bool) (newHead string, pushed bool, flowErr *branchSyncFlowError) {
+	reused, reuseErr := p.tryReusePreservedResolution(ctx, run, wt, oldHead, baseCommit, baseRef)
+	if reuseErr != nil {
+		return "", false, reuseErr
+	}
+	if !reused {
+		mergeRef := remoteRef(run, baseRef)
+		conflicts, mergeErr := wt.Merge(ctx, mergeRef)
+		if mergeErr != nil && len(conflicts) == 0 {
+			_ = wt.ResetHard(ctx, oldHead)
+			return "", false, &branchSyncFlowError{Stage: branchSyncStageMerge, Err: mergeErr}
+		}
+		if len(conflicts) > 0 {
+			for _, file := range conflicts {
+				if protectedConflictPath(file) {
+					_ = wt.AbortMergeAndReset(ctx, oldHead)
+					err := fmt.Errorf("conflito em arquivo de requisitos/spec/plano; decisão humana necessária: %s", file)
+					return "", false, &branchSyncFlowError{Stage: branchSyncStageConflict, Err: err, Conflicts: append([]string(nil), conflicts...)}
+				}
+			}
+			if p.resolveConflictsEnabled() {
+				state := &ConflictState{Attempts: 1, RoundSeq: p.conflictRoundSeqForCurrentAttempt(run, 1), BaseRef: baseRef, BaseCommit: baseCommit, Files: append([]string(nil), conflicts...)}
+				var failErr error
+				onFail := func(fail error) (bool, error) {
+					_ = wt.AbortMergeAndReset(ctx, oldHead)
+					failErr = fail
+					return true, fail
+				}
+				handled, resolveErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, conflicts, state, budgetUSD, onFail)
+				if resolveErr != nil {
+					_ = wt.AbortMergeAndReset(ctx, oldHead)
+					if failErr != nil {
+						resolveErr = failErr
+					}
+					stage := branchSyncStageConflict
+					if errors.Is(resolveErr, ErrPauseRequested) {
+						stage = branchSyncStagePause
+					}
+					return "", false, &branchSyncFlowError{Stage: stage, Err: resolveErr, Conflicts: append([]string(nil), conflicts...)}
+				}
+				if !handled {
+					_ = wt.AbortMergeAndReset(ctx, oldHead)
+					err := errors.New("conflito de integração não resolvido")
+					return "", false, &branchSyncFlowError{Stage: branchSyncStageConflict, Err: err, Conflicts: append([]string(nil), conflicts...)}
+				}
+			} else {
+				_ = wt.AbortMergeAndReset(ctx, oldHead)
+				err := errors.New("conflito de merge; resolução automática desabilitada")
+				return "", false, &branchSyncFlowError{Stage: branchSyncStageConflict, Err: err, Conflicts: append([]string(nil), conflicts...)}
+			}
+		}
+	}
+
+	newHead, err := wt.Head(ctx)
+	if err != nil {
+		_ = wt.ResetHard(ctx, oldHead)
+		return "", false, &branchSyncFlowError{Stage: branchSyncStageHead, Err: err}
+	}
+	newHead = strings.TrimSpace(newHead)
+	if newHead != oldHead {
+		ok, log, testErr := p.runTests(ctx, run, trace)
+		if testErr != nil {
+			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, testErr)
+		}
+		if !ok {
+			err := fmt.Errorf("testes falharam após sincronizar a branch\n%s", truncateForPrompt(log, 20000))
+			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, err)
+		}
+	}
+
+	if remoteEfetivo(run) != "" {
+		if err := p.checkPushPins(ctx, run, wt, baseRef); err != nil {
+			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStagePins, err)
+		}
+		if err := wt.Push(ctx); err != nil {
+			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStagePush, err)
+		}
+		pushed = true
+	}
+	return newHead, pushed, nil
+}
+
+func (p *Pipeline) failMergedFlow(ctx context.Context, wt *worktree.Worktree, run *RunState, oldHead, newHead, baseCommit, baseRef string, preserve bool, stage branchSyncStage, err error) (string, bool, *branchSyncFlowError) {
+	var resolution *preservedResolution
+	var preservationErr error
+	if preserve && wt != nil {
+		resolution, preservationErr = p.preserveResolution(ctx, wt, run, oldHead, newHead, baseCommit, baseRef)
+	}
+	if wt != nil {
+		_ = wt.ResetHard(ctx, oldHead)
+	}
+	return "", false, &branchSyncFlowError{
+		Stage:           stage,
+		Err:             err,
+		NewHead:         newHead,
+		Resolution:      resolution,
+		PreservationErr: preservationErr,
+	}
+}
+
+func (p *Pipeline) tryReusePreservedResolution(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead, baseCommit, baseRef string) (bool, *branchSyncFlowError) {
 	prev := run.BranchSync
 	if prev == nil || strings.TrimSpace(prev.ResolutionCommit) == "" {
 		return false, nil
@@ -501,17 +665,11 @@ func (p *Pipeline) tryReusePreservedResolution(ctx context.Context, run *RunStat
 		return false, nil
 	}
 	commit := strings.TrimSpace(prev.ResolutionCommit)
-	failResolution := func(cause error) (bool, error) {
+	failResolution := func(cause error) (bool, *branchSyncFlowError) {
 		p.discardPreservedResolution(ctx, wt.Path, run.ID, prev)
 		_ = wt.ResetHard(ctx, oldHead)
 		failureErr := fmt.Errorf("resolução preservada inválida para (%s, %s): %w", oldHead, baseCommit, cause)
-		result.Result = "failed"
-		result.Error = failureErr.Error()
-		result.FailureKind = BranchSyncFailurePermanent
-		p.persistBranchSyncFailure(run, result, syncFailure{
-			Stage: "resolution", Kind: BranchSyncFailurePermanent, BaseRef: baseRef, FromHead: oldHead, ToCommit: baseCommit, Err: failureErr,
-		})
-		return false, failureErr
+		return false, &branchSyncFlowError{Stage: branchSyncStageResolution, Err: failureErr}
 	}
 	if err := worktree.ValidateResolutionCommit(ctx, wt.Path, commit, oldHead, baseCommit); err != nil {
 		return failResolution(err)
@@ -588,89 +746,47 @@ func classifySyncFailure(stage string, err error) (string, error) {
 
 func (p *Pipeline) syncBranchMerge(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace) (*SyncBranchResult, error) {
 	stackSync := stackSyncMode(run, opts)
-	reused, reuseErr := p.tryReusePreservedResolution(ctx, run, wt, result, oldHead, baseCommit, baseRef)
-	if reuseErr != nil {
-		return result, reuseErr
-	}
-	if !reused {
-		mergeRef := remoteRef(run, baseRef)
-		conflicts, err := wt.Merge(ctx, mergeRef)
-		if err != nil && len(conflicts) == 0 {
-			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, "", baseCommit, baseRef, "merge", err, false)
-		}
-		if len(conflicts) > 0 {
-			result.ConflictFiles = append([]string(nil), conflicts...)
-			for _, file := range conflicts {
-				if protectedConflictPath(file) {
-					_ = wt.AbortMergeAndReset(ctx, oldHead)
-					err := fmt.Errorf("conflito em arquivo de requisitos/spec/plano; decisão humana necessária: %s", file)
-					result.Result = "conflict"
-					result.Error = err.Error()
-					p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, err, stackSync)
-					return result, err
-				}
-			}
-			if p.resolveConflictsEnabled() {
-				state := &ConflictState{Attempts: 1, RoundSeq: p.conflictRoundSeqForCurrentAttempt(run, 1), BaseRef: baseRef, BaseCommit: baseCommit, Files: append([]string(nil), conflicts...)}
-				onFail := func(failErr error) (bool, error) {
-					_ = wt.AbortMergeAndReset(ctx, oldHead)
-					result.Result = "conflict"
-					result.Error = failErr.Error()
-					p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, failErr, stackSync)
-					return true, failErr
-				}
-				handled, resolveErr := p.resolveConflictWithEngine(ctx, run, trace, wt, baseRef, oldHead, conflicts, state, opts.BudgetUSD, onFail)
-				if errors.Is(resolveErr, ErrPauseRequested) {
-					result.Result = "failed"
-					result.Error = resolveErr.Error()
-					appendEvent(p.runDir(run), "branch.sync.failed", map[string]any{"base_ref": baseRef, "error": result.Error, "stage": "pause"})
-				}
-				if resolveErr != nil {
-					return result, resolveErr
-				}
-				if !handled {
-					_ = wt.AbortMergeAndReset(ctx, oldHead)
-					err := errors.New("conflito de integração não resolvido")
-					result.Result = "conflict"
-					result.Error = err.Error()
-					p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, err, stackSync)
-					return result, err
-				}
-			} else {
-				_ = wt.AbortMergeAndReset(ctx, oldHead)
-				err := errors.New("conflito de merge; resolução automática desabilitada")
-				result.Result = "conflict"
-				result.Error = err.Error()
-				p.persistSyncConflict(run, result, baseRef, baseCommit, conflicts, err, stackSync)
-				return result, err
-			}
-		}
-	}
-
-	newHead, err := wt.Head(ctx)
-	if err != nil {
-		return p.failSyncAfterReset(ctx, wt, run, result, oldHead, "", baseCommit, baseRef, "head", err, false)
-	}
-	if newHead != oldHead {
-		ok, log, testErr := p.runTests(ctx, run, trace)
-		if testErr != nil {
-			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, newHead, baseCommit, baseRef, "tests", testErr, true)
-		}
-		if !ok {
-			err := fmt.Errorf("testes falharam após sincronizar a branch\n%s", truncateForPrompt(log, 20000))
-			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, newHead, baseCommit, baseRef, "tests", err, true)
-		}
-	}
-
-	if remoteEfetivo(run) != "" {
-		if err := p.checkPushPins(ctx, run, wt, baseRef); err != nil {
-			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, newHead, baseCommit, baseRef, "push", err, newHead != oldHead)
-		}
-		if err := wt.Push(ctx); err != nil {
-			return p.failSyncAfterReset(ctx, wt, run, result, oldHead, newHead, baseCommit, baseRef, "push", err, newHead != oldHead)
-		}
+	_, _, flowErr := p.mergeBaseFlow(ctx, run, wt, oldHead, baseCommit, baseRef, opts.BudgetUSD, trace, true)
+	if flowErr != nil {
+		return p.failSyncBranchFlow(run, result, baseRef, baseCommit, oldHead, stackSync, flowErr)
 	}
 	return p.finalizeBranchSync(ctx, run, wt, result, oldHead, baseCommit, baseRef, opts)
+}
+
+// failSyncBranchFlow preserva o contrato/eventos de SyncBranch para cada
+// estágio de falha devolvido pelo miolo compartilhado.
+func (p *Pipeline) failSyncBranchFlow(run *RunState, result *SyncBranchResult, baseRef, baseCommit, oldHead string, stackSync bool, flowErr *branchSyncFlowError) (*SyncBranchResult, error) {
+	err := flowErr.Err
+	result.Error = err.Error()
+	result.ConflictFiles = append([]string(nil), flowErr.Conflicts...)
+	switch flowErr.Stage {
+	case branchSyncStagePause:
+		result.Result = "failed"
+		appendEvent(p.runDir(run), "branch.sync.failed", map[string]any{"base_ref": baseRef, "error": result.Error, "stage": "pause"})
+		return result, err
+	case branchSyncStageConflict:
+		result.Result = "conflict"
+		p.persistSyncConflict(run, result, baseRef, baseCommit, flowErr.Conflicts, err, stackSync)
+		return result, err
+	}
+	stage := string(flowErr.Stage)
+	if flowErr.Stage == branchSyncStagePins || flowErr.Stage == branchSyncStagePush {
+		stage = "push"
+	}
+	kind, failureErr := classifySyncFailure(stage, err)
+	result.Result = "failed"
+	result.Error = failureErr.Error()
+	p.persistBranchSyncFailure(run, result, syncFailure{
+		Stage:           stage,
+		Kind:            kind,
+		BaseRef:         baseRef,
+		FromHead:        oldHead,
+		ToCommit:        baseCommit,
+		Err:             failureErr,
+		Resolution:      flowErr.Resolution,
+		PreservationErr: flowErr.PreservationErr,
+	})
+	return result, failureErr
 }
 
 func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace) (*SyncBranchResult, error) {
@@ -715,21 +831,13 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 	return p.finalizeBranchSync(ctx, run, wt, result, oldHead, baseCommit, baseRef, opts)
 }
 
-func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions) (*SyncBranchResult, error) {
-	stackSync := stackSyncMode(run, opts)
+// applyBranchSyncedState aplica o estado final comum de uma sincronização de
+// branch/merge (BaseCommit, CIFix, BranchSync, transição de delivery, eventos
+// branch.synced/stack.synced) usado por SyncBranch e pelo caminho base_update.
+func (p *Pipeline) applyBranchSyncedState(ctx context.Context, run *RunState, wt *worktree.Worktree, oldHead, baseCommit, baseRef, newHead, strategy string, force, stackSync bool) []string {
 	parentTask, parentRun := stackParentIDs(run)
-	newHead, err := wt.Head(ctx)
-	if err != nil {
-		result.Result = "failed"
-		result.Error = err.Error()
-		return result, err
-	}
 	commits, _ := wt.LogOneline(ctx, oldHead, newHead, 50)
 	now := time.Now().UTC()
-
-	result.NewHead = newHead
-	result.Pushed = remoteEfetivo(run) != ""
-	result.Commits = commits
 
 	run.BaseCommit = baseCommit
 	wt.BaseCommit = baseCommit
@@ -749,7 +857,7 @@ func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *wo
 
 	run.BranchSync = &BranchSyncState{
 		Status:     "synced",
-		Strategy:   string(opts.Strategy),
+		Strategy:   strategy,
 		BaseRef:    baseRef,
 		FromHead:   oldHead,
 		ToHead:     newHead,
@@ -773,8 +881,8 @@ func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *wo
 		"base_ref":         baseRef,
 		"base_commit":      baseCommit,
 		"commits":          commits,
-		"strategy":         string(opts.Strategy),
-		"force":            opts.Force,
+		"strategy":         strategy,
+		"force":            force,
 		"ready_for_resume": true,
 	})
 	if stackSync {
@@ -790,6 +898,22 @@ func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *wo
 			"run_id":          run.ID,
 		})
 	}
+	return commits
+}
+
+func (p *Pipeline) finalizeBranchSync(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions) (*SyncBranchResult, error) {
+	stackSync := stackSyncMode(run, opts)
+	newHead, err := wt.Head(ctx)
+	if err != nil {
+		result.Result = "failed"
+		result.Error = err.Error()
+		return result, err
+	}
+	newHead = strings.TrimSpace(newHead)
+	commits := p.applyBranchSyncedState(ctx, run, wt, oldHead, baseCommit, baseRef, newHead, string(opts.Strategy), opts.Force, stackSync)
+	result.NewHead = newHead
+	result.Pushed = remoteEfetivo(run) != ""
+	result.Commits = commits
 	result.Result = "synced"
 	return result, nil
 }

@@ -347,6 +347,8 @@ func (e *Executor) runOperation(ctx context.Context, operation *Operation) (map[
 		return e.runMerge(ctx, operation)
 	case ActionSyncBranch:
 		return e.runSyncBranch(ctx, operation)
+	case ActionBaseUpdate:
+		return e.runBaseUpdate(ctx, operation)
 	case ActionDeliveryPoll:
 		return e.runDeliveryPoll(ctx, operation)
 	default:
@@ -370,7 +372,7 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -378,6 +380,7 @@ func (e *Executor) runResume(ctx context.Context, operation *Operation) (map[str
 
 const (
 	resumeAllStatusEnqueued = "enqueued"
+	resumeAllStatusBlocked  = "blocked"
 	resumeAllStatusBusy     = "busy"
 	resumeAllStatusIgnored  = "ignored"
 )
@@ -414,6 +417,20 @@ func (e *Executor) runResumeAll(ctx context.Context, operation *Operation) (map[
 			entry["error"] = err.Error()
 			results = append(results, entry)
 			continue
+		}
+
+		if run, loadErr := pipeline.LoadRun(e.cfg, runID); loadErr == nil && run != nil {
+			gate := runner.EvaluateDependencies(ctx, e.cfg, e.store, run)
+			if gate.Blocked {
+				outcome := runner.RecordBlockedResume(e.cfg, e.store, run, gate)
+				results = append(results, map[string]any{
+					"run_id":     runID,
+					"status":     resumeAllStatusBlocked,
+					"blocked_by": append([]string{}, outcome.BlockedBy...),
+					"reason":     outcome.Reason,
+				})
+				continue
+			}
 		}
 
 		child, ok, err := e.ops.enqueueResumeAllChild(runID, childArgs)
@@ -458,7 +475,7 @@ func (e *Executor) runRefine(ctx context.Context, operation *Operation) (map[str
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -505,7 +522,7 @@ func (e *Executor) runRerun(ctx context.Context, operation *Operation) (map[stri
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if outcome.RunID == "" && runErr != nil {
+	if (outcome.RunID == "" && runErr != nil) || pipeline.IsEnvFileError(runErr) {
 		return result, runErr
 	}
 	return result, nil
@@ -542,6 +559,8 @@ func outcomeResult(outcome runner.Outcome, runErr error) map[string]any {
 		"input_tokens":  outcome.InputTokens,
 		"output_tokens": outcome.OutputTokens,
 		"pr_url":        outcome.PRURL,
+		"blocked":       outcome.Status == "blocked",
+		"blocked_by":    append([]string{}, outcome.BlockedBy...),
 	}
 	if runErr != nil {
 		result["error"] = runErr.Error()
@@ -679,6 +698,93 @@ func syncBranchResultMap(runID string, res *pipeline.SyncBranchResult) map[strin
 	if res.Error != "" {
 		result["error"] = res.Error
 	}
+	return result
+}
+
+func (e *Executor) runBaseUpdate(ctx context.Context, operation *Operation) (map[string]any, error) {
+	if err := ValidateRunID(operation.RunID); err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	run, err := pipeline.LoadRun(e.cfg, operation.RunID)
+	if err != nil {
+		return map[string]any{"run_id": operation.RunID}, err
+	}
+	claimKey := source.IdentityKey(run.Ref, &run.Task)
+	claim, acquired, err := e.store.ClaimByKey(claimKey, run.Task.Source, run.Task.ExternalID, run.ID, e.cfg.Defaults.ClaimTTL.Std())
+	if err != nil {
+		return map[string]any{"run_id": run.ID}, err
+	}
+	if !acquired {
+		busyErr := errors.New("busy: claim ativo; outra execução está com esta run")
+		return map[string]any{"run_id": run.ID, "result": "busy"}, busyErr
+	}
+	defer func() {
+		if err := claim.Release(); err != nil {
+			e.log.Warn("falha ao liberar claim", "run_id", run.ID, "error", err)
+		}
+	}()
+	stopHeartbeat := claim.KeepAlive(time.Minute)
+	defer stopHeartbeat()
+
+	baseKind, _ := operation.Args["base_kind"].(string)
+	if strings.TrimSpace(baseKind) == "" {
+		if run.StackParent != nil {
+			baseKind = config.BaseUpdateKindStacked
+		} else {
+			baseKind = config.BaseUpdateKindDefaultBranch
+		}
+	}
+	ctx = pipeline.WithPauseSources(ctx, pipeline.PauseSources{DrainFile: true})
+	res, runErr := e.newPipeline().ApplyBaseUpdate(ctx, run.ID, baseKind)
+	result := baseUpdateResultMap(run.ID, res)
+	if recErr := e.reconcileStackTaskRecords(run.ID); recErr != nil {
+		e.log.Warn("falha ao reconciliar estado de tarefa da pilha", "run_id", run.ID, "error", recErr)
+		if runErr == nil {
+			runErr = recErr
+		}
+	}
+	if runErr != nil {
+		return result, runErr
+	}
+	return result, nil
+}
+
+func baseUpdateResultMap(runID string, res *pipeline.BaseUpdateResult) map[string]any {
+	result := map[string]any{
+		"run_id":             runID,
+		"base_kind":          "",
+		"policy":             "",
+		"status":             "",
+		"reason":             "",
+		"next_condition":     "",
+		"head":               "",
+		"base":               "",
+		"behind":             false,
+		"approval_dismissed": false,
+		"changed":            false,
+		"pushed":             false,
+		"old_head":           "",
+		"new_head":           "",
+	}
+	if res == nil {
+		return result
+	}
+	if strings.TrimSpace(res.RunID) != "" {
+		result["run_id"] = res.RunID
+	}
+	result["base_kind"] = res.BaseKind
+	result["policy"] = res.Policy
+	result["status"] = res.Status
+	result["reason"] = res.Reason
+	result["next_condition"] = res.NextCondition
+	result["head"] = res.Head
+	result["base"] = res.Base
+	result["behind"] = res.Behind
+	result["approval_dismissed"] = res.ApprovalDismissed
+	result["changed"] = res.Changed
+	result["pushed"] = res.Pushed
+	result["old_head"] = res.OldHead
+	result["new_head"] = res.NewHead
 	return result
 }
 

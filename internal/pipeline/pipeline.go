@@ -311,6 +311,11 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
 	}
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		return p.result(run, "pausada"), envErr
+	}
 	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
 		return nil, err
 	}
@@ -464,7 +469,11 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 	}()
 
 	ctx = WithPauseSources(ctx, PauseSources{RunMarker: true, Drain: opts.Drain, DrainFile: opts.DrainFile, cancelMarker: true})
-	runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	runErr = envErr
+	if runErr == nil {
+		runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	}
 	if runErr == nil {
 		runErr = p.execute(ctx, run, trace, opts, budget)
 	}
@@ -472,6 +481,18 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		runErr = p.validateCompletion(run)
 	}
 	if runErr != nil {
+		var envExecErr *envFileExecutionError
+		if errors.As(runErr, &envExecErr) {
+			run.Status = "paused"
+			run.Error = envExecErr.Error()
+			p.save(run, dir)
+			appendEvent(dir, "run.paused", map[string]any{
+				"stage":    run.Stage,
+				"reason":   run.Error,
+				"env_file": true,
+			})
+			return p.result(run, "pausada"), runErr
+		}
 		if netErr := p.handleNetworkFailure(run, runErr, dir); netErr != nil {
 			summary := "aguardando rede"
 			if run.Status == "paused" {
@@ -571,6 +592,9 @@ func (p *Pipeline) syncBaseIfNeeded(ctx context.Context, run *RunState, trace te
 }
 
 func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, postImplementation bool) error {
+	if postImplementation && p.baseUpdateBlocksLegacyBaseSync(run) {
+		return nil
+	}
 	if _, err := os.Stat(run.Worktree); err != nil {
 		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "worktree_missing"})
 		if postImplementation {
@@ -1545,6 +1569,10 @@ var (
 )
 
 func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.Trace) (bool, string, error) {
+	env, envEnabled, envErr := p.effectiveEnv(ctx)
+	if envErr != nil {
+		return false, "", envErr
+	}
 	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
 	var buf bytes.Buffer
 	ok := true
@@ -1569,6 +1597,9 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 				}
 				cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
 				cmd.Dir = run.Worktree
+				if envEnabled {
+					cmd.Env = env
+				}
 				cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
 				out, err := cmd.CombinedOutput()
 				cleanup()
@@ -2312,6 +2343,17 @@ retry:
 		if err := p.pauseCancelledCIFix(run, status); err != nil {
 			return err
 		}
+		if resume {
+			changed, baseErr := p.evaluateBaseUpdate(ctx, run, status, trace, baseKindFor(run))
+			if baseErr != nil {
+				return baseErr
+			}
+			if changed {
+				wt.BaseCommit = run.BaseCommit
+				p.setDeliveryStatus(run, "waiting_ci")
+				continue
+			}
+		}
 		ready, pending, reason := p.evaluatePRStatus(status)
 		if reason != "" {
 			if strings.HasPrefix(reason, "check ") && strings.HasSuffix(reason, " falhou") {
@@ -2448,6 +2490,11 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	run, err := LoadRun(p.Cfg, runID)
 	if err != nil {
 		return err
+	}
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		return envErr
 	}
 	if strings.TrimSpace(run.PRURL) == "" {
 		return fmt.Errorf("run %s não tem PR", runID)
@@ -2921,6 +2968,10 @@ func (p *Pipeline) resolveStageExecution(stage, engineName string) (stageExecuti
 }
 
 func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace telemetry.Trace, billingStage, displayName, engineName, model, prompt string, budget float64) (engine.Result, error) {
+	env, envEnabled, envErr := p.effectiveEnv(ctx)
+	if envErr != nil {
+		return engine.Result{}, envErr
+	}
 	if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 		return engine.Result{}, err
 	}
@@ -2951,7 +3002,7 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if exec.Restricted {
 		allowlist = append([]string{}, exec.MCP...)
 	}
-	res, err := eng.Run(ctx, engine.Request{
+	req := engine.Request{
 		Stage:         displayName,
 		Prompt:        prompt,
 		Workdir:       run.Worktree,
@@ -2961,7 +3012,11 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		Profile:       exec.Profile,
 		MCPAllowlist:  allowlist,
 		MCPRestricted: exec.Restricted,
-	})
+	}
+	if envEnabled {
+		req.Env = env
+	}
+	res, err := eng.Run(ctx, req)
 	end := time.Now()
 	effectiveModel := res.Model
 	effectiveVariant := res.ModelVariant

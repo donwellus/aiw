@@ -63,6 +63,11 @@ func Start(ctx context.Context, cfg *config.Config, options Options) (*Result, e
 	if stale, ok := control.ReadDaemonInfo(cfg); ok && stale.PID > 0 && process.Alive(stale.PID) {
 		return nil, fmt.Errorf("processo %d está registrado como daemon, mas o heartbeat está expirado; use aiw daemon restart", stale.PID)
 	}
+	// Valida o env_file antes de qualquer efeito colateral do start (limpar
+	// drain, criar log ou spawnar o processo filho).
+	if err := cfg.ValidateEnvFile(); err != nil {
+		return nil, err
+	}
 	// Valida o conjunto de prompts antes de qualquer efeito colateral do start
 	// (limpar drain, criar log ou spawnar o processo filho).
 	resolved, err := ResolveOptions(cfg, options)
