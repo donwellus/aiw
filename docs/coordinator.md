@@ -261,7 +261,7 @@ Controle:
 | `aiw_create_issue` | cria issue na fonte ativa; exige `preview_id` — confirmação no OpenCode |
 | `aiw_close_issue` | fecha issue com motivo; exige confirmação e cancelamento prévio de run ativa; com Linear exige `tasks.canceled_state` e comenta o motivo |
 | `aiw_approve_issue` | aprova coleta de issue `manual`; exige `confirm=true` e adiciona `aiw:approved` + labels base — confirmação no OpenCode |
-| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` para pausa manual |
+| `aiw_hold` / `aiw_unhold` | adiciona/remove `aiw:hold` (GitHub e Linear); `aiw:hold` impede a coleta da issue em qualquer fonte e a passagem periódica de delivery |
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”) |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |

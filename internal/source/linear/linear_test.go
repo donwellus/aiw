@@ -113,11 +113,16 @@ type linearServer struct {
 	mu       sync.Mutex
 	requests []gqlRequest
 
-	teams            []linearTeamFixture
-	labelCreateFails bool
-	labelCreateID    string
-	issueCreateFails bool
-	createdIssue     linearIssueNode
+	teams                []linearTeamFixture
+	workspaceLabels      []linearNamed
+	labelCreateFails     bool
+	labelCreateID        string
+	labelUpdateFails     bool
+	labelUpdateError     string
+	labelUpdateInputs    []map[string]any
+	labelUpdateMutations []string
+	issueCreateFails     bool
+	createdIssue         linearIssueNode
 
 	issueNodes            []linearIssueNode
 	issuesByID            map[string]linearIssueNode
@@ -139,6 +144,7 @@ func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.requests = append(s.requests, request)
 	teams := append([]linearTeamFixture(nil), s.teams...)
+	workspaceLabels := append([]linearNamed(nil), s.workspaceLabels...)
 	labelCreateFails := s.labelCreateFails
 	labelCreateID := s.labelCreateID
 	issueCreateFails := s.issueCreateFails
@@ -251,6 +257,17 @@ func (s *linearServer) handler(w http.ResponseWriter, r *http.Request) {
 			nodes = append(nodes, team.wire())
 		}
 		writeGraphQL(w, map[string]any{"teams": map[string]any{"nodes": nodes}})
+	case strings.Contains(request.Query, "query WorkspaceLabels"):
+		nodes := make([]any, 0, len(workspaceLabels))
+		for _, label := range workspaceLabels {
+			nodes = append(nodes, map[string]any{"id": label.ID, "name": label.Name, "team": nil})
+		}
+		writeGraphQL(w, map[string]any{"issueLabels": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+			"nodes":    nodes,
+		}})
+	case strings.Contains(request.Query, "mutation AddIssueLabels") || strings.Contains(request.Query, "mutation RemoveIssueLabels"):
+		s.handleIssueLabelUpdate(w, request)
 	case strings.Contains(request.Query, "mutation CreateIssueLabel("):
 		name, _ := request.Variables["name"].(string)
 		id := labelCreateID
@@ -415,6 +432,52 @@ func (s *linearServer) handleDeleteIssueRelation(w http.ResponseWriter, request 
 	}
 	s.mu.Unlock()
 	writeGraphQL(w, map[string]any{"issueRelationDelete": map[string]any{"success": !shouldFail}})
+}
+
+func (s *linearServer) handleIssueLabelUpdate(w http.ResponseWriter, request gqlRequest) {
+	s.mu.Lock()
+	mutation := "AddIssueLabels"
+	if strings.Contains(request.Query, "mutation RemoveIssueLabels") {
+		mutation = "RemoveIssueLabels"
+	}
+	s.labelUpdateMutations = append(s.labelUpdateMutations, mutation)
+	input, _ := request.Variables["input"].(map[string]any)
+	inputCopy := map[string]any{}
+	for key, value := range input {
+		inputCopy[key] = value
+	}
+	s.labelUpdateInputs = append(s.labelUpdateInputs, inputCopy)
+	fails := s.labelUpdateFails
+	errMessage := s.labelUpdateError
+	s.mu.Unlock()
+	if errMessage != "" {
+		writeGraphQLErrors(w, errMessage)
+		return
+	}
+	writeGraphQL(w, map[string]any{"issueUpdate": map[string]any{"success": !fails}})
+}
+
+func (s *linearServer) labelUpdateInputsSnapshot() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make([]map[string]any, 0, len(s.labelUpdateInputs))
+	for _, input := range s.labelUpdateInputs {
+		copied := make(map[string]any, len(input))
+		for key, value := range input {
+			copied[key] = value
+		}
+		result = append(result, copied)
+	}
+	return result
+}
+
+func (s *linearServer) lastLabelUpdateInput(t *testing.T) map[string]any {
+	t.Helper()
+	inputs := s.labelUpdateInputsSnapshot()
+	if len(inputs) == 0 {
+		t.Fatal("nenhuma mutation AddIssueLabels/RemoveIssueLabels registrada")
+	}
+	return inputs[len(inputs)-1]
 }
 
 func (s *linearServer) snapshot() []gqlRequest {
