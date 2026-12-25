@@ -264,7 +264,13 @@ func TestRunReviewByPartsGroupsRepeatedBlockers(t *testing.T) {
 }
 
 func TestReviewLoopCountsGroupedBlockers(t *testing.T) {
-	p, cfg, run, state := reviewResumeFixture(t, "run-review-blockers-loop", 260, 1, repeatedBlockerReviewerTail(""), writeCorrectionTargetTail)
+	correctTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a resposta em: //p' | head -n 1)
+printf 'FIXED: ajuste %s\n' "$(basename "$target")" > "$target"
+printf '%s\n' '` + strings.Repeat("n", 200) + `' > a/one.txt
+printf '%s\n' '` + strings.Repeat("n", 200) + `' > b/two.txt
+printf '%s\n' '` + strings.Repeat("n", 200) + `' > c/three.txt
+`
+	p, cfg, run, state := reviewResumeFixture(t, "run-review-blockers-loop", 260, 1, repeatedBlockerReviewerTail(""), correctTail)
 	writeThreePartWorktreeFiles(t, run)
 
 	err := runReviewLoopOnce(t, p, run, run.stage("review"))

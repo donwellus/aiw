@@ -457,6 +457,13 @@ func validateCoverage(files []diffFile, parts []reviewPart) error {
 }
 
 func renderCoverageTable(files []diffFile, parts []reviewPart) (string, error) {
+	return renderCoverageTableWithPrevious(files, parts, nil)
+}
+
+// renderCoverageTableWithPrevious renderiza a cobertura distinguindo arquivos
+// revisados nesta rodada (número da parte) de arquivos revisados anteriormente
+// ("anterior"), usados na re-revisão por diferença.
+func renderCoverageTableWithPrevious(files []diffFile, parts []reviewPart, previous []string) (string, error) {
 	if err := validateCoverage(files, parts); err != nil {
 		return "", err
 	}
@@ -464,10 +471,20 @@ func renderCoverageTable(files []diffFile, parts []reviewPart) (string, error) {
 	b.WriteString("## Cobertura\n\n")
 	b.WriteString("| Arquivo | Parte |\n")
 	b.WriteString("|---|---|\n")
+	seen := map[string]bool{}
 	for _, part := range parts {
 		for _, file := range part.Files {
 			fmt.Fprintf(&b, "| %s | %d |\n", escapeTableCell(file), part.Number)
+			seen[file] = true
 		}
+	}
+	sortedPrevious := uniqueSorted(previous)
+	for _, file := range sortedPrevious {
+		if seen[file] {
+			continue
+		}
+		fmt.Fprintf(&b, "| %s | anterior |\n", escapeTableCell(file))
+		seen[file] = true
 	}
 	return b.String(), nil
 }

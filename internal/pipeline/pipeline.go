@@ -1716,16 +1716,24 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	files := sortDiffFiles(parseDiffFiles(diff))
 	engineName, model := p.engineFor(run, "review")
 
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	currentTree, err := wt.ContentTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	decision := p.decideReviewMode(ctx, run, round, currentTree)
+	p.emitReviewModeEvent(run, round, decision)
+	previousReview := p.previousReviewPath(run, round)
+
 	baseData := func() prompts.Data {
-		data := p.promptData(run)
-		applyReviewTestLog(&data, testLog)
-		data.ReviewRound = round
-		if round > 0 {
-			data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))
-		}
-		data.DiffTotalBytes = len(diff)
-		data.DiffLimitBytes = limit
-		return data
+		return p.reviewBaseData(run, testLog, round, len(diff), limit, decision, previousReview)
+	}
+	persistReview := func() {
+		p.persistReviewState(run, p.reviewStateFor(run, round, currentTree, decision, files))
+	}
+
+	if decision.Mode == ReviewModeDifference {
+		return p.runReviewDifference(ctx, run, trace, round, limit, diff, files, currentTree, decision, previousReview, testLog, engineName, model, budget)
 	}
 
 	if len(diff) <= limit {
@@ -1765,6 +1773,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		p.writeWork(run, "review.md", final)
 		p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 		p.mirror(run)
+		persistReview()
 		return final, nil
 	}
 
@@ -1779,7 +1788,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	for _, part := range parts {
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
-		hash := reviewPartDigest(rawByPath, filesSorted)
+		hash := reviewPartDigest(rawByPath, filesSorted, ReviewModeComplete, "")
 		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
 			p.writeWork(run, partName, content)
@@ -1848,6 +1857,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	p.writeWork(run, "review.md", final)
 	p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 	p.mirror(run)
+	persistReview()
 	return final, nil
 }
 
