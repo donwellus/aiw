@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 const (
@@ -73,7 +75,7 @@ func Write(dataDir string, state State) error {
 	if err := os.MkdirAll(controlDir(dataDir), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := jsonfile.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -86,7 +88,7 @@ func Write(dataDir string, state State) error {
 	defer func() {
 		_ = os.Remove(tmpName)
 	}()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
 	}

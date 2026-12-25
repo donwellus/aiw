@@ -98,6 +98,8 @@ flowchart TB
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
+Durante `codebase.test_commands` em qualquer estágio, o diretório `.aiw-run/` é movido temporariamente para fora da worktree (para `<runs-dir>/<run-id>/.aiw-run.parked`, com marcador estável `.aiw-run.parked.json`) e restaurado ao fim, inclusive em falha, timeout, cancelamento ou queda (a restauração também ocorre no início de `resume` e `refine`). Os caminhos de artefatos usados pelos engines continuam sendo `<worktree>/.aiw-run/...`; nada muda no `.gitignore` ou na configuração de lint do projeto. Todos os arquivos JSON gravados pelo aiw terminam com quebra de linha `\n`.
+
 ## Prompts customizados por repositório
 
 Cada repositório de atuação pode sobrescrever os 13 prompts embutidos em

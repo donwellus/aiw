@@ -11,6 +11,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/source"
 )
 
@@ -423,7 +424,7 @@ func saveRun(run *RunState, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(run, "", "  ")
+	data, err := jsonfile.MarshalIndent(run, "", "  ")
 	if err != nil {
 		return err
 	}

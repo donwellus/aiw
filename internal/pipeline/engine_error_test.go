@@ -337,8 +337,9 @@ func TestPersistedCILogHelper(t *testing.T) {
 	if !ok || path != workLog || content != "work\n" {
 		t.Fatalf("worktree: content=%q path=%q ok=%v", content, path, ok)
 	}
+	parkedLog := filepath.Join(runDir, ParkedArtifactsDirName, "ci-failure-verify.log")
 	candidates := PersistedCILogCandidates(cfg, run, "verify", CILogState{Path: entryPath})
-	if len(candidates) != 3 || candidates[0] != entryPath || candidates[1] != runLog || candidates[2] != workLog {
+	if len(candidates) != 4 || candidates[0] != entryPath || candidates[1] != runLog || candidates[2] != parkedLog || candidates[3] != workLog {
 		t.Fatalf("candidates = %v", candidates)
 	}
 }

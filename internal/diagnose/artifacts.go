@@ -59,9 +59,13 @@ func availableArtifactNames(cfg *config.Config, run *pipeline.RunState) map[stri
 	for key := range run.Artifacts {
 		names[filepath.Base(key)] = true
 	}
-	dirs := []string{filepath.Join(cfg.RunsDir(), run.ID)}
+	runDir := filepath.Join(cfg.RunsDir(), run.ID)
+	dirs := []string{runDir}
 	if strings.TrimSpace(run.Worktree) != "" {
-		dirs = append([]string{filepath.Join(run.Worktree, ".aiw-run")}, dirs...)
+		dirs = append([]string{
+			filepath.Join(run.Worktree, ".aiw-run"),
+			filepath.Join(runDir, pipeline.ParkedArtifactsDirName),
+		}, dirs...)
 	}
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
@@ -109,6 +113,7 @@ func selectArtifactNames(cfg *config.Config, run *pipeline.RunState, stage strin
 
 func resolveArtifactPath(cfg *config.Config, run *pipeline.RunState, name string, warnings *[]string) (string, bool) {
 	candidates := make([]string, 0, 4)
+	runDir := filepath.Join(cfg.RunsDir(), run.ID)
 	if run.Artifacts != nil {
 		if path := strings.TrimSpace(run.Artifacts[name]); path != "" {
 			candidates = append(candidates, path)
@@ -121,9 +126,12 @@ func resolveArtifactPath(cfg *config.Config, run *pipeline.RunState, name string
 		}
 	}
 	if strings.TrimSpace(run.Worktree) != "" {
-		candidates = append(candidates, filepath.Join(run.Worktree, ".aiw-run", name))
+		candidates = append(candidates,
+			filepath.Join(run.Worktree, ".aiw-run", name),
+			filepath.Join(runDir, pipeline.ParkedArtifactsDirName, name),
+		)
 	}
-	candidates = append(candidates, filepath.Join(cfg.RunsDir(), run.ID, name))
+	candidates = append(candidates, filepath.Join(runDir, name))
 
 	seen := map[string]bool{}
 	for _, candidate := range candidates {

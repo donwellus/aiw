@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 const ReviewCheckpointsFile = "review-checkpoints.json"
@@ -33,32 +35,49 @@ func reviewCheckpointsPath(run *RunState) string {
 	return filepath.Join(run.Worktree, ".aiw-run", ReviewCheckpointsFile)
 }
 
+// reviewCheckpointCandidates devolve as cópias consideradas, na ordem de
+// precedência: caminho legado na worktree, local estacionado e espelho no
+// diretório da run.
+func (p *Pipeline) reviewCheckpointCandidates(run *RunState) []string {
+	paths := []string{reviewCheckpointsPath(run)}
+	if runDir := p.reviewRunDir(run); runDir != "" {
+		paths = append(paths,
+			parkedArtifactPath(runDir, ReviewCheckpointsFile),
+			filepath.Join(runDir, ReviewCheckpointsFile),
+		)
+	}
+	return paths
+}
+
 // loadReviewCheckpoints lê os checkpoints da run. Arquivo ausente ou
 // corrompido é tratado como cache vazio (cache miss), nunca como falha da
 // revisão.
 func (p *Pipeline) loadReviewCheckpoints(run *RunState) reviewCheckpointStore {
 	store := reviewCheckpointStore{Version: reviewCheckpointVersion}
-	data, err := os.ReadFile(reviewCheckpointsPath(run))
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) && p != nil && p.Log != nil {
-			p.Log.Warn("falha ao ler checkpoints de revisão; tratando como cache miss", "error", err)
+	for _, path := range p.reviewCheckpointCandidates(run) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) && p != nil && p.Log != nil {
+				p.Log.Warn("falha ao ler checkpoints de revisão; tentando próximo candidato", "path", path, "error", err)
+			}
+			continue
 		}
-		return store
-	}
-	var loaded reviewCheckpointStore
-	if err := json.Unmarshal(data, &loaded); err != nil {
-		if p != nil && p.Log != nil {
-			p.Log.Warn("checkpoints de revisão inválidos; tratando como cache miss", "error", err)
+		var loaded reviewCheckpointStore
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			if p != nil && p.Log != nil {
+				p.Log.Warn("checkpoints de revisão inválidos; tentando próximo candidato", "path", path, "error", err)
+			}
+			continue
 		}
-		return store
-	}
-	if loaded.Version != reviewCheckpointVersion {
-		if p != nil && p.Log != nil {
-			p.Log.Warn("checkpoints de revisão em versão antiga; tratando como cache miss", "version", loaded.Version)
+		if loaded.Version != reviewCheckpointVersion {
+			if p != nil && p.Log != nil {
+				p.Log.Warn("checkpoints de revisão em versão antiga; tentando próximo candidato", "path", path, "version", loaded.Version)
+			}
+			continue
 		}
-		return store
+		return loaded
 	}
-	return loaded
+	return store
 }
 
 func (p *Pipeline) saveReviewCheckpoints(run *RunState, store reviewCheckpointStore) error {
@@ -67,7 +86,7 @@ func (p *Pipeline) saveReviewCheckpoints(run *RunState, store reviewCheckpointSt
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(store, "", "  ")
+	data, err := jsonfile.MarshalIndent(store, "", "  ")
 	if err != nil {
 		return err
 	}

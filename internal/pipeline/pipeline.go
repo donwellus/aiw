@@ -22,6 +22,7 @@ import (
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
@@ -299,6 +300,13 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	run, err := loadRun(filepath.Join(dir, "run.json"))
 	if err != nil {
 		return nil, fmt.Errorf("carregando run %s: %w", runID, err)
+	}
+	if strings.TrimSpace(run.Worktree) != "" {
+		if _, statErr := os.Stat(run.Worktree); statErr == nil {
+			if err := RestoreParkedArtifacts(dir, run.Worktree); err != nil {
+				return nil, fmt.Errorf("restaurando artefatos estacionados da run %s: %w", runID, err)
+			}
+		}
 	}
 	run.DrainPauseRequestID = ""
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
@@ -1475,7 +1483,8 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
 	var buf bytes.Buffer
 	ok := true
-	if len(p.Cfg.TestCommands()) == 0 {
+	commands := p.Cfg.TestCommands()
+	if len(commands) == 0 {
 		buf.WriteString("nenhum comando de teste configurado em codebase.test_commands\n")
 	} else {
 		release, err := p.Limiter.Acquire(ctx, "test:"+filepath.Clean(run.Repo), p.Cfg.Workspace.MaxTestConcurrency)
@@ -1484,38 +1493,44 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 			return false, "", err
 		}
 		defer release()
-		for _, command := range p.Cfg.TestCommands() {
-			fmt.Fprintf(&buf, "$ %s\n", command)
-			timeout := p.Cfg.Defaults.Timeout.Std()
-			cctx := ctx
-			var cancel context.CancelFunc
-			if timeout > 0 {
-				cctx, cancel = context.WithTimeout(ctx, timeout)
-			}
-			cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
-			cmd.Dir = run.Worktree
-			cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
-			out, err := cmd.CombinedOutput()
-			cleanup()
-			timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-			if cancel != nil {
-				cancel()
-			}
-			buf.Write(out)
-			if err != nil {
-				ok = false
-				if timedOut {
-					fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
-				} else {
-					fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+		parkErr := p.withWorkArtifactsParked(run, func() error {
+			for _, command := range commands {
+				fmt.Fprintf(&buf, "$ %s\n", command)
+				timeout := p.Cfg.Defaults.Timeout.Std()
+				cctx := ctx
+				var cancel context.CancelFunc
+				if timeout > 0 {
+					cctx, cancel = context.WithTimeout(ctx, timeout)
 				}
-			} else {
-				buf.WriteString("\n[ok]\n")
+				cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
+				cmd.Dir = run.Worktree
+				cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
+				out, err := cmd.CombinedOutput()
+				cleanup()
+				timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+				if cancel != nil {
+					cancel()
+				}
+				buf.Write(out)
+				if err != nil {
+					ok = false
+					if timedOut {
+						fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
+					} else {
+						fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+					}
+				} else {
+					buf.WriteString("\n[ok]\n")
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
-			if ctx.Err() != nil {
-				span.End(nil, ctx.Err())
-				return false, buf.String(), ctx.Err()
-			}
+			return nil
+		})
+		if parkErr != nil {
+			span.End(nil, parkErr)
+			return false, buf.String(), parkErr
 		}
 	}
 	log := buf.String()
@@ -3370,6 +3385,11 @@ func (p *Pipeline) mirror(run *RunState) {
 		if err != nil {
 			return err
 		}
+		if rel == ParkedArtifactsDirName || rel == ParkedArtifactsMarkerName ||
+			strings.HasPrefix(rel, ParkedArtifactsDirName+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, ParkedArtifactsMarkerName+string(os.PathSeparator)) {
+			return nil
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -3578,7 +3598,7 @@ func writeFile(path, content string) error {
 }
 
 func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonfile.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}

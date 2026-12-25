@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/ci"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 // recordEngineError emite o evento engine.error, persiste engine-errors.jsonl
@@ -65,9 +65,9 @@ func (p *Pipeline) recordEngineError(run *RunState, billingStage, displayName, e
 	record["raw"] = rawText
 	record["raw_truncated"] = rawTruncated
 	record["raw_original_bytes"] = rawOriginal
-	data, err := json.Marshal(record)
+	data, err := jsonfile.Marshal(record)
 	if err == nil {
-		line := append(data, '\n')
+		line := data
 		if err := appendFile(artifactPath, line); err != nil && p.Log != nil {
 			p.Log.Warn("falha ao gravar engine-errors.jsonl", "error", err)
 		}
