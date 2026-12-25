@@ -1619,7 +1619,7 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 	for {
 		switch step {
 		case ReviewStepReview:
-			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+			p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
 			blocking = nil
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
@@ -1630,12 +1630,12 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			}
 			blocking = parseBlocking(review)
 			if len(blocking) == 0 {
-				p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+				p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
 				return nil
 			}
 			if round >= maxRounds {
 				writeBlockers(blocking)
-				p.persistReviewProgress(run, st, round, ReviewStepReview, blocking)
+				p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: revisão ainda com %d bloqueio(s) após %d rodada(s)", ErrPaused, len(blocking), round)
 			}
@@ -1645,10 +1645,10 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 				st.Rounds = round
 			}
 			appendEvent(p.runDir(run), "review.blocking", map[string]any{"round": round, "blocking": blocking})
-			p.persistReviewProgress(run, st, round, step, blocking)
+			p.persistReviewProgress(run, st, round, step, 0, 0, blocking)
 		case ReviewStepCorrect:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
-			p.persistReviewProgress(run, st, round, ReviewStepCorrect, blocking)
+			p.persistReviewProgress(run, st, round, ReviewStepCorrect, 0, 0, blocking)
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
@@ -1656,10 +1656,10 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 				return err
 			}
 			step = ReviewStepTests
-			p.persistReviewProgress(run, st, round, step, blocking)
+			p.persistReviewProgress(run, st, round, step, 0, 0, blocking)
 		case ReviewStepTests:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
-			p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+			p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
@@ -1676,11 +1676,11 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			if !ok {
 				message := "testes falharam após a correção da revisão"
 				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## Testes\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
-				p.persistReviewProgress(run, st, round, ReviewStepTests, blocking)
+				p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: %s", ErrPaused, message)
 			}
-			p.persistReviewProgress(run, st, round, ReviewStepReview, nil)
+			p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
 			blocking = nil
 			if _, err := p.snapshotDiff(run); err != nil {
 				return err
@@ -1727,6 +1727,14 @@ func (p *Pipeline) correctWithFeedback(ctx context.Context, run *RunState, trace
 	return nil
 }
 
+func reviewPartResult(content string) (string, int) {
+	blockers := parseBlocking(content)
+	if len(blockers) == 0 {
+		return "approved", 0
+	}
+	return "blocked", len(blockers)
+}
+
 func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry.Trace, testLog string, round int, budget float64) (string, error) {
 	diff := p.readWork(run, "diff.patch")
 	limit := p.Cfg.Defaults.ReviewMaxDiffBytesValue()
@@ -1746,6 +1754,12 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	}
 
 	if len(diff) <= limit {
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, 1, 1, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  1,
+			"total": 1,
+		})
 		data := baseData()
 		data.Diff = diff
 		data.DiffOmitted = false
@@ -1782,6 +1796,14 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		p.writeWork(run, "review.md", final)
 		p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 		p.mirror(run)
+		result, blockers := reviewPartResult(final)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     1,
+			"total":    1,
+			"result":   result,
+			"blockers": blockers,
+		})
 		return final, nil
 	}
 
@@ -1789,6 +1811,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	if len(files) == 0 || len(parts) == 0 {
 		return "", errors.New("diff acima do limite sem seções de arquivo parseáveis para revisão por partes")
 	}
+	total := len(parts)
 	index := formatDiffIndex(files)
 	rawByPath := diffRawSectionsByPath(diff)
 	store := p.loadReviewCheckpoints(run)
@@ -1797,30 +1820,48 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
 		hash := reviewPartDigest(rawByPath, filesSorted)
-		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
 		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
+			p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
+			appendEvent(p.runDir(run), "review.part.started", map[string]any{
+				"round": round,
+				"part":  part.Number,
+				"total": total,
+			})
 			p.writeWork(run, partName, content)
 			appendEvent(p.runDir(run), "review.part.reused", map[string]any{
 				"round": round,
 				"part":  part.Number,
-				"total": len(parts),
+				"total": total,
 				"files": append([]string(nil), filesSorted...),
 				"hash":  hash,
 			})
 			partContents = append(partContents, content)
 			p.mirror(run)
-			p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+			result, blockers := reviewPartResult(content)
+			appendEvent(p.runDir(run), "review.part.done", map[string]any{
+				"round":    round,
+				"part":     part.Number,
+				"total":    total,
+				"result":   result,
+				"blockers": blockers,
+			})
 			continue
 		}
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return "", err
 		}
+		p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
+		appendEvent(p.runDir(run), "review.part.started", map[string]any{
+			"round": round,
+			"part":  part.Number,
+			"total": total,
+		})
 		data := baseData()
 		data.Diff = ""
 		data.DiffOmitted = true
 		data.DiffIndex = index
 		data.ReviewPartNumber = part.Number
-		data.ReviewPartTotal = len(parts)
+		data.ReviewPartTotal = total
 		data.ReviewPartFiles = append([]string(nil), part.Files...)
 		data.ReviewPath = p.workArtifact(run, partName)
 		prompt, err := p.renderPrompt(run, "review", data)
@@ -1845,7 +1886,14 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		}
 		partContents = append(partContents, content)
 		p.mirror(run)
-		p.persistReviewProgress(run, nil, round, ReviewStepReview, nil)
+		result, blockers := reviewPartResult(content)
+		appendEvent(p.runDir(run), "review.part.done", map[string]any{
+			"round":    round,
+			"part":     part.Number,
+			"total":    total,
+			"result":   result,
+			"blockers": blockers,
+		})
 	}
 
 	partBlockers := make([]reviewPartBlockers, 0, len(parts))

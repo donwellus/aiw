@@ -159,20 +159,73 @@ func TestFormatStatusStage(t *testing.T) {
 	cases := []struct {
 		stage    string
 		delivery string
+		progress *pipeline.ReviewProgressState
 		want     string
 	}{
-		{"deliver", "waiting_ci", "deliver:waiting_ci"},
-		{"deliver", "paused", "deliver:paused"},
-		{"deliver", "resolving_conflict", "deliver:resolving_conflict"},
-		{"deliver", "-", "deliver"},
-		{"requirements", "-", "requirements"},
-		{"-", "waiting_ci", "deliver:waiting_ci"},
-		{"test", "remediating", "test:remediating"},
+		{"deliver", "waiting_ci", nil, "deliver:waiting_ci"},
+		{"deliver", "paused", nil, "deliver:paused"},
+		{"deliver", "resolving_conflict", nil, "deliver:resolving_conflict"},
+		{"deliver", "-", nil, "deliver"},
+		{"requirements", "-", nil, "requirements"},
+		{"-", "waiting_ci", nil, "deliver:waiting_ci"},
+		{"test", "remediating", nil, "test:remediating"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 0, Step: pipeline.ReviewStepReview, Part: 3, Total: 7}, "review#1:3/7"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 0, Step: pipeline.ReviewStepReview, Part: 1, Total: 1}, "review#1:1/1"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 0, Step: pipeline.ReviewStepReview}, "review#1"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 1, Step: pipeline.ReviewStepCorrect}, "review#1:fixing"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 1, Step: pipeline.ReviewStepTests}, "review#1:testing"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 1, Step: pipeline.ReviewStepReview, Part: 1, Total: 7}, "review#2:1/7"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 0, Step: pipeline.ReviewStepCorrect}, "review#1"},
+		{"review", "-", &pipeline.ReviewProgressState{Round: 0, Step: pipeline.ReviewStepTests}, "review#1"},
+		{"review", "-", nil, "review#1"},
 	}
 	for _, tc := range cases {
-		got := formatStatusStage(statusRow{Stage: tc.stage, Delivery: tc.delivery})
+		got := formatStatusStage(statusRow{Stage: tc.stage, Delivery: tc.delivery, ReviewProgress: tc.progress})
 		if got != tc.want {
-			t.Fatalf("formatStatusStage(%q, %q) = %q, esperado %q", tc.stage, tc.delivery, got, tc.want)
+			t.Fatalf("formatStatusStage(%q, %q, %+v) = %q, esperado %q", tc.stage, tc.delivery, tc.progress, got, tc.want)
+		}
+	}
+}
+
+func TestStatusRowsAndTableShowReviewProgress(t *testing.T) {
+	runs := map[string]*pipeline.RunState{
+		"run-review": {
+			ID:             "run-review",
+			Stage:          "review",
+			ReviewProgress: &pipeline.ReviewProgressState{Round: 0, Step: pipeline.ReviewStepReview, Part: 3, Total: 7},
+		},
+	}
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:     "190",
+		Title:  "Review",
+		Status: "running",
+		RunID:  "run-review",
+	}}, runs)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if rows[0].ReviewProgress == nil || rows[0].ReviewProgress.Round != 0 || rows[0].ReviewProgress.Step != pipeline.ReviewStepReview ||
+		rows[0].ReviewProgress.Part != 3 || rows[0].ReviewProgress.Total != 7 {
+		t.Fatalf("ReviewProgress não foi copiado: %+v", rows[0].ReviewProgress)
+	}
+	if got := formatStatusStage(rows[0]); got != "review#1:3/7" {
+		t.Fatalf("formatStatusStage = %q; esperado review#1:3/7", got)
+	}
+	var out strings.Builder
+	renderStatusTable(&out, rows, 200)
+	text := out.String()
+	if !strings.Contains(text, "review#1:3/7") {
+		t.Fatalf("tabela sem rótulo de review:\n%s", text)
+	}
+	header := strings.Split(text, "\n")[0]
+	for _, want := range []string{"TAREFA", "STATUS", "ESTÁGIO", "CUSTO", "TÍTULO"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("cabeçalho sem %q:\n%s", want, header)
+		}
+	}
+	for _, unwanted := range []string{"RODADA", "REVIEW", "PASSO", "PARTE"} {
+		if strings.Contains(header, unwanted) {
+			t.Fatalf("cabeçalho não deveria ter coluna %q:\n%s", unwanted, header)
 		}
 	}
 }

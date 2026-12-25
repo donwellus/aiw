@@ -71,6 +71,7 @@ type situationTask struct {
 	Status                   string                         `json:"status"`
 	Stage                    string                         `json:"stage,omitempty"`
 	Delivery                 string                         `json:"delivery,omitempty"`
+	ReviewProgress           *pipeline.ReviewProgressState  `json:"review_progress,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty"`
 	BaseCommit               string                         `json:"base_commit,omitempty"`
 	BaseBranch               string                         `json:"base_branch,omitempty"`
@@ -328,6 +329,11 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			result.Gate = escalatedGate(run)
 			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
 				result.ExternalReviewPending = append([]string(nil), run.ExternalReview.PendingDecision...)
+			}
+			if run.ReviewProgress != nil {
+				progress := *run.ReviewProgress
+				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
+				result.ReviewProgress = &progress
 			}
 			if result.Network == nil {
 				result.Network = run.Network
