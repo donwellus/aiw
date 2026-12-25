@@ -25,7 +25,6 @@ import (
 	hostgithub "github.com/donwellus/aiw/internal/host/github"
 	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
-	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -1557,7 +1556,7 @@ func (p *Pipeline) implement(ctx context.Context, run *RunState, trace telemetry
 }
 
 func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemetry.Trace, st *StageState, budget float64) (bool, error) {
-	ok, log, err := p.runTests(ctx, run, trace)
+	ok, log, failure, err := p.runValidation(ctx, run, trace)
 	if err != nil {
 		return false, err
 	}
@@ -1568,11 +1567,17 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 		}
 		attempts++
 		st.Rounds = attempts
-		appendEvent(p.runDir(run), "tests.retry", map[string]any{
+		eventName := "tests.retry"
+		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
+		if failure == "lint" {
+			eventName = "lint.retry"
+			feedback = "O lint local falhou após a implementação. Corrija os problemas:\n\n" +
+				truncateForPrompt(log, 30000) + "\n\nLog completo: .aiw-run/lint.log\n"
+		}
+		appendEvent(p.runDir(run), eventName, map[string]any{
 			"attempt": attempts,
 			"stage":   "implement",
 		})
-		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
 		if err := p.implement(ctx, run, trace, feedback, budget); err != nil {
 			if errors.Is(err, ErrPauseRequested) {
 				st.Rounds = attempts - 1
@@ -1582,7 +1587,7 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return false, err
 		}
-		ok, log, err = p.runTests(ctx, run, trace)
+		ok, log, failure, err = p.runValidation(ctx, run, trace)
 		if err != nil {
 			return false, err
 		}
@@ -1590,121 +1595,11 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 	return ok, nil
 }
 
-var (
-	testKillGrace = process.DefaultKillGrace
-	testWaitDelay = process.DefaultWaitDelay
-)
-
-func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.Trace) (bool, string, error) {
-	env, envEnabled, envErr := p.effectiveEnv(ctx)
-	if envErr != nil {
-		return false, "", envErr
-	}
-	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
-	var buf bytes.Buffer
-	ok := true
-	commands := p.Cfg.TestCommands()
-	if len(commands) == 0 {
-		buf.WriteString("nenhum comando de teste configurado em codebase.test_commands\n")
-	} else {
-		release, err := p.Limiter.Acquire(ctx, "test:"+filepath.Clean(run.Repo), p.Cfg.Workspace.MaxTestConcurrency)
-		if err != nil {
-			span.End(nil, err)
-			return false, "", err
-		}
-		defer release()
-		parkErr := p.withWorkArtifactsParked(run, func() error {
-			for _, command := range commands {
-				fmt.Fprintf(&buf, "$ %s\n", command)
-				timeout := p.Cfg.Defaults.Timeout.Std()
-				cctx := ctx
-				var cancel context.CancelFunc
-				if timeout > 0 {
-					cctx, cancel = context.WithTimeout(ctx, timeout)
-				}
-				cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
-				cmd.Dir = run.Worktree
-				if envEnabled {
-					cmd.Env = env
-				}
-				cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
-				out, err := cmd.CombinedOutput()
-				cleanup()
-				timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-				if cancel != nil {
-					cancel()
-				}
-				buf.Write(out)
-				if err != nil {
-					ok = false
-					if timedOut {
-						fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
-					} else {
-						fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
-					}
-				} else {
-					buf.WriteString("\n[ok]\n")
-				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-			}
-			return nil
-		})
-		if parkErr != nil {
-			span.End(nil, parkErr)
-			return false, buf.String(), parkErr
-		}
-	}
-	log := buf.String()
-	p.writeWork(run, "test.log", log)
-	p.mirror(run)
-	span.End(map[string]any{"ok": ok}, nil)
-	appendEvent(p.runDir(run), "tests.result", map[string]any{"ok": ok})
-	return ok, log, nil
-}
-
 // testFailureFeedback monta o bloco de feedback com o log da última execução
 // vermelha, truncado no mesmo limite usado por ensureTests.
 func testFailureFeedback(log string) string {
 	return "Os testes falharam após a correção. Corrija os problemas:\n\n" +
 		truncateForPrompt(log, 30000)
-}
-
-// runTestsWithRetry executa os testes e, enquanto falharem e ainda houver
-// tentativa de teste para a rodada de correção, emite tests.retry e chama retry
-// com o log da falha. Retorna o último resultado; ok=false significa tentativas
-// esgotadas. Erros de runTests ou do callback são propagados sem conversão.
-func (p *Pipeline) runTestsWithRetry(
-	ctx context.Context,
-	run *RunState,
-	trace telemetry.Trace,
-	stage string,
-	round int,
-	retry func(failedLog string) error,
-) (bool, string, error) {
-	attempts := 0
-	for {
-		ok, log, err := p.runTests(ctx, run, trace)
-		if err != nil {
-			return false, "", err
-		}
-		if ok || attempts >= p.Cfg.Defaults.MaxTestRetries {
-			return ok, log, nil
-		}
-		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
-			return false, log, err
-		}
-		attempts++
-		appendEvent(p.runDir(run), "tests.retry", map[string]any{
-			"attempt": attempts,
-			"stage":   stage,
-			"round":   round,
-		})
-		if err := retry(log); err != nil {
-			return false, log, err
-		}
-	}
 }
 
 func (p *Pipeline) resolveReviewBlockers(run *RunState, round int, blocking []string) []string {
@@ -2008,8 +1903,8 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
-			ok, log, err := p.runTestsWithRetry(ctx, run, trace, "correct", round, func(failedLog string) error {
-				feedback := formatCorrectionFeedback(blocking) + "\n\n" + testFailureFeedback(failedLog)
+			ok, log, failure, err := p.runValidationWithRetry(ctx, run, trace, "correct", round, func(kind, failedLog string) error {
+				feedback := formatCorrectionFeedback(blocking) + "\n\n" + validationFailureFeedback(kind, failedLog)
 				if err := p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), round, budget); err != nil {
 					return err
 				}
@@ -2020,7 +1915,12 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			}
 			if !ok {
 				message := "testes falharam após a correção da revisão"
-				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## Testes\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+				section := "Testes"
+				if failure == "lint" {
+					message = "lint falhou após a correção da revisão"
+					section = "Lint"
+				}
+				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## "+section+"\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
 				p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: %s", ErrPaused, message)
@@ -2403,6 +2303,26 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	}
 
 	needsNewPR := p.deliveryModeOf(run) == DeliveryModePR && !p.prExists(run)
+	if len(p.Cfg.LintCommands()) > 0 && (changed || needsNewPR) {
+		if err := p.validateBeforeDelivery(ctx, run, trace, budget); err != nil {
+			span.End(nil, err)
+			return err
+		}
+		changed, err = wt.Changed(ctx)
+		if err != nil {
+			span.End(nil, err)
+			return err
+		}
+		diff, err = p.snapshotDiff(run)
+		if err != nil {
+			span.End(nil, err)
+			return err
+		}
+		if err := p.checkDeliverySize(run, diff); err != nil {
+			span.End(nil, err)
+			return err
+		}
+	}
 	meta, err := p.resolveDeliveryMetadata(ctx, run, trace, budget, changed, needsNewPR)
 	if err != nil {
 		span.End(nil, err)

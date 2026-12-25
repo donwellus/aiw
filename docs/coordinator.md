@@ -433,15 +433,28 @@ aiw_daemon_restart {confirm: true, cancel: true}
   login→comando de re-review),
   `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*/claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
+  `codebase.lint_commands` (lista de strings; `config_get` mostra o valor
+  efetivo, `preview` mostra o diff e `apply` com confirmação persiste),
   `workspace.gates.<gate>` e `stages.<stage>.engine|model`.
 - Negados: `engines.*` (incluindo MCP/headers/segredos), `telemetry.*`,
-  `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
+  `tasks.driver/path/states` e demais campos de `tasks`, demais campos de
+  `codebase` (`path/remote/branch/test_commands`),
   `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
   `workspace.default_repo/max_test_concurrency/repo_map` e qualquer path fora
   do config da raiz. `workspace.test_commands` (legado) também é negado; use
-  `codebase.test_commands`.
-- Follow-up: `codebase.*` e `delivery.mode` ainda não estão na allowlist do
-  `configedit`; estender é trabalho futuro (mesma limitação do README).
+  `codebase.test_commands`. `codebase.lint_commands` é o único `codebase.*`
+  permitido.
+- Follow-up: `delivery.mode` e os demais campos de `codebase` ainda não estão
+  na allowlist do `configedit`; estender é trabalho futuro (mesma limitação do
+  README).
+- Lint/pré-PR local (`codebase.lint_commands`): quando configurado, o pipeline
+  executa os comandos genéricos no worktree antes dos testes e antes de
+  commit/push/criação/atualização de PR, reexecutando-os após correções que
+  alterem o diff. Evidência em `.aiw-run/lint.log` (espelhado na run) e evento
+  `lint.result` (`{"ok": bool}`); falha persistente após `defaults.max_test_retries`
+  bloqueia a entrega com o log capturado e eventos `lint.retry`. Lista vazia
+  preserva o comportamento anterior sem artefato/evento novo. `config_get`/
+  `config_preview`/`config_apply` gerenciam o campo na allowlist.
 - O mapeamento de estados do Linear é ajustável pelo fluxo acima:
   `tasks.running_state`, `tasks.done_state`, `tasks.failed_state`,
   `tasks.pending_state` e `tasks.canceled_state`. `failed_state: none` não move
@@ -899,7 +912,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   após push, relê o PR (perda de aprovação grava `approval_dismissed=true` e
   evento `base.update.approval_dismissed`, aguardando `new_approval`). O caminho
   novo faz fetch + merge `--no-ff` no worktree, resolve conflito pelo mecanismo
-  existente, exige `test_commands` locais (mesmo diff não relacionado) e só
+  existente, exige `test_commands` e `lint_commands` locais (mesmo diff não
+  relacionado) e só
   então faz push sem force; falha de execução não envia nada, pausa a run e
   consome a combinação `(head, base)` em `base_update.attempted` (nova passagem
   emite `base.update.rejected` `combination_attempted`/`new_head_or_base` sem

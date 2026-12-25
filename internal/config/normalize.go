@@ -169,7 +169,7 @@ func (c *Config) normalizeCodebase() {
 	path := strings.TrimSpace(c.Codebase.Path)
 	remote := strings.TrimSpace(c.Codebase.Remote)
 	branch := strings.TrimSpace(c.Codebase.Branch)
-	if path == "" && remote == "" && branch == "" && len(c.Codebase.TestCommands) == 0 {
+	if path == "" && remote == "" && branch == "" && len(c.Codebase.TestCommands) == 0 && len(c.Codebase.LintCommands) == 0 {
 		c.Codebase.Path = hint
 		c.addWarning(fmt.Sprintf("codebase ausente; usando path %q (origem %s)", hint, origin))
 		return
