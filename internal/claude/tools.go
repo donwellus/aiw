@@ -31,6 +31,7 @@ var readOnlyTools = []string{
 	"clean_preview",
 	"refine_preview",
 	"review_decision_preview",
+	"scope_preview",
 	"sources",
 	"prepare_issue",
 	"config_get",
@@ -56,6 +57,7 @@ var writeTools = []string{
 	"answer",
 	"refine",
 	"review_decision",
+	"scope_apply",
 	"create_issue",
 	"close_issue",
 	"approve_issue",
@@ -64,6 +66,7 @@ var writeTools = []string{
 	"set_dependencies",
 	"ignore_visual_reference",
 	"ci_decision",
+	"guide",
 	"config_apply",
 }
 

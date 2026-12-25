@@ -5,6 +5,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/donwellus/aiw/internal/config"
 )
 
 type diffFile struct {
@@ -316,6 +318,43 @@ func parseBinaryDiffPath(line string) string {
 		return cleanDiffPath(tokens[0])
 	}
 	return ""
+}
+
+// DiffFilePaths devolve os caminhos de arquivo do patch, ordenados e
+// deduplicados, usando o mesmo parser de parseDiffFiles.
+func DiffFilePaths(patch string) []string {
+	return diffFilePaths(parseDiffFiles(patch))
+}
+
+// ReviewPartsForFiles particiona o patch com o mesmo algoritmo do review e
+// devolve as partes únicas (ordenadas) que contêm algum dos arquivos pedidos.
+func ReviewPartsForFiles(patch string, files []string, limit int) []int {
+	if len(files) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = config.DefaultReviewMaxDiffBytes
+	}
+	parts := partitionReviewParts(sortDiffFiles(parseDiffFiles(patch)), limit)
+	wanted := make(map[string]bool, len(files))
+	for _, file := range files {
+		wanted[file] = true
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, part := range parts {
+		for _, file := range part.Files {
+			if wanted[file] {
+				if !seen[part.Number] {
+					seen[part.Number] = true
+					out = append(out, part.Number)
+				}
+				break
+			}
+		}
+	}
+	sort.Ints(out)
+	return out
 }
 
 func sortDiffFiles(files []diffFile) []diffFile {

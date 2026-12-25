@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -53,7 +52,7 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	mcpPath, _, err := writeOpencodeMCPFiltered(o.dataDir, o.name, o.cfg, req.MCPRestricted, req.MCPAllowlist)
 	if err != nil {
-		return Result{}, err
+		return Result{ExitCode: -1, Stderr: err.Error(), ArtifactPaths: []string{}}, err
 	}
 	args := []string{"run", "--format", "json"}
 	if requestedModel != "" {
@@ -73,11 +72,11 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 
 	cmd := exec.CommandContext(cctx, o.cfg.Bin, args...)
 	cmd.Dir = req.Workdir
-	env := append([]string{}, req.Env...)
+	reserved := []string{}
 	if mcpPath != "" {
-		env = append(env, "OPENCODE_CONFIG="+mcpPath)
+		reserved = append(reserved, "OPENCODE_CONFIG="+mcpPath)
 	}
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = commandEnv(req.Env, reserved...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -90,14 +89,16 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		cost = estimatePricingCost(o.cfg.Pricing, effectiveModel, acc.inputTokens, acc.outputTokens)
 	}
 	result := Result{
-		Output:       acc.text(),
-		SessionID:    acc.sessionID,
-		Usage:        Usage{InputTokens: acc.inputTokens, OutputTokens: acc.outputTokens, CostUSD: cost},
-		Model:        effectiveModel,
-		ModelVariant: modelVariant,
-		Raw:          stdout.Bytes(),
-		Command:      displayCommand(o.cfg.Bin, args[:len(args)-1]),
-		Duration:     time.Since(start),
+		Output:        acc.text(),
+		SessionID:     acc.sessionID,
+		Usage:         Usage{InputTokens: acc.inputTokens, OutputTokens: acc.outputTokens, CostUSD: cost},
+		Model:         effectiveModel,
+		ModelVariant:  modelVariant,
+		Raw:           stdout.Bytes(),
+		Command:       displayCommand(o.cfg.Bin, args[:len(args)-1]),
+		Duration:      time.Since(start),
+		ExitCode:      -1,
+		ArtifactPaths: []string{},
 	}
 	if result.Output == "" {
 		result.Output = strings.TrimSpace(stdout.String())
@@ -107,12 +108,18 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
+		result.ExitCode = exitCode(runErr)
+		result.Stderr = stderr.String()
+		if result.Stderr == "" {
+			result.Stderr = stdout.String()
+		}
 		classified := netcheck.ClassifyOutput("engine:"+o.name+"/"+req.Stage, msg, exitCode(runErr), runErr)
 		if netcheck.IsNetwork(classified) {
 			return result, classified
 		}
 		return result, fmt.Errorf("opencode falhou no estágio %s: %w: %s", req.Stage, runErr, truncate(msg, 2000))
 	}
+	result.ExitCode = 0
 	return result, nil
 }
 

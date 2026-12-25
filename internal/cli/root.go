@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
@@ -54,6 +54,7 @@ func NewRoot() *cobra.Command {
 		newRunsCommand(opts),
 		newStatusCommand(opts),
 		newReportCommand(opts),
+		newDiagnoseCommand(opts),
 		newCleanCommand(opts),
 		newMergeCommand(opts),
 		newMCPCommand(opts),
@@ -65,6 +66,7 @@ func NewRoot() *cobra.Command {
 		newReviewDecisionPreviewCommand(opts),
 		newReviewDecisionCommand(opts),
 		newRunShowCommand(opts),
+		newGuideCommand(opts),
 		newVersionCommand(),
 	)
 	return root
@@ -246,11 +248,11 @@ func writeJSONFile(path string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonfile.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return os.WriteFile(path, data, 0o644)
 }
 
 func fileExists(path string) bool {

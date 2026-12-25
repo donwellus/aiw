@@ -5,7 +5,6 @@
 package runlease
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/state"
 )
 
@@ -74,8 +74,8 @@ func Acquire(cfg *config.Config, runID, claimKey, claimSource, claimID string) (
 		"pid":        os.Getpid(),
 		"started_at": time.Now().UTC(),
 	}
-	data, _ := json.Marshal(metadata)
-	_, _ = file.Write(append(data, '\n'))
+	data, _ := jsonfile.Marshal(metadata)
+	_, _ = file.Write(data)
 	_ = file.Close()
 
 	guard := &Guard{leasePath: path}

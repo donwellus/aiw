@@ -35,14 +35,17 @@ func (u Usage) Add(other Usage) Usage {
 }
 
 type Result struct {
-	Output       string
-	SessionID    string
-	Usage        Usage
-	Model        string
-	ModelVariant string
-	Raw          []byte
-	Command      string
-	Duration     time.Duration
+	Output        string
+	SessionID     string
+	Usage         Usage
+	Model         string
+	ModelVariant  string
+	Raw           []byte
+	Command       string
+	Duration      time.Duration
+	ExitCode      int
+	Stderr        string
+	ArtifactPaths []string
 }
 
 // SplitModelVariant separa "provider/model#variant" em ("provider/model", "variant").

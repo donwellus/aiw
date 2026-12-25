@@ -21,6 +21,7 @@ import (
 	"github.com/donwellus/aiw/internal/codebase"
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/engine"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
@@ -299,9 +300,21 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if err != nil {
 		return nil, fmt.Errorf("carregando run %s: %w", runID, err)
 	}
+	if strings.TrimSpace(run.Worktree) != "" {
+		if _, statErr := os.Stat(run.Worktree); statErr == nil {
+			if err := RestoreParkedArtifacts(dir, run.Worktree); err != nil {
+				return nil, fmt.Errorf("restaurando artefatos estacionados da run %s: %w", runID, err)
+			}
+		}
+	}
 	run.DrainPauseRequestID = ""
 	if run.Status == "needs_input" && !opts.AllowNeedsInput {
 		return nil, fmt.Errorf("run %s aguarda input; edite a tarefa na fonte e execute novamente", runID)
+	}
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		return p.result(run, "pausada"), envErr
 	}
 	if err := p.ensureCodebaseState(ctx, run, dir); err != nil {
 		return nil, err
@@ -334,8 +347,36 @@ func (p *Pipeline) Resume(ctx context.Context, runID string, opts Options) (*Res
 	if run.Status == "paused" && run.Network != nil {
 		run.Network = nil
 	}
+	stacked := run.StackParent != nil || strings.TrimSpace(run.StackRetargetBase) != "" || run.StackSyncPending
 	if _, err := os.Stat(run.Worktree); err != nil {
+		if stacked && run.Status == "paused" && run.BranchSync != nil && run.BranchSync.Status == "failed" && !run.BranchSync.ManualRetryRequested {
+			run.BranchSync.ManualRetryRequested = true
+			_ = saveRun(run, dir)
+		}
 		return p.resumeWithoutWorktree(ctx, run, opts, dir)
+	}
+	if stacked && run.Status == "paused" && run.BranchSync != nil && run.BranchSync.Status == "failed" {
+		res, syncErr := p.SyncBranch(ctx, runID, SyncBranchOptions{
+			Strategy:         SyncBranchMerge,
+			StackPropagation: true,
+			Automatic:        false,
+			BudgetUSD:        opts.BudgetUSD,
+		})
+		if syncErr == nil && (res == nil || res.Result == "failed" || res.Result == "conflict" || res.Result == "skipped") {
+			msg := "sync de branch pendente"
+			if res != nil && res.Error != "" {
+				msg = res.Error
+			}
+			syncErr = errors.New(msg)
+		}
+		fresh, loadErr := LoadRun(p.Cfg, runID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		run = fresh
+		if syncErr != nil {
+			return p.result(run, "sync de branch pendente"), syncErr
+		}
 	}
 	run.Status = "running"
 	run.Error = ""
@@ -436,7 +477,11 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 	}()
 
 	ctx = WithPauseSources(ctx, PauseSources{RunMarker: true, Drain: opts.Drain, DrainFile: opts.DrainFile, cancelMarker: true})
-	runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	runErr = envErr
+	if runErr == nil {
+		runErr = p.syncBaseIfNeeded(ctx, run, trace, opts, budget)
+	}
 	if runErr == nil {
 		runErr = p.execute(ctx, run, trace, opts, budget)
 	}
@@ -444,6 +489,18 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 		runErr = p.validateCompletion(run)
 	}
 	if runErr != nil {
+		var envExecErr *envFileExecutionError
+		if errors.As(runErr, &envExecErr) {
+			run.Status = "paused"
+			run.Error = envExecErr.Error()
+			p.save(run, dir)
+			appendEvent(dir, "run.paused", map[string]any{
+				"stage":    run.Stage,
+				"reason":   run.Error,
+				"env_file": true,
+			})
+			return p.result(run, "pausada"), runErr
+		}
 		if netErr := p.handleNetworkFailure(run, runErr, dir); netErr != nil {
 			summary := "aguardando rede"
 			if run.Status == "paused" {
@@ -543,6 +600,9 @@ func (p *Pipeline) syncBaseIfNeeded(ctx context.Context, run *RunState, trace te
 }
 
 func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64, postImplementation bool) error {
+	if postImplementation && p.baseUpdateBlocksLegacyBaseSync(run) {
+		return nil
+	}
 	if _, err := os.Stat(run.Worktree); err != nil {
 		appendEvent(p.runDir(run), "base.sync.skipped", map[string]any{"stage": run.Stage, "reason": "worktree_missing"})
 		if postImplementation {
@@ -615,6 +675,7 @@ func (p *Pipeline) syncBaseWorktree(ctx context.Context, run *RunState, trace te
 		}
 		conflict := &ConflictState{
 			Attempts:   base.Attempts,
+			RoundSeq:   p.conflictRoundSeqForCurrentAttempt(run, base.Attempts),
 			BaseRef:    baseRef,
 			BaseCommit: result.NewBase,
 			Files:      append([]string(nil), result.Conflicts...),
@@ -704,7 +765,7 @@ func (p *Pipeline) failBaseSync(ctx context.Context, run *RunState, wt *worktree
 
 func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {
 	dir := p.runDir(run)
-	for i := range run.Stages {
+	for i := 0; i < len(run.Stages); i++ {
 		st := &run.Stages[i]
 		if st.Status == "done" {
 			continue
@@ -742,7 +803,7 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 		case "intake":
 			err = p.runIntakeStage(ctx, run, trace, budget, opts)
 		case "requirements":
-			err = p.runValidatedStage(ctx, run, trace, "requirements", "spec.md", "spec-validator", "spec", budget, opts)
+			err = p.runRequirementsStage(ctx, run, trace, budget, opts)
 		case "architect":
 			err = p.runValidatedStage(ctx, run, trace, "architect", "plan.md", "plan-validator", "plan", budget, opts)
 		case "implement":
@@ -762,6 +823,12 @@ func (p *Pipeline) execute(ctx context.Context, run *RunState, trace telemetry.T
 		}
 
 		if err != nil {
+			if errors.Is(err, errScopeEscalated) {
+				// O estado já foi resetado e persistido por escalateScope; recomeça
+				// o loop pelo primeiro estágio pendente (requirements).
+				i = -1
+				continue
+			}
 			if errors.Is(err, ErrPauseRequested) {
 				st.Status, st.Error, st.EndedAt = "pending", "", time.Time{}
 				p.save(run, dir)
@@ -845,6 +912,8 @@ func (p *Pipeline) runArtifactStage(ctx context.Context, run *RunState, trace te
 type intakeVerdict struct {
 	Decision    string
 	Risk        string
+	Scope       string
+	ScopeReason string
 	Questions   []string
 	Assumptions []string
 	Acceptance  []string
@@ -868,6 +937,14 @@ func parseIntake(text string) intakeVerdict {
 			verdict.Risk = cleanDecision(strings.TrimSpace(line[len("RISK:"):]))
 			currentSection = ""
 			currentIndex = -1
+			continue
+		}
+		if value, ok := controlLineValue(rawLine, "SCOPE_REASON"); ok {
+			verdict.ScopeReason = value
+			continue
+		}
+		if value, ok := controlLineValue(rawLine, "SCOPE"); ok {
+			verdict.Scope = cleanDecision(value)
 			continue
 		}
 		if strings.HasPrefix(line, "##") {
@@ -1051,6 +1128,7 @@ func (p *Pipeline) runIntakeStage(ctx context.Context, run *RunState, trace tele
 	p.writeAssumptions(run, append(append([]string{}, verdict.Assumptions...), verdict.Questions...))
 
 	risky := p.riskyLabels(run.Task.Labels)
+	p.classifyAndPersistScope(run, trace, verdict, risky)
 	riskHigh := strings.EqualFold(verdict.Risk, "HIGH") || len(risky) > 0
 	mode := p.Cfg.Workspace.GateModeFor("intake")
 	if mode == config.GateHuman || (mode == config.GatePolicy && riskHigh) {
@@ -1103,9 +1181,19 @@ func (p *Pipeline) runValidatedStage(ctx context.Context, run *RunState, trace t
 		if err := p.runArtifactStage(ctx, run, trace, stage, artifact, budget, feedback); err != nil {
 			return err
 		}
+		if stage == "architect" && ScopeShortcutActive(run) {
+			if reason, ok := parseScopeEscalate(p.readWork(run, "plan.md")); ok {
+				p.escalateScope(run, trace, reason, ScopeOriginPlan, "architect")
+				return errScopeEscalated
+			}
+		}
 		decision, err := p.runValidator(ctx, run, trace, stage, validator, budget)
 		if err != nil {
 			return err
+		}
+		if stage == "architect" && ScopeShortcutActive(run) && decision.ScopeEscalate {
+			p.escalateScope(run, trace, decision.ScopeEscalateReason, ScopeOriginPlanValidator, "architect")
+			return errScopeEscalated
 		}
 		if decision.Kind == validatorApproved {
 			return p.gate(ctx, run, gateName, trace, opts.AutoApprove)
@@ -1176,10 +1264,12 @@ type validatorPart struct {
 }
 
 type validatorDecision struct {
-	Kind     validatorDecisionKind
-	Blockers []string
-	Parts    []validatorPart
-	Estimate int
+	Kind                validatorDecisionKind
+	Blockers            []string
+	Parts               []validatorPart
+	Estimate            int
+	ScopeEscalate       bool
+	ScopeEscalateReason string
 }
 
 func normalizeValidatorLine(raw string) string {
@@ -1250,6 +1340,15 @@ func parseValidatorDecision(text string) validatorDecision {
 		if value, ok := validatorKeyValue(line, "DECISION"); ok {
 			decisionSeen = true
 			decisionValue = cleanDecision(value)
+			continue
+		}
+		if value, ok := controlLineValue(line, scopeEscalateKey); ok {
+			decision.ScopeEscalate = true
+			reason := strings.TrimSpace(value)
+			if reason == "" {
+				reason = scopeEscalateFallbackReason
+			}
+			decision.ScopeEscalateReason = reason
 			continue
 		}
 		if _, ok := validatorKeyValue(line, "BLOCKING"); ok {
@@ -1478,10 +1577,15 @@ var (
 )
 
 func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.Trace) (bool, string, error) {
+	env, envEnabled, envErr := p.effectiveEnv(ctx)
+	if envErr != nil {
+		return false, "", envErr
+	}
 	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
 	var buf bytes.Buffer
 	ok := true
-	if len(p.Cfg.TestCommands()) == 0 {
+	commands := p.Cfg.TestCommands()
+	if len(commands) == 0 {
 		buf.WriteString("nenhum comando de teste configurado em codebase.test_commands\n")
 	} else {
 		release, err := p.Limiter.Acquire(ctx, "test:"+filepath.Clean(run.Repo), p.Cfg.Workspace.MaxTestConcurrency)
@@ -1490,38 +1594,47 @@ func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.
 			return false, "", err
 		}
 		defer release()
-		for _, command := range p.Cfg.TestCommands() {
-			fmt.Fprintf(&buf, "$ %s\n", command)
-			timeout := p.Cfg.Defaults.Timeout.Std()
-			cctx := ctx
-			var cancel context.CancelFunc
-			if timeout > 0 {
-				cctx, cancel = context.WithTimeout(ctx, timeout)
-			}
-			cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
-			cmd.Dir = run.Worktree
-			cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
-			out, err := cmd.CombinedOutput()
-			cleanup()
-			timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-			if cancel != nil {
-				cancel()
-			}
-			buf.Write(out)
-			if err != nil {
-				ok = false
-				if timedOut {
-					fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
-				} else {
-					fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+		parkErr := p.withWorkArtifactsParked(run, func() error {
+			for _, command := range commands {
+				fmt.Fprintf(&buf, "$ %s\n", command)
+				timeout := p.Cfg.Defaults.Timeout.Std()
+				cctx := ctx
+				var cancel context.CancelFunc
+				if timeout > 0 {
+					cctx, cancel = context.WithTimeout(ctx, timeout)
 				}
-			} else {
-				buf.WriteString("\n[ok]\n")
+				cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
+				cmd.Dir = run.Worktree
+				if envEnabled {
+					cmd.Env = env
+				}
+				cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
+				out, err := cmd.CombinedOutput()
+				cleanup()
+				timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+				if cancel != nil {
+					cancel()
+				}
+				buf.Write(out)
+				if err != nil {
+					ok = false
+					if timedOut {
+						fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
+					} else {
+						fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
+					}
+				} else {
+					buf.WriteString("\n[ok]\n")
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
-			if ctx.Err() != nil {
-				span.End(nil, ctx.Err())
-				return false, buf.String(), ctx.Err()
-			}
+			return nil
+		})
+		if parkErr != nil {
+			span.End(nil, parkErr)
+			return false, buf.String(), parkErr
 		}
 	}
 	log := buf.String()
@@ -2238,19 +2351,8 @@ retry:
 		if failures := p.failedCIFixChecks(status); len(failures) > 0 {
 			previous := deliveryStatusOf(run)
 			p.setDeliveryStatus(run, "remediating")
-			fixed, fixErr := p.remediateCIFailure(ctx, run, trace, wt, failures[0], budget)
+			fixed, transient, fixErr := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
 			if fixErr != nil {
-				if errors.Is(fixErr, ErrCITransient) {
-					p.setDeliveryStatus(run, "waiting_ci")
-					if time.Now().After(deadline) {
-						reason := p.ciTimeoutReason(run, failures[0])
-						return p.pauseCIFixKind(run, checkName(failures[0]), "timeout", reason, "")
-					}
-					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
-						return err
-					}
-					continue
-				}
 				p.restoreStatusIfPaused(run, previous, fixErr)
 				return fixErr
 			}
@@ -2265,6 +2367,31 @@ retry:
 					}
 				}
 				p.setPushedHead(ctx, run, head)
+				p.setDeliveryStatus(run, "waiting_ci")
+				continue
+			}
+			if transient != nil {
+				p.setDeliveryStatus(run, "waiting_ci")
+				if time.Now().After(deadline) {
+					reason := p.ciTimeoutReason(run, *transient)
+					return p.pauseCIFixKind(run, checkName(*transient), "timeout", reason, "")
+				}
+				if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := p.pauseCancelledCIFix(run, status); err != nil {
+			return err
+		}
+		if resume {
+			changed, baseErr := p.evaluateBaseUpdate(ctx, run, status, trace, baseKindFor(run))
+			if baseErr != nil {
+				return baseErr
+			}
+			if changed {
+				wt.BaseCommit = run.BaseCommit
 				p.setDeliveryStatus(run, "waiting_ci")
 				continue
 			}
@@ -2405,6 +2532,11 @@ func (p *Pipeline) MergePR(ctx context.Context, runID string) error {
 	run, err := LoadRun(p.Cfg, runID)
 	if err != nil {
 		return err
+	}
+	ctx, envErr := p.prepareExecutionEnv(ctx, run)
+	if envErr != nil {
+		p.pauseRunForEnvFile(run, envErr)
+		return envErr
 	}
 	if strings.TrimSpace(run.PRURL) == "" {
 		return fmt.Errorf("run %s não tem PR", runID)
@@ -2574,10 +2706,39 @@ func checkPassed(check prCheck) bool {
 }
 
 func checkFailed(check prCheck) bool {
-	if check.TypeName == "StatusContext" {
-		return check.State == "FAILURE" || check.State == "ERROR"
+	if strings.EqualFold(strings.TrimSpace(check.TypeName), "StatusContext") {
+		switch strings.ToUpper(strings.TrimSpace(check.State)) {
+		case "FAILURE", "ERROR":
+			return true
+		}
+		return false
 	}
-	return check.Status == "COMPLETED" && check.Conclusion != "SUCCESS" && check.Conclusion != "SKIPPED"
+	if !strings.EqualFold(strings.TrimSpace(check.Status), "COMPLETED") {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(check.Conclusion)) {
+	case "FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE":
+		return true
+	}
+	return false
+}
+
+func checkCancelled(check prCheck) bool {
+	if strings.EqualFold(strings.TrimSpace(check.TypeName), "StatusContext") {
+		return strings.EqualFold(strings.TrimSpace(check.State), "CANCELLED")
+	}
+	return strings.EqualFold(strings.TrimSpace(check.Conclusion), "CANCELLED")
+}
+
+func checkInProgress(check prCheck) bool {
+	if strings.EqualFold(strings.TrimSpace(check.TypeName), "StatusContext") {
+		switch strings.ToUpper(strings.TrimSpace(check.State)) {
+		case "", "PENDING", "EXPECTED":
+			return true
+		}
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(check.Status), "COMPLETED")
 }
 
 func (p *Pipeline) checkPushPins(ctx context.Context, run *RunState, wt *worktree.Worktree, baseRef string) error {
@@ -2849,6 +3010,10 @@ func (p *Pipeline) resolveStageExecution(stage, engineName string) (stageExecuti
 }
 
 func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace telemetry.Trace, billingStage, displayName, engineName, model, prompt string, budget float64) (engine.Result, error) {
+	env, envEnabled, envErr := p.effectiveEnv(ctx)
+	if envErr != nil {
+		return engine.Result{}, envErr
+	}
 	if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 		return engine.Result{}, err
 	}
@@ -2879,7 +3044,7 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if exec.Restricted {
 		allowlist = append([]string{}, exec.MCP...)
 	}
-	res, err := eng.Run(ctx, engine.Request{
+	req := engine.Request{
 		Stage:         displayName,
 		Prompt:        prompt,
 		Workdir:       run.Worktree,
@@ -2889,7 +3054,11 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		Profile:       exec.Profile,
 		MCPAllowlist:  allowlist,
 		MCPRestricted: exec.Restricted,
-	})
+	}
+	if envEnabled {
+		req.Env = env
+	}
+	res, err := eng.Run(ctx, req)
 	end := time.Now()
 	effectiveModel := res.Model
 	effectiveVariant := res.ModelVariant
@@ -2986,7 +3155,13 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	if effectiveVariant != "" {
 		meta["model_variant"] = effectiveVariant
 	}
+	if res.SessionID != "" {
+		meta["session_id"] = res.SessionID
+	}
 	appendEvent(p.runDir(run), "engine.call", meta)
+	if err != nil {
+		p.recordEngineError(run, billingStage, displayName, engineName, effectiveModel, effectiveVariant, prompt, res, err)
+	}
 	return res, err
 }
 
@@ -3005,7 +3180,7 @@ func (p *Pipeline) engineFor(run *RunState, stage string) (string, string) {
 }
 
 func (p *Pipeline) promptData(run *RunState) prompts.Data {
-	return prompts.Data{
+	data := prompts.Data{
 		Task:           run.Task,
 		Repo:           run.Repo,
 		Worktree:       run.Worktree,
@@ -3029,7 +3204,24 @@ func (p *Pipeline) promptData(run *RunState) prompts.Data {
 		Attachments:    append([]string(nil), run.Task.Attachments...),
 		HumanFeedback:  p.humanFeedback(run, run.Stage),
 		MaxAddedLines:  p.Cfg.Delivery.MaxAddedLinesValue(),
+		ScopeShortcut:  ScopeShortcutActive(run),
 	}
+	if run.Scope != nil {
+		data.ScopeClass = run.Scope.Class
+		data.ScopeReason = run.Scope.Reason
+	}
+	if len(run.ScopeAmendments) > 0 {
+		amendments := make([]prompts.ScopeAmendment, 0, len(run.ScopeAmendments))
+		for _, amendment := range run.ScopeAmendments {
+			amendments = append(amendments, prompts.ScopeAmendment{
+				Paths:    append([]string(nil), amendment.Paths...),
+				Feedback: amendment.Feedback,
+				Round:    amendment.Round,
+			})
+		}
+		data.ScopeAmendments = amendments
+	}
+	return data
 }
 
 func (p *Pipeline) humanFeedback(run *RunState, stage string) string {
@@ -3130,6 +3322,11 @@ func (p *Pipeline) mirror(run *RunState) {
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
+		}
+		if rel == ParkedArtifactsDirName || rel == ParkedArtifactsMarkerName ||
+			strings.HasPrefix(rel, ParkedArtifactsDirName+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, ParkedArtifactsMarkerName+string(os.PathSeparator)) {
+			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -3292,6 +3489,12 @@ func slugify(value string) string {
 	return strings.Trim(buf.String(), "-")
 }
 
+// ParseReviewBlocking extrai linhas BLOCKING de um conteúdo no mesmo formato
+// usado pelo review (prefixo opcional "- "/"* ", BLOCKING: case-insensitive).
+func ParseReviewBlocking(content string) []string {
+	return parseBlocking(content)
+}
+
 func parseBlocking(review string) []string {
 	var blocking []string
 	for _, line := range strings.Split(review, "\n") {
@@ -3339,7 +3542,7 @@ func writeFile(path, content string) error {
 }
 
 func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonfile.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}

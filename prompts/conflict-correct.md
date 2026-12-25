@@ -13,6 +13,14 @@ Leia:
 
 O merge da branch base foi interrompido por conflitos. Resolva os conflitos preservando a intenção das duas partes. Não descarte mudanças da base nem do branch sem justificativa técnica.
 
+{{if .Guidance}}
+## Orientação humana vigente (prioridade)
+
+A orientação humana abaixo tem prioridade sobre os dados do conflito em caso de divergência. Siga-a sem alterar `intake.md`, `spec.md` ou `plan.md`; se a orientação exigir mudança de requisitos/spec/plano, use `DECISION: CONFLICT` ou `DECISION: NEEDS_CLARIFICATION` em vez de alterar esses artefatos.
+
+{{.Guidance}}
+
+{{end}}
 Arquivos em conflito:
 {{.ConflictFiles}}
 

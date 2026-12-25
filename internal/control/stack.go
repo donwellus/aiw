@@ -3,12 +3,15 @@ package control
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/runner"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/worktree"
 )
@@ -41,6 +44,7 @@ func loadRunsSorted(cfg *config.Config) []*pipeline.RunState {
 type stackBehindInfo struct {
 	valid    bool
 	behind   bool
+	head     string
 	target   string
 	conflict bool
 }
@@ -67,6 +71,10 @@ func checkStackBehind(ctx context.Context, run *pipeline.RunState) stackBehindIn
 	if err != nil || changed {
 		return stackBehindInfo{}
 	}
+	head, err := wt.Head(ctx)
+	if err != nil {
+		return stackBehindInfo{}
+	}
 	baseRef := strings.TrimSpace(run.BaseBranch)
 	if baseRef == "" {
 		return stackBehindInfo{}
@@ -76,7 +84,18 @@ func checkStackBehind(ctx context.Context, run *pipeline.RunState) stackBehindIn
 		return stackBehindInfo{}
 	}
 	conflict := run.BaseSync != nil && run.BaseSync.Status == "conflict" && run.BaseSync.ToCommit == target
-	return stackBehindInfo{valid: true, behind: behind, target: target, conflict: conflict}
+	return stackBehindInfo{valid: true, behind: behind, head: strings.TrimSpace(head), target: target, conflict: conflict}
+}
+
+func evaluateStackSyncGate(cfg *config.Config, run *pipeline.RunState, info stackBehindInfo, now time.Time) (allow bool, reason string, terminalSkip bool) {
+	if info.conflict || (run != nil && run.BranchSync != nil && run.BranchSync.Status == "conflict") {
+		return false, "conflict", false
+	}
+	maxRetries := 0
+	if cfg != nil {
+		maxRetries = cfg.Network.MaxRetries
+	}
+	return pipeline.EvaluateBranchSyncGate(run, info.head, info.target, now, maxRetries)
 }
 
 // EnqueueStackPropagations faz o sweep de pilha: retargets pendentes,
@@ -86,7 +105,6 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	_ = store
 	p := pipeline.New(cfg)
 	p.RetryPendingStackRetargets(ctx)
 
@@ -94,21 +112,48 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 	enqueued := 0
 	var firstErr error
 	enqueuedSync := map[string]bool{}
+	enqueuedUpdate := map[string]bool{}
 	recordErr := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	enqueueSync := func(runID string) {
+	enqueueBaseUpdate := func(runID, baseKind string, info stackBehindInfo) {
+		if enqueuedUpdate[runID] {
+			return
+		}
+		enqueuedUpdate[runID] = true
+		_, ok, err := ops.EnqueueIfIdle(ActionBaseUpdate, runID, map[string]any{"base_kind": baseKind}, nil)
+		if err != nil {
+			recordErr(err)
+			return
+		}
+		if ok {
+			enqueued++
+			return
+		}
+		if err := pipeline.RecordBaseUpdateDeferredReason(cfg, runID, baseKind, info.head, info.target,
+			pipeline.BaseUpdateReasonOperationActive, pipeline.BaseUpdateNextOperationIdle); err != nil {
+			if !pipeline.IsRunBusyForStackMutation(err) {
+				recordErr(err)
+			}
+		}
+	}
+	enqueueSync := func(runID string, manualRetry bool) {
 		if enqueuedSync[runID] {
 			return
 		}
 		enqueuedSync[runID] = true
-		_, ok, err := ops.EnqueueIfIdle(ActionSyncBranch, runID, map[string]any{
-			"strategy": "merge",
-			"force":    false,
-			"stack":    true,
-		}, nil)
+		args := map[string]any{
+			"strategy":  "merge",
+			"force":     false,
+			"stack":     true,
+			"automatic": !manualRetry,
+		}
+		if manualRetry {
+			args["manual_retry"] = true
+		}
+		_, ok, err := ops.EnqueueIfIdle(ActionSyncBranch, runID, args, nil)
 		if err != nil {
 			recordErr(err)
 			return
@@ -117,6 +162,15 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 			enqueued++
 		}
 	}
+	recordSkip := func(run *pipeline.RunState, info stackBehindInfo, reason string) {
+		if err := p.RecordStackSyncSkip(ctx, run.ID, info.head, info.target, reason); err != nil {
+			if pipeline.IsRunBusyForStackMutation(err) {
+				return
+			}
+			recordErr(err)
+		}
+	}
+	now := time.Now().UTC()
 
 	// 1) retry de retargets: quem ainda tem StackRetargetBase não sincroniza.
 	for _, run := range runs {
@@ -133,7 +187,30 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 		if !info.valid || !info.behind || info.conflict {
 			continue
 		}
-		enqueueSync(run.ID)
+		stackPolicy, stackedDefined := cfg.Delivery.BaseUpdatePolicy(pipeline.BaseUpdateKindStacked)
+		if stackedDefined {
+			switch stackPolicy {
+			case config.BaseUpdatePolicyWait:
+				if err := pipeline.RecordBaseUpdateDeferred(cfg, run.ID, pipeline.BaseUpdateKindStacked, info.head, info.target); err != nil {
+					if !pipeline.IsRunBusyForStackMutation(err) {
+						recordErr(err)
+					}
+				}
+				continue
+			default:
+				enqueueBaseUpdate(run.ID, pipeline.BaseUpdateKindStacked, info)
+				continue
+			}
+		}
+		allow, reason, terminalSkip := evaluateStackSyncGate(cfg, run, info, now)
+		if !allow {
+			if terminalSkip {
+				recordSkip(run, info, reason)
+			}
+			continue
+		}
+		manualRetry := run.BranchSync != nil && run.BranchSync.ManualRetryRequested
+		enqueueSync(run.ID, manualRetry)
 	}
 
 	// 2) StackSyncPending: enfileira sync se atrás; conclui already_current.
@@ -155,7 +232,15 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 			if info.conflict {
 				continue
 			}
-			enqueueSync(run.ID)
+			allow, reason, terminalSkip := evaluateStackSyncGate(cfg, run, info, now)
+			if !allow {
+				if terminalSkip {
+					recordSkip(run, info, reason)
+				}
+				continue
+			}
+			manualRetry := run.BranchSync != nil && run.BranchSync.ManualRetryRequested
+			enqueueSync(run.ID, manualRetry)
 			continue
 		}
 		if err := p.CompleteStackPropagation(ctx, run.ID); err != nil {
@@ -178,6 +263,13 @@ func EnqueueStackPropagations(ctx context.Context, cfg *config.Config, store *st
 				continue
 			}
 			if run.Status != "paused" {
+				continue
+			}
+			gate := runner.EvaluateDependencies(ctx, cfg, store, run)
+			if gate.Blocked {
+				outcome := runner.RecordBlockedResume(cfg, store, run, gate)
+				slog.Warn("resume automático de pilha bloqueado por dependências",
+					"run_id", run.ID, "blocked_by", outcome.BlockedBy, "reason", outcome.Reason)
 				continue
 			}
 			runID := run.ID

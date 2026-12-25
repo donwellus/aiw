@@ -119,6 +119,9 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 		if policy != "refresh" {
 			return false, nil
 		}
+		if p.baseUpdateGoverns(run) && freshnessBaseStale(result) {
+			return false, nil
+		}
 		sha := firstNonEmpty(result.CurrentHead, status.HeadRefOid)
 		if sha != "" && strings.TrimSpace(state.LastRefreshSHA) == sha {
 			return false, p.pauseRefreshExhausted(run, sha)
@@ -157,6 +160,26 @@ func (p *Pipeline) applyResumePolicy(ctx context.Context, run *RunState, status 
 		return true, nil
 	}
 	return false, nil
+}
+
+func freshnessBaseStale(result FreshnessResult) bool {
+	if result.BaseAhead || result.BaseUnverifiable || result.Cause == "stale_base" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(result.Reason), "base avançou") {
+		return true
+	}
+	for _, check := range result.Checks {
+		if check.Cause == "stale_base" || strings.Contains(strings.ToLower(check.Reason), "base avançou") {
+			return true
+		}
+	}
+	if result.HeadStale || result.Cause == "stale_head" {
+		return false
+	}
+	// Classificação conservadora de providers/fakes legados que só informam
+	// CurrentBase/BranchBase.
+	return result.CurrentBase != "" && result.BranchBase != "" && !strings.EqualFold(result.CurrentBase, result.BranchBase)
 }
 
 func (p *Pipeline) firstTransientCheck(status prStatus, result FreshnessResult) (prCheck, bool) {
@@ -256,7 +279,7 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		wt.Remote = remoteEfetivo(run)
 	}
 	synced := false
-	if opts.SyncBase {
+	if opts.SyncBase && !p.baseUpdateBlocksLegacyBaseSync(run) {
 		baseRef := baseBranch(ctx, run)
 		if behind, _, err := wt.BaseBehind(ctx, baseRef); err == nil && behind {
 			if err := p.syncBaseWorktree(ctx, run, trace, opts, budget, true); err != nil {
@@ -328,6 +351,9 @@ func (p *Pipeline) ensureBaseInBranch(ctx context.Context, run *RunState, wt *wo
 		}
 	}
 	if !pushed {
+		if p.baseUpdateBlocksLegacyBaseSync(run) {
+			return nil
+		}
 		action, rerr := p.checkProvider().Refresh(ctx, run, status, before)
 		if rerr != nil {
 			return p.pauseRefreshFailure(run, before, "update-branch", rerr)

@@ -36,6 +36,7 @@ func Get(cfg *config.Config, store *state.Store) (Info, error) {
 		raw = map[string]any{}
 	}
 	injectEffectiveDependencies(raw, cfg)
+	injectBaseUpdateEffective(raw)
 	state := readDaemonState(cfg)
 	var mtime time.Time
 	if fileInfo, statErr := os.Stat(path); statErr == nil {
@@ -122,5 +123,29 @@ func redactSecrets(raw map[string]any) {
 				}
 			}
 		}
+	}
+}
+
+// injectBaseUpdateEffective normaliza somente as chaves presentes de
+// delivery.base_update.default_branch/stacked no YAML bruto. Ausência de bloco
+// ou de chave é significativa (legado) e não é preenchida/inventada.
+func injectBaseUpdateEffective(raw map[string]any) {
+	if raw == nil {
+		return
+	}
+	delivery, ok := raw["delivery"].(map[string]any)
+	if !ok {
+		return
+	}
+	baseUpdate, ok := delivery["base_update"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, key := range []string{"default_branch", "stacked"} {
+		value, ok := baseUpdate[key].(string)
+		if !ok {
+			continue
+		}
+		baseUpdate[key] = strings.ToLower(strings.TrimSpace(value))
 	}
 }

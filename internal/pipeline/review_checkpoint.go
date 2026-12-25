@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
+
+	"github.com/donwellus/aiw/internal/jsonfile"
 )
 
 const ReviewCheckpointsFile = "review-checkpoints.json"
@@ -28,8 +31,64 @@ type reviewCheckpointStore struct {
 	Entries []reviewCheckpoint `json:"entries"`
 }
 
+// ReviewCheckpointSummary expõe apenas rodada e arquivos de uma entrada de
+// checkpoint, sem o conteúdo revisado.
+type ReviewCheckpointSummary struct {
+	Round int      `json:"round"`
+	Files []string `json:"files,omitempty"`
+}
+
+// LoadReviewCheckpointSummaries lê a primeira cópia legível de
+// review-checkpoints.json (worktree, estacionada ou espelho da run) sem criar
+// nem remover arquivos. Ausência ou conteúdo inválido retorna nil.
+func LoadReviewCheckpointSummaries(run *RunState, runDir string) []ReviewCheckpointSummary {
+	if run == nil || strings.TrimSpace(run.Worktree) == "" {
+		return nil
+	}
+	paths := []string{reviewCheckpointsPath(run)}
+	if strings.TrimSpace(runDir) != "" {
+		paths = append(paths, parkedArtifactPath(runDir, ReviewCheckpointsFile), filepath.Join(runDir, ReviewCheckpointsFile))
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var loaded reviewCheckpointStore
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			continue
+		}
+		if loaded.Version != reviewCheckpointVersion && len(loaded.Entries) == 0 {
+			continue
+		}
+		summaries := make([]ReviewCheckpointSummary, 0, len(loaded.Entries))
+		for _, entry := range loaded.Entries {
+			summaries = append(summaries, ReviewCheckpointSummary{
+				Round: entry.Round,
+				Files: append([]string(nil), entry.Files...),
+			})
+		}
+		return summaries
+	}
+	return nil
+}
+
 func reviewCheckpointsPath(run *RunState) string {
 	return filepath.Join(run.Worktree, ".aiw-run", ReviewCheckpointsFile)
+}
+
+// reviewCheckpointCandidates devolve as cópias consideradas, na ordem de
+// precedência: caminho legado na worktree, local estacionado e espelho no
+// diretório da run.
+func (p *Pipeline) reviewCheckpointCandidates(run *RunState) []string {
+	paths := []string{reviewCheckpointsPath(run)}
+	if runDir := p.reviewRunDir(run); runDir != "" {
+		paths = append(paths,
+			parkedArtifactPath(runDir, ReviewCheckpointsFile),
+			filepath.Join(runDir, ReviewCheckpointsFile),
+		)
+	}
+	return paths
 }
 
 // loadReviewCheckpoints lê os checkpoints da run. Arquivo ausente ou
@@ -37,27 +96,30 @@ func reviewCheckpointsPath(run *RunState) string {
 // revisão.
 func (p *Pipeline) loadReviewCheckpoints(run *RunState) reviewCheckpointStore {
 	store := reviewCheckpointStore{Version: reviewCheckpointVersion}
-	data, err := os.ReadFile(reviewCheckpointsPath(run))
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) && p != nil && p.Log != nil {
-			p.Log.Warn("falha ao ler checkpoints de revisão; tratando como cache miss", "error", err)
+	for _, path := range p.reviewCheckpointCandidates(run) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) && p != nil && p.Log != nil {
+				p.Log.Warn("falha ao ler checkpoints de revisão; tentando próximo candidato", "path", path, "error", err)
+			}
+			continue
 		}
-		return store
-	}
-	var loaded reviewCheckpointStore
-	if err := json.Unmarshal(data, &loaded); err != nil {
-		if p != nil && p.Log != nil {
-			p.Log.Warn("checkpoints de revisão inválidos; tratando como cache miss", "error", err)
+		var loaded reviewCheckpointStore
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			if p != nil && p.Log != nil {
+				p.Log.Warn("checkpoints de revisão inválidos; tentando próximo candidato", "path", path, "error", err)
+			}
+			continue
 		}
-		return store
-	}
-	if loaded.Version != reviewCheckpointVersion {
-		if p != nil && p.Log != nil {
-			p.Log.Warn("checkpoints de revisão em versão antiga; tratando como cache miss", "version", loaded.Version)
+		if loaded.Version != reviewCheckpointVersion {
+			if p != nil && p.Log != nil {
+				p.Log.Warn("checkpoints de revisão em versão antiga; tentando próximo candidato", "path", path, "version", loaded.Version)
+			}
+			continue
 		}
-		return store
+		return loaded
 	}
-	return loaded
+	return store
 }
 
 func (p *Pipeline) saveReviewCheckpoints(run *RunState, store reviewCheckpointStore) error {
@@ -66,7 +128,7 @@ func (p *Pipeline) saveReviewCheckpoints(run *RunState, store reviewCheckpointSt
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(store, "", "  ")
+	data, err := jsonfile.MarshalIndent(store, "", "  ")
 	if err != nil {
 		return err
 	}

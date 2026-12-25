@@ -73,10 +73,14 @@ type situationTask struct {
 	Delivery                 string                                 `json:"delivery,omitempty"`
 	ReviewProgress           *pipeline.ReviewProgressState          `json:"review_progress,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState                `json:"base_sync,omitempty"`
+	BaseUpdate               *pipeline.BaseUpdateState              `json:"base_update,omitempty"`
+	BranchSync               *pipeline.BranchSyncState              `json:"branch_sync,omitempty"`
+	BranchSyncAction         string                                 `json:"branch_sync_action,omitempty"`
 	BaseCommit               string                                 `json:"base_commit,omitempty"`
 	BaseBranch               string                                 `json:"base_branch,omitempty"`
 	StackParent              *pipeline.StackParentState             `json:"stack_parent,omitempty"`
 	Network                  *pipeline.NetworkState                 `json:"network,omitempty"`
+	Scope                    *pipeline.ScopeState                   `json:"scope,omitempty"`
 	RunID                    string                                 `json:"run_id,omitempty"`
 	Gate                     string                                 `json:"gate,omitempty"`
 	Reason                   string                                 `json:"reason,omitempty"`
@@ -92,6 +96,7 @@ type situationTask struct {
 	ExternalReviewDecisions  []pipeline.ExternalReviewDecision      `json:"external_review_decisions,omitempty"`
 	ExternalReviewAmendments []pipeline.ExternalReviewAmendment     `json:"external_review_amendments,omitempty"`
 	DecisionResume           *pipeline.ExternalReviewDecisionResume `json:"decision_resume,omitempty"`
+	GuidanceSummary          *pipeline.GuidanceSummary              `json:"guidance_summary,omitempty"`
 	CostUSD                  float64                                `json:"cost_usd"`
 	LastEventAt              time.Time                              `json:"last_event_at,omitempty"`
 	ElapsedSeconds           int64                                  `json:"elapsed_seconds,omitempty"`
@@ -174,6 +179,9 @@ func (s *Server) toolSituation() (any, *rpcError) {
 			entry.PRURL = task.PRURL
 			snapshot.PROpen = append(snapshot.PROpen, entry)
 		case "paused":
+			if len(entry.BlockedBy) > 0 || strings.TrimSpace(entry.BlockedReason) != "" {
+				entry.Reason = entry.BlockedReason
+			}
 			snapshot.Paused = append(snapshot.Paused, entry)
 		case "waiting_network":
 			entry.Reason = firstNonEmpty(entry.Reason, "aguardando conectividade de rede")
@@ -311,10 +319,14 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Stage:              task.Stage,
 		Delivery:           task.Delivery,
 		BaseSync:           task.BaseSync,
+		BaseUpdate:         task.BaseUpdate,
+		BranchSync:         task.BranchSync,
+		BranchSyncAction:   task.BranchSyncAction,
 		BaseCommit:         task.BaseCommit,
 		BaseBranch:         task.BaseBranch,
 		StackParent:        task.StackParent,
 		Network:            task.Network,
+		Scope:              task.Scope,
 		RunID:              task.RunID,
 		DependsOn:          append([]string(nil), task.DependsOn...),
 		BlockedBy:          append([]string(nil), task.BlockedBy...),
@@ -345,16 +357,30 @@ func (s *Server) situationTask(task report.Task) situationTask {
 					result.DecisionResume = &copyResume
 				}
 			}
+			result.GuidanceSummary = pipeline.BuildGuidanceSummary(run)
 			if run.ReviewProgress != nil {
 				progress := *run.ReviewProgress
 				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
 				result.ReviewProgress = &progress
 			}
+			if result.BaseUpdate == nil {
+				result.BaseUpdate = run.BaseUpdate
+			}
 			if result.Network == nil {
 				result.Network = run.Network
 			}
+			if result.Scope == nil && run.Scope != nil {
+				scope := *run.Scope
+				result.Scope = &scope
+			}
 			if result.StackParent == nil {
 				result.StackParent = run.StackParent
+			}
+			if result.BranchSync == nil {
+				result.BranchSync = run.BranchSync
+			}
+			if result.BranchSyncAction == "" && result.BranchSync != nil {
+				result.BranchSyncAction = pipeline.BranchSyncAction(result.BranchSync)
 			}
 			if strings.TrimSpace(result.BaseBranch) == "" {
 				result.BaseBranch = run.BaseBranch
@@ -367,6 +393,11 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			}
 			if run.BaseSync != nil && run.BaseSync.LastError != "" {
 				result.Reason = firstNonEmpty(result.Reason, run.BaseSync.LastError)
+			}
+			if run.Status == "paused" && run.BranchSync != nil && run.BranchSync.Status == "failed" {
+				if result.Reason == "" || result.Reason == "pausada" || result.Reason == run.Error {
+					result.Reason = branchSyncReason(run.BranchSync)
+				}
 			}
 		}
 		if events := s.readRunEvents(task.RunID); len(events) > 0 {
@@ -389,6 +420,19 @@ func escalatedGate(run *pipeline.RunState) string {
 		}
 	}
 	return ""
+}
+
+func branchSyncReason(st *pipeline.BranchSyncState) string {
+	if st == nil {
+		return ""
+	}
+	stage := firstNonEmpty(st.Stage, "-")
+	errText := firstNonEmpty(st.LastError, "falha no sync de branch")
+	action := pipeline.BranchSyncAction(st)
+	if action != "" {
+		return fmt.Sprintf("sync de branch falhou (%s): %s; ação: %s", stage, errText, action)
+	}
+	return fmt.Sprintf("sync de branch falhou (%s): %s", stage, errText)
 }
 
 func pausedReason(cfg *config.Config, run *pipeline.RunState) string {

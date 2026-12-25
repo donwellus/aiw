@@ -24,6 +24,7 @@ var deliveryFields = map[string]fieldKind{
 	"ci_timeout":                   kindDuration,
 	"ci_poll_interval":             kindDuration,
 	"max_fix_rounds":               kindInt,
+	"guided_rounds":                kindInt,
 	"ci_fix":                       kindBool,
 	"ci_fix_checks":                kindStringList,
 	"max_ci_fix_rounds":            kindInt,
@@ -54,6 +55,11 @@ var defaultsFields = map[string]fieldKind{
 
 var dependenciesFields = map[string]fieldKind{
 	"start_after": kindString,
+}
+
+var baseUpdateFields = map[string]fieldKind{
+	"default_branch": kindString,
+	"stacked":        kindString,
 }
 
 var cleanupFields = map[string]fieldKind{
@@ -136,6 +142,11 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 	}
 	if len(parts) == 2 && parts[0] == "tasks" {
 		if kind, ok := tasksFields[parts[1]]; ok {
+			return fieldSpec{path: trimmed, kind: kind}, nil
+		}
+	}
+	if len(parts) == 3 && parts[0] == "delivery" && parts[1] == "base_update" {
+		if kind, ok := baseUpdateFields[parts[2]]; ok {
 			return fieldSpec{path: trimmed, kind: kind}, nil
 		}
 	}
@@ -231,6 +242,9 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", spec.path, err)
 		}
+		if spec.path == "delivery.guided_rounds" && n < 0 {
+			return nil, fmt.Errorf("%s: não pode ser negativo", spec.path)
+		}
 		return n, nil
 	case kindNumber:
 		f, err := toFloat64(value)
@@ -245,6 +259,9 @@ func normalizeValue(spec fieldSpec, value any) (any, error) {
 		}
 		if spec.path == "dependencies.start_after" {
 			return config.NormalizeStartAfter(s)
+		}
+		if strings.HasPrefix(spec.path, "delivery.base_update.") {
+			return config.NormalizeBaseUpdatePolicy(spec.path, s)
 		}
 		return s, nil
 	case kindStageAgent:

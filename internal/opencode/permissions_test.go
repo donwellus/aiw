@@ -58,6 +58,7 @@ var aiwWriteFlow = []string{
 	"aiw_config_preview",
 	"aiw_create_issue",
 	"aiw_daemon_restart",
+	"aiw_guide",
 	"aiw_daemon_start",
 	"aiw_daemon_stop",
 	"aiw_hold",
@@ -69,6 +70,8 @@ var aiwWriteFlow = []string{
 	"aiw_prepare_issue",
 	"aiw_refine",
 	"aiw_refine_preview",
+	"aiw_scope_apply",
+	"aiw_scope_preview",
 	"aiw_release",
 	"aiw_review_decision",
 	"aiw_review_decision_preview",
@@ -84,6 +87,7 @@ var coordinatorReadOnly = append(append([]string{}, planBuildReadOnly...),
 	"aiw_clean_preview",
 	"aiw_refine_preview",
 	"aiw_review_decision_preview",
+	"aiw_scope_preview",
 	"aiw_prepare_issue",
 )
 
@@ -102,6 +106,7 @@ var coordinatorAllowWrites = []string{
 var coordinatorAsk = []string{
 	"aiw_refine",
 	"aiw_review_decision",
+	"aiw_scope_apply",
 	"aiw_unpause",
 	"aiw_merge",
 	"aiw_daemon_start",
@@ -117,6 +122,7 @@ var coordinatorAsk = []string{
 	"aiw_approve",
 	"aiw_answer",
 	"aiw_ci_decision",
+	"aiw_guide",
 }
 
 func matchPattern(pattern, value string) bool {
@@ -234,7 +240,7 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	if !strings.Contains(content, "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatalf("marcador v%s ausente", CoordinatorVersion)
 	}
-	if CoordinatorVersion != "17" {
+	if CoordinatorVersion != "19" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
 	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {
@@ -284,6 +290,10 @@ func TestCoordinatorTemplateLargeScopeSplit(t *testing.T) {
 		"canceled_state",
 		"failed_state: none",
 		"tasks.canceled_state",
+		"aiw_scope_preview",
+		"aiw_scope_apply",
+		"Emenda de escopo",
+		"confirm=true",
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("template do coordinator sem marcador de escopo/split: %q", marker)

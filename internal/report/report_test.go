@@ -348,6 +348,51 @@ func TestReportDeliveryNextPollAt(t *testing.T) {
 	}
 }
 
+func TestReportReconciledMergedRun(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &pipeline.RunState{
+		ID:           "run-reconciled",
+		Task:         source.Task{Source: "folder", ExternalID: "reconciled", Title: "Reconciliada", ClaimKey: "folder:reconciled"},
+		Source:       "folder",
+		Status:       "succeeded",
+		Stage:        "done",
+		DeliveryMode: pipeline.DeliveryModePR,
+		PRURL:        "https://github.com/owner/repo/pull/9",
+		PRMerged:     true,
+		Delivery: &pipeline.DeliveryState{
+			Status: pipeline.DeliveryStatusMerged,
+		},
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "reconciled", Status: "succeeded", RunID: run.ID, Key: "folder:reconciled"}); err != nil {
+		t.Fatal(err)
+	}
+	built, err := Build(cfg, store, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := findTask(t, built.Tasks, "reconciled")
+	if task.Status != "succeeded" {
+		t.Fatalf("status = %q, esperado succeeded", task.Status)
+	}
+	if task.Delivery != pipeline.DeliveryStatusMerged {
+		t.Fatalf("delivery = %q, esperado merged", task.Delivery)
+	}
+	if !task.DeliveryNextPollAt.IsZero() {
+		t.Fatalf("delivery_next_poll_at = %v, esperado zero", task.DeliveryNextPollAt)
+	}
+	if task.RunID != run.ID || task.PRURL != run.PRURL {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
 func TestBuildExposesBaseCommitAndBranch(t *testing.T) {
 	cfg := testConfig(t)
 	store, err := state.Open(cfg.StateDir())

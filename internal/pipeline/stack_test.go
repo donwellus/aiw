@@ -1187,3 +1187,37 @@ func TestReconcileStackTaskRecordsTargetAndChild(t *testing.T) {
 		}
 	}
 }
+
+func TestStackedMandatoryRetargetAndCloseIgnoreBaseUpdatePolicy(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []string{config.BaseUpdatePolicyWait, config.BaseUpdatePolicyWhenApproved} {
+		t.Run("mergeado/"+policy, func(t *testing.T) {
+			f := newStackedPair(t, MergeModeManual, "run-bu-p-"+policy, "run-bu-c-"+policy)
+			f.cfg.Delivery.BaseUpdate.Stacked = baseUpdatePolicyPtr(policy)
+			if _, err := f.p.recordPRMerged(ctx, f.parent, prStatus{State: "MERGED", BaseRefName: "main"}); err != nil {
+				t.Fatal(err)
+			}
+			f.assertRetargeted(t, false)
+			child, err := LoadRun(f.cfg, f.child.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if child.BaseUpdate != nil && (child.BaseUpdate.Reason == BaseUpdateReasonWaitPolicy || child.BaseUpdate.Reason == BaseUpdateReasonApprovalRequired) {
+				t.Fatalf("retarget obrigatório não podia ser adiado pela política: %+v", child.BaseUpdate)
+			}
+		})
+		t.Run("fechado/"+policy, func(t *testing.T) {
+			f := newStackedPair(t, MergeModeManual, "run-bu-close-p-"+policy, "run-bu-close-c-"+policy)
+			f.cfg.Delivery.BaseUpdate.Stacked = baseUpdatePolicyPtr(policy)
+			f.p.recordPRClosed(ctx, f.parent, prStatus{State: "CLOSED"})
+			f.assertChildClosed(t)
+			child, err := LoadRun(f.cfg, f.child.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if child.BaseUpdate != nil && (child.BaseUpdate.Reason == BaseUpdateReasonWaitPolicy || child.BaseUpdate.Reason == BaseUpdateReasonApprovalRequired) {
+				t.Fatalf("fechamento não podia ser adiado pela política: %+v", child.BaseUpdate)
+			}
+		})
+	}
+}

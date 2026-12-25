@@ -79,6 +79,16 @@ func externalLimitMessage(maxRounds int) string {
 	return fmt.Sprintf("review externo excedeu %d rodada(s); este ponto aguarda decisão humana.", maxRounds)
 }
 
+// externalLimitMessageWithGuidance acrescenta o resumo da orientação vigente
+// apenas quando ela existe, preservando a mensagem histórica sem orientação.
+func externalLimitMessageWithGuidance(run *RunState, maxRounds int) string {
+	message := externalLimitMessage(maxRounds)
+	if details := guidancePauseDetails(run); details != "" {
+		message += "\n\n" + details
+	}
+	return message
+}
+
 // externalDecisionPendingReason é o motivo estável de uma entrega parada por
 // feedback em pending_decision.
 const externalDecisionPendingReason = "feedback externo aguardando decisão humana"
@@ -185,25 +195,41 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	}
 	queue := p.buildExternalQueue(run, request)
 	pending := queue.Items
+	state := p.externalState(run)
 	if len(pending) == 0 {
-		if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		if len(run.ExternalReview.PendingDecision) > 0 || run.ExternalReview.PendingRetry {
 			run.ExternalReview.PendingDecision = nil
+			run.ExternalReview.PendingRetry = false
 			p.save(run, p.runDir(run))
 		}
 		return externalReviewOutcome{}, nil
 	}
-	if request.Origin == passPeriodic && queue.allRegistered() {
+	configuredRounds := p.externalMaxFixRounds()
+	limitReached := externalReviewLimitReached(run, state, configuredRounds)
+	pendingBypass := state.PendingRetry && externalGuidanceHasBalance(run, state) && !limitReached
+	allRegistered := queue.allRegistered()
+	// A passagem periódica sempre curto-circuita itens só em pending_decision.
+	// Com orientação vigente, um veredito CONFLICT/NEEDS_CLARIFICATION não
+	// consome Rounds, então um resume forçado (passRequested) com os mesmos
+	// itens também não pode voltar a chamar o corretor sem nova orientação
+	// (PendingRetry) ou feedback novo (allRegistered falso). Sem orientação, a
+	// passagem forçada legada continua reanalisando dentro do limite.
+	guidancePendingBlock := latestGuidance(run) != nil &&
+		len(state.PendingDecision) > 0 &&
+		allRegistered &&
+		!pendingBypass &&
+		!limitReached
+	if (request.Origin == passPeriodic && allRegistered && !pendingBypass) || guidancePendingBlock {
 		if p.prunePendingDecision(run, pending) {
 			p.save(run, p.runDir(run))
 		}
 		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
 	}
-	state := p.externalState(run)
-	maxRounds := p.externalMaxFixRounds()
+	maxRounds := configuredRounds
 	mode := externalReviewNormal
-	if state.Rounds >= maxRounds {
+	if limitReached {
 		if queue.allRegistered() {
-			return p.externalReviewLimitNoAnalysis(ctx, run, reviewer, pr, pending, state, maxRounds)
+			return p.externalReviewLimitNoAnalysis(ctx, run, reviewer, pr, pending, state, configuredRounds)
 		}
 		mode = externalReviewTriage
 	}
@@ -221,6 +247,7 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		return externalReviewOutcome{Handled: true}, err
 	}
 	state.AnalysisSeq = seq
+	state.PendingRetry = false
 	sink := newExternalEventBuffer(p, run)
 	outcome, rawErr := p.runExternalReviewRound(ctx, run, trace, wt, reviewer, pr, request, queue, budget, seq, mode, sink, maxRounds)
 	settled := reversible.settle(ctx, rawErr)
@@ -233,11 +260,11 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 // externalReviewLimitNoAnalysis mantém o bloqueio duro no limite quando não há
 // feedback novo (passagem forçada com todos os itens já em pending_decision).
 func (p *Pipeline) externalReviewLimitNoAnalysis(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, state *ExternalReviewState, maxRounds int) (externalReviewOutcome, error) {
-	message := externalLimitMessage(maxRounds)
+	p.setExternalPendingDecision(run, pending)
+	message := externalLimitMessageWithGuidance(run, maxRounds)
 	path := p.workArtifact(run, "external-review-limit.md")
 	p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
 	state.ConflictPath = path
-	p.setExternalPendingDecision(run, pending)
 	p.save(run, p.runDir(run))
 	p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
 	appendExternalEvent(p.runDir(run), "external_review.limit", map[string]any{"round": state.Rounds, "feedback": len(pending)}, false)
@@ -384,7 +411,7 @@ func (p *Pipeline) finishExternalReviewNoAction(ctx context.Context, run *RunSta
 	pending := queue.Items
 	p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, "", false)
 	p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
-	applyExternalNoActionProgress(state, queue, verdict.ItemOutcomes, maxRounds)
+	applyExternalNoActionProgress(state, queue, verdict.ItemOutcomes, externalNoProgressCeiling(run, maxRounds))
 	p.save(run, p.runDir(run))
 	sink.emit("external_review.no_action", map[string]any{"round": seq, "feedback": len(pending)}, false)
 	p.mirror(run)
@@ -408,11 +435,11 @@ func (p *Pipeline) finishExternalReviewConflict(ctx context.Context, run *RunSta
 }
 
 func (p *Pipeline) finishExternalReviewTriageFixed(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, verdict externalVerdict, state *ExternalReviewState, seq, maxRounds int, sink *externalEventBuffer) (externalReviewOutcome, error) {
-	message := externalLimitMessage(maxRounds)
+	p.setExternalPendingDecision(run, pending)
+	message := externalLimitMessageWithGuidance(run, maxRounds)
 	path := p.workArtifact(run, "external-review-limit.md")
 	p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
 	state.ConflictPath = path
-	p.setExternalPendingDecision(run, pending)
 	p.save(run, p.runDir(run))
 	p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
 	sink.emit("external_review.limit", map[string]any{"round": seq, "feedback": len(pending)}, false)
@@ -428,6 +455,7 @@ func (p *Pipeline) externalCorrectionPrompt(run *RunState, round int, feedback s
 
 func (p *Pipeline) externalCorrectionPromptRound(run *RunState, round int, artifactName, feedback, humanDecisions string) (string, string, error) {
 	data := p.promptData(run)
+	data.Guidance = currentGuidanceText(run)
 	data.ExternalFeedback = feedback
 	data.ExternalPath = p.workArtifact(run, artifactName)
 	data.ExternalRound = round

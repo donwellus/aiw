@@ -98,7 +98,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		{
 			"name":        "run_show",
 			"title":       "Detalhar run",
-			"description": "Mostra run.json e os últimos eventos de uma execução.",
+			"description": "Mostra run.json (incluindo scope_amendments quando presentes) e os últimos eventos de uma execução, incluindo branch_sync e branch_sync_action quando houver estado de sync de branch.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":       map[string]any{"type": "string", "description": "ID da run"},
 				"events_limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
@@ -260,6 +260,17 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 			"annotations": readOnly,
 		},
 		{
+			"name":        "scope_preview",
+			"title":       "Prévia de emenda de escopo",
+			"description": "Mostra bloqueador atual, diff, paths fora de spec/plano, partes/checkpoints afetados e o que será resetado no review, sem alterar a run. Exige run pausada em review.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":   map[string]any{"type": "string"},
+				"feedback": map[string]any{"type": "string", "description": "Justificativa humana da emenda"},
+				"paths":    map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "Arquivos/paths/globs autorizados fora de spec/plano"},
+			}, "run_id", "feedback", "paths"),
+			"annotations": readOnly,
+		},
+		{
 			"name":        "sources",
 			"title":       "Fontes configuradas",
 			"description": "Lista fontes configuradas, a fonte ativa e quais suportam criação de tarefas.",
@@ -324,7 +335,7 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 		map[string]any{
 			"name":        "sync_branch",
 			"title":       "Sincronizar branch da run",
-			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run.",
+			"description": "Atualiza a branch de uma run pausada com origin/<default> (merge ou rebase) e atualiza run.json após o push. Requer daemon ativo; não mergeia nem retoma a run. No sync de pilha, o sweep automático não repete a mesma falha para o mesmo par de commits (gate por from_head/to_commit), falhas transitórias usam backoff/limite de network.* e pedidos explícitos reaproveitam a resolução de conflito preservada sem chamar o engine de novo.",
 			"inputSchema": objectSchema(map[string]any{
 				"run_id":     map[string]any{"type": "string", "description": "ID da run"},
 				"confirm":    map[string]any{"type": "boolean", "description": "Confirma a sincronização"},
@@ -408,6 +419,19 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"budget_usd": map[string]any{"type": "number", "minimum": 0},
 			}, "run_id", "preview_id", "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "scope_apply",
+			"title":       "Aplicar emenda de escopo",
+			"description": "Aplica emenda de escopo em run pausada em review, resetando apenas o review. Exige preview_id, confirm=true, confirmação humana explícita, daemon ativo e run pausada em review.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":     map[string]any{"type": "string"},
+				"preview_id": map[string]any{"type": "string", "description": "ID retornado por scope_preview"},
+				"feedback":   map[string]any{"type": "string", "description": "Justificativa humana da emenda"},
+				"paths":      map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "Arquivos/paths/globs autorizados fora de spec/plano"},
+				"confirm":    map[string]any{"type": "boolean", "description": "Confirmação humana explícita da emenda"},
+			}, "run_id", "preview_id", "feedback", "paths", "confirm"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
 			"name":        "answer",
@@ -494,6 +518,18 @@ func toolDefinitions(allowWrite bool) []map[string]any {
 				"decision": map[string]any{"type": "string", "enum": []string{"FIX_CODE", "FIX_TEST", "RETRY_CI"}, "description": "Decisão humana"},
 				"feedback": map[string]any{"type": "string", "description": "Justificativa e instruções para o agente de qualidade"},
 			}, "run_id", "decision"),
+			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+		},
+		map[string]any{
+			"name":        "guide",
+			"title":       "Orientar e liberar rodadas",
+			"description": "Registra orientação humana em uma run pausada em delivery, libera rodadas de review externo/conflito e enfileira o resume. Exige confirm=true e texto não vazio; rounds opcional > 0.",
+			"inputSchema": objectSchema(map[string]any{
+				"run_id":   map[string]any{"type": "string", "description": "ID da run pausada em delivery"},
+				"feedback": map[string]any{"type": "string", "description": "Texto da orientação humana (não vazio)"},
+				"rounds":   map[string]any{"type": "integer", "minimum": 1, "description": "Rodadas liberadas (> 0); default delivery.guided_rounds"},
+				"confirm":  map[string]any{"type": "boolean", "description": "Confirmação explícita de liberar rodadas"},
+			}, "run_id", "feedback", "confirm"),
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
 		},
 		map[string]any{
@@ -601,6 +637,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolCILog(ctx, params.Arguments)
 	case "ci_decision":
 		return s.toolCIDecision(params.Arguments)
+	case "guide":
+		return s.toolGuide(params.Arguments)
 	case "runs":
 		return s.toolRuns(ctx, params.Arguments)
 	case "run_show":
@@ -655,6 +693,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		return s.toolReviewDecisionPreview(ctx, params.Arguments)
 	case "review_decision":
 		return s.toolReviewDecision(ctx, params.Arguments)
+	case "scope_preview":
+		return s.toolScopePreview(params.Arguments)
+	case "scope_apply":
+		return s.toolScopeApply(params.Arguments)
 	case "create_issue":
 		return s.toolCreateIssue(ctx, params.Arguments)
 	case "close_issue":
@@ -690,7 +732,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 
 func writeTool(name string) bool {
 	switch name {
-	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "review_decision", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "config_apply":
+	case "pause", "unpause", "merge", "sync_branch", "daemon_start", "daemon_restart", "daemon_stop", "resume", "approve", "release", "clean_apply", "operation_cancel", "operation_priority", "cancel", "answer", "refine", "scope_apply", "review_decision", "create_issue", "close_issue", "approve_issue", "hold", "unhold", "set_dependencies", "ignore_visual_reference", "ci_decision", "guide", "config_apply":
 		return true
 	default:
 		return false
@@ -851,11 +893,13 @@ func (s *Server) toolSetDependencies(ctx context.Context, raw json.RawMessage) (
 	if dependsOn == nil {
 		dependsOn = []string{}
 	}
+	blocked := record.Status == "blocked" ||
+		(record.Status == "paused" && (len(record.BlockedBy) > 0 || strings.TrimSpace(record.BlockedReason) != ""))
 	value, err := toolResult(map[string]any{
 		"issue_id":      ref.ID,
 		"source":        sourceName,
 		"depends_on":    dependsOn,
-		"blocked":       record.Status == "blocked",
+		"blocked":       blocked,
 		"blocked_by":    blockedBy,
 		"reason":        record.BlockedReason,
 		"state_updated": stateUpdated,
@@ -1640,6 +1684,89 @@ func (s *Server) toolReviewDecision(ctx context.Context, raw json.RawMessage) (a
 	return value, nil
 }
 
+func (s *Server) toolScopePreview(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID    string   `json:"run_id"`
+		Feedback string   `json:"feedback"`
+		Paths    []string `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Feedback) == "" {
+		return nil, invalidParams(errors.New("feedback vazio"))
+	}
+	if len(args.Paths) == 0 {
+		return nil, invalidParams(errors.New("paths vazio"))
+	}
+	preview, err := control.PreviewScopeAmend(s.cfg, args.RunID, args.Feedback, args.Paths)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	value, err := toolResult(preview)
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolScopeApply(raw json.RawMessage) (any, *rpcError) {
+	var args struct {
+		RunID     string   `json:"run_id"`
+		PreviewID string   `json:"preview_id"`
+		Feedback  string   `json:"feedback"`
+		Paths     []string `json:"paths"`
+		Confirm   bool     `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("scope_apply exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Feedback) == "" {
+		return nil, invalidParams(errors.New("feedback vazio"))
+	}
+	if len(args.Paths) == 0 {
+		return nil, invalidParams(errors.New("paths vazio"))
+	}
+	if strings.TrimSpace(args.PreviewID) == "" {
+		return toolError("preview_id obrigatório; chame aiw_scope_preview antes de aplicar a emenda"), nil
+	}
+	if _, err := control.ValidateScopeAmendPreview(s.cfg, args.RunID, args.Feedback, args.Paths, args.PreviewID); err != nil {
+		return toolError(err.Error()), nil
+	}
+	if _, active := control.DaemonActive(s.cfg, 15*time.Second); !active {
+		return toolError("daemon não está ativo; inicie aiw daemon para processar a emenda de escopo"), nil
+	}
+	ops, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	operation, ok, err := ops.EnqueueIfIdle(control.ActionScopeAmend, args.RunID, map[string]any{
+		"preview_id": strings.TrimSpace(args.PreviewID),
+		"feedback":   args.Feedback,
+		"paths":      args.Paths,
+	}, nil)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
+	}
+	value, err := toolResult(map[string]any{"operation": operation})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	return value, nil
+}
+
 func (s *Server) toolPause(raw json.RawMessage) (any, *rpcError) {
 	var args struct {
 		RunID  string `json:"run_id"`
@@ -2182,11 +2309,43 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 	if len(events) > limit {
 		events = events[len(events)-limit:]
 	}
-	result, err := toolResult(map[string]any{"run": run, "events": events})
+	view := runShowView{RunState: run, GuidanceSummary: pipeline.BuildGuidanceSummary(run)}
+	payload := map[string]any{"run": view, "events": events}
+	if run.BranchSync != nil {
+		payload["branch_sync"] = run.BranchSync
+		if action := pipeline.BranchSyncAction(run.BranchSync); action != "" {
+			payload["branch_sync_action"] = action
+		}
+	}
+	var dependsOn []string
+	blockedBy := []string{}
+	blockedReason := ""
+	if record, found := s.store.FindByRunID(run.ID); found {
+		dependsOn = append([]string{}, record.DependsOn...)
+		blockedBy = append([]string{}, record.BlockedBy...)
+		blockedReason = record.BlockedReason
+	} else {
+		dependsOn = append([]string{}, source.NormalizeDependencies(run.Task.DependsOn)...)
+	}
+	payload["dependency_state"] = map[string]any{
+		"depends_on":     dependsOn,
+		"blocked_by":     blockedBy,
+		"blocked_reason": blockedReason,
+		"blocked":        len(blockedBy) > 0 || blockedReason != "",
+	}
+	result, err := toolResult(payload)
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
 	return result, nil
+}
+
+// runShowView preserva todos os campos da run e acrescenta o resumo derivado
+// da orientação humana apenas na serialização de run_show, sem persistir no
+// run.json.
+type runShowView struct {
+	*pipeline.RunState
+	GuidanceSummary *pipeline.GuidanceSummary `json:"guidance_summary,omitempty"`
 }
 
 func (s *Server) toolEvents(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
@@ -2504,25 +2663,7 @@ func ciLogToolResult(resp ciLogResponse) (any, *rpcError) {
 }
 
 func (s *Server) readPersistedCILog(run *pipeline.RunState, check string, entry pipeline.CILogState) (string, string, bool) {
-	safe := pipeline.SanitizeCheckName(check)
-	candidates := []string{
-		entry.Path,
-		filepath.Join(s.cfg.RunsDir(), run.ID, "ci-failure-"+safe+".log"),
-		filepath.Join(run.Worktree, ".aiw-run", "ci-failure-"+safe+".log"),
-	}
-	seen := map[string]bool{}
-	for _, candidate := range candidates {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || seen[candidate] {
-			continue
-		}
-		seen[candidate] = true
-		data, err := os.ReadFile(candidate)
-		if err == nil {
-			return string(data), candidate, true
-		}
-	}
-	return "", "", false
+	return pipeline.ReadPersistedCILog(s.cfg, run, check, entry)
 }
 
 func (s *Server) ciRetryAfterSeconds() int {
@@ -2565,6 +2706,92 @@ func (s *Server) toolCIDecision(raw json.RawMessage) (any, *rpcError) {
 		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	value, err := toolResult(map[string]any{"operation": operation, "feedback_path": feedbackPath})
+	if err != nil {
+		return nil, invalidParams(err)
+	}
+	return value, nil
+}
+
+func (s *Server) toolGuide(raw json.RawMessage) (any, *rpcError) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, invalidParams(err)
+	}
+	var args struct {
+		RunID    string `json:"run_id"`
+		Feedback string `json:"feedback"`
+		Confirm  bool   `json:"confirm"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !args.Confirm {
+		return toolError("guide exige confirm=true"), nil
+	}
+	if err := control.ValidateRunID(args.RunID); err != nil {
+		return nil, invalidParams(err)
+	}
+	if strings.TrimSpace(args.Feedback) == "" {
+		return toolError("orientação vazia: informe um texto não vazio"), nil
+	}
+	var roundsPtr *int
+	if rawRounds, present := fields["rounds"]; present {
+		trimmed := strings.TrimSpace(string(rawRounds))
+		if trimmed == "" || trimmed == "null" {
+			return toolError("rounds inválido: esperado inteiro maior que zero"), nil
+		}
+		var n int64
+		if err := json.Unmarshal(rawRounds, &n); err != nil {
+			return toolError("rounds inválido: esperado inteiro maior que zero"), nil
+		}
+		if n <= 0 {
+			return toolError("rounds inválido: esperado inteiro maior que zero"), nil
+		}
+		value := int(n)
+		roundsPtr = &value
+	}
+	run, err := pipeline.LoadRun(s.cfg, args.RunID)
+	if err != nil {
+		return toolError("run não encontrada: " + err.Error()), nil
+	}
+	if run.Status != "paused" || run.Stage != "deliver" {
+		return toolError(fmt.Sprintf("run %s está %s no estágio %s; orientação exige run pausada em delivery (deliver)", args.RunID, run.Status, run.Stage)), nil
+	}
+	info, active := control.DaemonActive(s.cfg, 15*time.Second)
+	if !active {
+		return toolError("daemon não está ativo; inicie aiw daemon para processar operações assíncronas"), nil
+	}
+	store, err := control.OpenOperationStore(s.cfg)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	var guideResult control.GuideResult
+	operation, ok, err := store.EnqueueIfIdle(control.ActionResume, args.RunID, map[string]any{}, func() error {
+		result, guideErr := control.Guide(s.cfg, args.RunID, args.Feedback, roundsPtr, pipeline.GuidanceChannelMCP)
+		if guideErr != nil {
+			return guideErr
+		}
+		guideResult = result
+		return nil
+	})
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if !ok {
+		return toolError(busyRunMessage(args.RunID)), nil
+	}
+	message := fmt.Sprintf("orientação registrada: rounds=%d origem=%s", guideResult.Rounds, guideResult.Origin)
+	value, err := toolResult(map[string]any{
+		"run_id":    guideResult.RunID,
+		"rounds":    guideResult.Rounds,
+		"origin":    guideResult.Origin,
+		"actor":     guideResult.Actor,
+		"channel":   guideResult.Channel,
+		"at":        guideResult.At,
+		"operation": operation,
+		"daemon":    info,
+		"message":   message,
+	})
 	if err != nil {
 		return nil, invalidParams(err)
 	}

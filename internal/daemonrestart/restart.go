@@ -18,6 +18,7 @@ import (
 	"github.com/donwellus/aiw/internal/daemonevents"
 	"github.com/donwellus/aiw/internal/daemonstart"
 	"github.com/donwellus/aiw/internal/draining"
+	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/prompts"
 )
@@ -107,6 +108,9 @@ func RunWithOptions(cfg *config.Config, opts RunOptions) error {
 	}
 	drainTimeout, drainOrigin, heartbeatTimeout := resolveTimeouts(cfg, opts.Timeout)
 	state := State{ID: id, Status: StatusRunning, StartedAt: time.Now().UTC()}
+	if err := cfg.ValidateEnvFile(); err != nil {
+		return failState(cfg, state, err)
+	}
 	if err := writeState(cfg, state); err != nil {
 		return err
 	}
@@ -343,6 +347,9 @@ func resolveBase(info control.DaemonInfo) (Spec, error) {
 // BuildRestartPlan reconstrói os argumentos gerenciados a partir da config e
 // dos overrides, preservando apenas as flags não gerenciadas do processo antigo.
 func BuildRestartPlan(cfg *config.Config, info control.DaemonInfo, overrides daemonstart.Options) (RestartPlan, error) {
+	if err := cfg.ValidateEnvFile(); err != nil {
+		return RestartPlan{}, err
+	}
 	base, err := resolveBase(info)
 	if err != nil {
 		return RestartPlan{}, err
@@ -495,11 +502,11 @@ func writeStateRaw(cfg *config.Config, state State) error {
 	if err := os.MkdirAll(restartsDir(cfg), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := jsonfile.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	payload := append(data, '\n')
+	payload := data
 	if err := writeStateAtomic(StatePath(cfg, state.ID), payload); err != nil {
 		return err
 	}

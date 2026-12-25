@@ -50,6 +50,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			for _, warning := range cfg.Warnings {
 				warn("config: %s", warning)
 			}
+			checkEnvFile(cmd.Context(), cfg, ok, fail)
 			resolved, resolveErr := codebase.Resolve(cmd.Context(), cfg, nil, "")
 			if resolveErr != nil {
 				fail("codebase: %v", resolveErr)
@@ -88,6 +89,7 @@ func newDoctorCommand(opts *rootOptions) *cobra.Command {
 			fmt.Fprintln(out, cleanupConfigSummary(cfg))
 			fmt.Fprintln(out, cleanupLastSummary(cfg))
 			fmt.Fprintln(out, deliveryPollSummary(cfg))
+			fmt.Fprintln(out, deliveryGuidedRoundsSummary(cfg))
 			fmt.Fprintln(out, deliverySizeSummary(cfg))
 			fmt.Fprintln(out, drainTimeoutSummary(cfg))
 			ok("%s", reviewMaxDiffBytesSummary(cfg))

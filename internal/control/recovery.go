@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/donwellus/aiw/internal/draining"
 	"github.com/donwellus/aiw/internal/pause"
 	"github.com/donwellus/aiw/internal/pipeline"
+	"github.com/donwellus/aiw/internal/runner"
 	"github.com/donwellus/aiw/internal/state"
 	"github.com/donwellus/aiw/internal/worktree"
 )
@@ -83,6 +85,13 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 				continue
 			}
 		}
+		gate := runner.EvaluateDependencies(ctx, cfg, store, run)
+		if gate.Blocked {
+			outcome := runner.RecordBlockedResume(cfg, store, run, gate)
+			slog.Warn("resume de recuperação bloqueado por dependências",
+				"run_id", run.ID, "blocked_by", outcome.BlockedBy, "reason", outcome.Reason)
+			continue
+		}
 		_, ok, err := ops.EnqueueIfIdle(ActionResume, run.ID, map[string]any{
 			"sync_base":         true,
 			"allow_needs_input": true,
@@ -150,6 +159,13 @@ func EnqueueNetworkRecoveries(ctx context.Context, cfg *config.Config, store *st
 			continue
 		}
 		if !run.Network.NextRetryAt.IsZero() && run.Network.NextRetryAt.After(now) {
+			continue
+		}
+		gate := runner.EvaluateDependencies(ctx, cfg, store, run)
+		if gate.Blocked {
+			outcome := runner.RecordBlockedResume(cfg, store, run, gate)
+			slog.Warn("resume de recuperação de rede bloqueado por dependências",
+				"run_id", run.ID, "blocked_by", outcome.BlockedBy, "reason", outcome.Reason)
 			continue
 		}
 		_, ok, err := ops.EnqueueIfIdle(ActionResume, run.ID, map[string]any{"network_recovery": true}, nil)

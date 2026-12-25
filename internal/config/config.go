@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/donwellus/aiw/internal/envfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -237,6 +238,67 @@ func NormalizeStartAfter(value string) (string, error) {
 	}
 }
 
+// BaseUpdateConfig configura quando atualizar a branch do PR após a base
+// avançar. Ponteiros preservam a presença por chave: nil é ausência (legado) e
+// string vazia é valor presente inválido.
+type BaseUpdateConfig struct {
+	DefaultBranch *string `yaml:"default_branch"`
+	Stacked       *string `yaml:"stacked"`
+}
+
+const (
+	BaseUpdateKindDefaultBranch = "default_branch"
+	BaseUpdateKindStacked       = "stacked"
+
+	BaseUpdatePolicyWait         = "wait"
+	BaseUpdatePolicyOnAdvance    = "on_advance"
+	BaseUpdatePolicyWhenApproved = "when_approved"
+)
+
+// BaseUpdatePath devolve o caminho completo da chave do tipo de base.
+func BaseUpdatePath(baseKind string) string {
+	switch baseKind {
+	case BaseUpdateKindStacked:
+		return "delivery.base_update.stacked"
+	default:
+		return "delivery.base_update.default_branch"
+	}
+}
+
+// NormalizeBaseUpdatePolicy normaliza trim/minúsculas e valida os valores
+// aceitos, citando o caminho completo da chave no erro.
+func NormalizeBaseUpdatePolicy(path, value string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	switch normalized {
+	case BaseUpdatePolicyWait, BaseUpdatePolicyOnAdvance, BaseUpdatePolicyWhenApproved:
+		return normalized, nil
+	default:
+		if strings.TrimSpace(path) == "" {
+			path = "delivery.base_update"
+		}
+		return "", fmt.Errorf("%s inválido %q (use wait, on_advance ou when_approved)", path, value)
+	}
+}
+
+// BaseUpdatePolicy devolve a política configurada para o tipo de base e se a
+// chave correspondente está definida.
+func (d DeliveryConfig) BaseUpdatePolicy(baseKind string) (string, bool) {
+	var value *string
+	switch baseKind {
+	case BaseUpdateKindDefaultBranch:
+		value = d.BaseUpdate.DefaultBranch
+	case BaseUpdateKindStacked:
+		value = d.BaseUpdate.Stacked
+	default:
+		return "", false
+	}
+	if value == nil {
+		return "", false
+	}
+	policy := strings.ToLower(strings.TrimSpace(*value))
+	return policy, true
+}
+
 type DeliveryConfig struct {
 	Mode                      string            `yaml:"mode"` // auto|pr|local|none
 	PR                        *bool             `yaml:"pr"`
@@ -249,6 +311,7 @@ type DeliveryConfig struct {
 	CITimeout                 Duration          `yaml:"ci_timeout"`
 	CIPollInterval            Duration          `yaml:"ci_poll_interval"`
 	MaxFixRounds              int               `yaml:"max_fix_rounds"`
+	GuidedRounds              int               `yaml:"guided_rounds"`
 	CIFix                     *bool             `yaml:"ci_fix"`
 	CIFixChecks               []string          `yaml:"ci_fix_checks"`
 	CIFixTestFiles            []string          `yaml:"ci_fix_test_files"`
@@ -261,6 +324,7 @@ type DeliveryConfig struct {
 	ResolveConflicts          string            `yaml:"resolve_conflicts"`
 	ConflictMaxRounds         int               `yaml:"conflict_max_rounds"`
 	ResumePolicy              string            `yaml:"resume_policy"`
+	BaseUpdate                BaseUpdateConfig  `yaml:"base_update"`
 	Reviewers                 ReviewersConfig   `yaml:"reviewers"`
 	ReviewersCount            int               `yaml:"reviewers_count"`
 	// PollInterval controla a passagem periódica das runs delivery manual e
@@ -487,6 +551,16 @@ func (d DeliveryConfig) MaxAddedLinesValue() int {
 	return *d.MaxAddedLines
 }
 
+// GuidedRoundsValue devolve o número efetivo de rodadas liberadas quando a
+// orientação humana não informa rounds explicitamente. Ausência ou 0 usa 1;
+// valores negativos são inválidos em Validate.
+func (d DeliveryConfig) GuidedRoundsValue() int {
+	if d.GuidedRounds == 0 {
+		return 1
+	}
+	return d.GuidedRounds
+}
+
 // DrainTimeoutValue devolve o prazo de drain configurado e se o campo existe.
 // Ausente preserva o default de cada caminho (stop/SIGINT 5m, restart 15m).
 func (d Defaults) DrainTimeoutValue() (time.Duration, bool) {
@@ -589,6 +663,26 @@ func (n NetworkConfig) JitterValue() float64 {
 type IntakeConfig struct {
 	RiskLabels          []string `yaml:"risk_labels"`
 	MinDescriptionChars int      `yaml:"min_description_chars"`
+	ScopeMode           string   `yaml:"scope_mode"`
+}
+
+const (
+	ScopeModeOff      = "off"
+	ScopeModeClassify = "classify"
+	ScopeModeShortcut = "shortcut"
+)
+
+// ScopeModeValue devolve o modo efetivo de classificação de escopo.
+// Configs construídas à mão (sem Normalize) tratam vazio/desconhecido como off.
+func (i IntakeConfig) ScopeModeValue() string {
+	switch strings.ToLower(strings.TrimSpace(i.ScopeMode)) {
+	case ScopeModeClassify:
+		return ScopeModeClassify
+	case ScopeModeShortcut:
+		return ScopeModeShortcut
+	default:
+		return ScopeModeOff
+	}
 }
 
 type StageConfig struct {
@@ -831,6 +925,9 @@ type Config struct {
 	Cleanup       CleanupConfig           `yaml:"cleanup"`
 	SelfUpdate    SelfUpdateConfig        `yaml:"self_update"`
 	Network       NetworkConfig           `yaml:"network"`
+	// EnvFile é o caminho relativo à raiz do arquivo de variáveis de ambiente
+	// repassadas a testes e engines. Vazio desliga o recurso.
+	EnvFile string `yaml:"env_file,omitempty"`
 
 	// Warnings acumula avisos de chaves desconhecidas do YAML e de
 	// migração/normalização. Não é serializado e não é editável pelo
@@ -1049,6 +1146,16 @@ func (c *Config) applyDefaults() {
 	if c.Intake.MinDescriptionChars == 0 {
 		c.Intake.MinDescriptionChars = 10
 	}
+	rawScopeMode := strings.TrimSpace(c.Intake.ScopeMode)
+	switch strings.ToLower(rawScopeMode) {
+	case "":
+		c.Intake.ScopeMode = ScopeModeOff
+	case ScopeModeOff, ScopeModeClassify, ScopeModeShortcut:
+		c.Intake.ScopeMode = strings.ToLower(rawScopeMode)
+	default:
+		c.Intake.ScopeMode = ScopeModeOff
+		c.addWarning(fmt.Sprintf("intake.scope_mode inválido %q (use off, classify ou shortcut); usando off", rawScopeMode))
+	}
 	if c.Delivery.Merge == "" {
 		c.Delivery.Merge = "manual"
 	}
@@ -1063,6 +1170,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Delivery.MaxFixRounds == 0 {
 		c.Delivery.MaxFixRounds = 3
+	}
+	if c.Delivery.GuidedRounds == 0 {
+		c.Delivery.GuidedRounds = 1
 	}
 	if len(c.Delivery.CIFixChecks) == 0 {
 		c.Delivery.CIFixChecks = []string{"verify"}
@@ -1142,6 +1252,9 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if _, err := envfile.NormalizePath(c.EnvFile); err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
 	if _, ok := c.Engines[c.Defaults.Engine]; !ok {
 		return fmt.Errorf("engine padrão %q não está configurado", c.Defaults.Engine)
 	}
@@ -1292,6 +1405,16 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("delivery.resume_policy inválido %q (use off, wait, rerun ou refresh)", c.Delivery.ResumePolicy)
 	}
+	if c.Delivery.BaseUpdate.DefaultBranch != nil {
+		if _, err := NormalizeBaseUpdatePolicy(BaseUpdatePath(BaseUpdateKindDefaultBranch), *c.Delivery.BaseUpdate.DefaultBranch); err != nil {
+			return err
+		}
+	}
+	if c.Delivery.BaseUpdate.Stacked != nil {
+		if _, err := NormalizeBaseUpdatePolicy(BaseUpdatePath(BaseUpdateKindStacked), *c.Delivery.BaseUpdate.Stacked); err != nil {
+			return err
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Delivery.PRMeta)) {
 	case "", "fixed", "agent":
 	default:
@@ -1312,6 +1435,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Delivery.MaxAddedLines != nil && *c.Delivery.MaxAddedLines < 0 {
 		return fmt.Errorf("delivery.max_added_lines não pode ser negativo")
+	}
+	if c.Delivery.GuidedRounds < 0 {
+		return fmt.Errorf("delivery.guided_rounds não pode ser negativo")
 	}
 	if err := c.Delivery.Reviewers.Validate(); err != nil {
 		return err
@@ -1555,6 +1681,40 @@ func (c *Config) StageModel(stage string) string {
 	return ec.Model
 }
 
+// EnvFileEnabled informa se env_file está configurado.
+func (c *Config) EnvFileEnabled() bool {
+	return c != nil && strings.TrimSpace(c.EnvFile) != ""
+}
+
+// LoadEnvFile lê e valida o env_file uma única vez, devolvendo um snapshot
+// imutável. Sem env_file devolve nil, nil.
+func (c *Config) LoadEnvFile() (*envfile.Snapshot, error) {
+	if c == nil || !c.EnvFileEnabled() {
+		return nil, nil
+	}
+	return envfile.Load(c.Root, c.EnvFile)
+}
+
+// ResolveEnvFilePath devolve o caminho absoluto do env_file configurado.
+func (c *Config) ResolveEnvFilePath() string {
+	if c == nil || !c.EnvFileEnabled() {
+		return ""
+	}
+	return filepath.Join(c.Root, c.EnvFile)
+}
+
+// ValidateEnvFile valida existência, leitura e sintaxe do env_file, se
+// configurado. Permissões e git ficam a cargo do aiw doctor.
+func (c *Config) ValidateEnvFile() error {
+	if c == nil || !c.EnvFileEnabled() {
+		return nil
+	}
+	if _, err := c.LoadEnvFile(); err != nil {
+		return fmt.Errorf("env_file inválido: %w", err)
+	}
+	return nil
+}
+
 func (c *Config) ResolvePath(p string) string {
 	if p == "" {
 		return ""
@@ -1735,6 +1895,7 @@ tasks:
   #   # key_env: TRELLO_KEY
   #   # token_env: TRELLO_TOKEN
 
+# env_file: .aiw/env   # arquivo opcional CHAVE=valor (relativo à raiz)
 codebase:
   path: .
   # remote: origin
@@ -1781,6 +1942,7 @@ network:
 intake:
   risk_labels: ["risk:high", "security", "db-migration"]
   min_description_chars: 10
+  scope_mode: off      # off|classify|shortcut
 `
 
 func WriteDefault(root string, force bool) (string, error) {

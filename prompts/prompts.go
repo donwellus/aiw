@@ -18,6 +18,14 @@ type JudgeData struct {
 	Diff            string
 }
 
+// ScopeAmendment é uma emenda de escopo autorizada por humano, exibida no
+// prompt de review como escopo normativo adicional.
+type ScopeAmendment struct {
+	Paths    []string
+	Feedback string
+	Round    int
+}
+
 type Data struct {
 	Task                   source.Task
 	Repo                   string
@@ -44,6 +52,7 @@ type Data struct {
 	PRPath                 string
 	Feedback               string
 	HumanFeedback          string
+	Guidance               string
 	ReviewRound            int
 	ExternalFeedback       string
 	ExternalPath           string
@@ -81,4 +90,8 @@ type Data struct {
 	TestLogTruncated       bool
 	TestLogShownBytes      int
 	TestLogTotalBytes      int
+	ScopeClass             string
+	ScopeReason            string
+	ScopeShortcut          bool
+	ScopeAmendments        []ScopeAmendment
 }
