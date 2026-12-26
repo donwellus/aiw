@@ -114,6 +114,12 @@ Os 15 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.CICheck |
 | prompts.Data.CIFailure |
 | prompts.Data.CIFailurePath |
+| prompts.Data.CIFailureStrategy |
+| prompts.Data.CIFailureShownBytes |
+| prompts.Data.CIFailureTotalBytes |
+| prompts.Data.CIFailureTruncated |
+| prompts.Data.CIFailureFailureIndex |
+| prompts.Data.CIFailureOmittedRanges |
 | prompts.Data.CIFixPath |
 | prompts.Data.CIFixRound |
 | prompts.Data.Attachments |
@@ -139,6 +145,9 @@ Os 15 prompts de estágio recebem prompts.Data. Campos disponíveis:
 | prompts.Data.TestLogTruncated |
 | prompts.Data.TestLogShownBytes |
 | prompts.Data.TestLogTotalBytes |
+| prompts.Data.TestLogStrategy |
+| prompts.Data.TestLogFailureIndex |
+| prompts.Data.TestLogOmittedRanges |
 | prompts.Data.ReviewEvidence |
 | prompts.Data.ReviewEvidenceShownBytes |
 | prompts.Data.ReviewEvidenceTotalBytes |

@@ -1,0 +1,11 @@
+{
+  "strategy": "full",
+  "original_bytes": 61,
+  "shown_bytes": 50,
+  "lines_total": 8,
+  "lines_shown": 8,
+  "truncated": true,
+  "text": "start\n\n[L3-L7] (5 linhas repetidas) same line\nend\n",
+  "failure_index": [],
+  "omitted_ranges": []
+}

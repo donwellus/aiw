@@ -1,0 +1,4 @@
+internal/foo/foo.go:10:5: erro de formato na chamada (govet)
+internal/foo/foo.go:22:1: variavel nao usada (unused)
+internal/bar/bar.go:7:9: linha muito longa excede o limite configurado pela equipe (lll)
+internal/bar/bar.go:18:3: tratamento de erro ignorado (errcheck)

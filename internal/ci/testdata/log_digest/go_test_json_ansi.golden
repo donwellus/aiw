@@ -1,0 +1,14 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 413,
+  "shown_bytes": 51,
+  "lines_total": 5,
+  "lines_shown": 4,
+  "truncated": false,
+  "text": "[L2] FAIL\n[L3] 50%\n[L4] ok\n[L5] --- FAIL: TestAnsi\n",
+  "failure_index": [
+    "[L2] FAIL",
+    "[L5] --- FAIL: TestAnsi"
+  ],
+  "omitted_ranges": []
+}

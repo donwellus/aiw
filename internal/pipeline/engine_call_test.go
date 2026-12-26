@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,7 +22,12 @@ func writeFakeOpencode(t *testing.T, ndjson ...string) string {
 	for _, line := range ndjson {
 		body += "printf '%s\\n' '" + line + "'\n"
 	}
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+	// Segura o ForkLock para que nenhum fork concorrente herde o fd de
+	// escrita aberto e provoque ETXTBSY ao executar o script logo em seguida.
+	syscall.ForkLock.Lock()
+	err := os.WriteFile(script, []byte(body), 0o755)
+	syscall.ForkLock.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return script

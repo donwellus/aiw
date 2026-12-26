@@ -730,7 +730,9 @@ func (p *Pipeline) mergeBaseFlow(ctx context.Context, run *RunState, wt *worktre
 			if failure == "lint" {
 				message = "lint local falhou após sincronizar a branch"
 			}
-			err := fmt.Errorf("%s\n%s", message, truncateForPrompt(log, 20000))
+			logPath := p.promptLogPathForFailure(run, failure)
+			logBlock := p.digestLogBlock(run, "branch_sync.validation", logPath, log, 20000)
+			err := fmt.Errorf("%s\n%s", message, logBlock)
 			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, err)
 		}
 	}
@@ -950,7 +952,9 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 			if failure == "lint" {
 				message = "lint local falhou após sincronizar a branch"
 			}
-			err := fmt.Errorf("%s\n%s", message, truncateForPrompt(log, 20000))
+			logPath := p.promptLogPathForFailure(run, failure)
+			logBlock := p.digestLogBlock(run, "branch_sync.validation", logPath, log, 20000)
+			err := fmt.Errorf("%s\n%s", message, logBlock)
 			return fail(oldHead, newHead, "tests", err)
 		}
 	}

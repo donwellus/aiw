@@ -1,0 +1,15 @@
+{
+  "strategy": "index",
+  "original_bytes": 10,
+  "shown_bytes": 8,
+  "lines_total": 2,
+  "lines_shown": 0,
+  "truncated": true,
+  "text": "[L1-L2] ",
+  "failure_index": [
+    "[L1] FAIL"
+  ],
+  "omitted_ranges": [
+    "L1-L2"
+  ]
+}

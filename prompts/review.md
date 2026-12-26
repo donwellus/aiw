@@ -120,6 +120,9 @@ Diff atual:
 {{end}}
 {{end}}
 
-{{if .TestLogTruncated}}Log de testes truncado: {{.TestLogShownBytes}} de {{.TestLogTotalBytes}} bytes exibidos; leia o log completo em {{.TestLogPath}} se necessário.
-{{.TestLog}}{{else}}Log de testes:
-{{.TestLog}}{{end}}
+{{if or (eq .TestLogStrategy "") (and (eq .TestLogStrategy "full") (not .TestLogTruncated))}}Log de testes:
+{{.TestLog}}{{else}}Log de testes (extrato: estratégia {{.TestLogStrategy}}, {{.TestLogShownBytes}} de {{.TestLogTotalBytes}} bytes{{if .TestLogOmittedRanges}}; faixas omitidas: {{range $i, $r := .TestLogOmittedRanges}}{{if $i}}, {{end}}{{$r}}{{end}}{{end}}; linhas citadas [L<n>] referem-se ao log completo em {{.TestLogPath}}, leia sob demanda apenas as faixas necessárias):
+{{.TestLog}}{{if .TestLogFailureIndex}}
+Índice de falhas:
+{{range .TestLogFailureIndex}}- {{.}}
+{{end}}{{end}}{{end}}

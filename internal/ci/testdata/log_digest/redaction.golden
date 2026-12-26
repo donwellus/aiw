@@ -1,0 +1,13 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 49,
+  "shown_bytes": 57,
+  "lines_total": 3,
+  "lines_shown": 3,
+  "truncated": false,
+  "text": "[L1] token \u003credacted\u003e\n[L2] password=\u003credacted\u003e\n[L3] FAIL\n",
+  "failure_index": [
+    "[L3] FAIL"
+  ],
+  "omitted_ranges": []
+}

@@ -1,0 +1,28 @@
+noise line 1
+noise line 2
+noise line 3
+noise line 4
+noise line 5
+noise line 6
+noise line 7
+noise line 8
+noise line 9
+noise line 10
+noise line 11
+noise line 12
+noise line 13
+noise line 14
+noise line 15
+noise line 16
+noise line 17
+noise line 18
+noise line 19
+panic: runtime error: index out of range [3] with length 3
+goroutine 1 [running]:
+example.com/p/pkg.Foo(0xc000000000)
+example.com/p/pkg.Foo(0xc000000000)
+example.com/p/pkg.Foo(0xc000000000)
+	/home/user/project/pkg/foo.go:42 +0x1a
+	/home/user/project/pkg/bar.go:17
+	main.main()
+	/home/user/project/main.go:9 +0x25

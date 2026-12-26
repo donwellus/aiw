@@ -396,7 +396,10 @@ func TestFetchJobLogAPIAndFallbackClassification(t *testing.T) {
 func TestFetchJobLogAPIRedactionAndTruncation(t *testing.T) {
 	_, fixtures := setupFakeGH(t)
 	secret := "ghp_abcdefghijklmnop"
-	payload := "token " + secret + "\n" + strings.Repeat("log line\n", DefaultMaxLogBytes)
+	payload := "token " + secret + "\n" + strings.Repeat("log line\n", CaptureMaxLogBytes/9+1000) + "--- FAIL: TestEnd"
+	if len(payload) <= CaptureMaxLogBytes {
+		t.Fatalf("payload de teste tem %d bytes, quer > %d", len(payload), CaptureMaxLogBytes)
+	}
 	if err := os.WriteFile(filepath.Join(fixtures, "job-log.txt"), []byte(payload), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -412,14 +415,58 @@ func TestFetchJobLogAPIRedactionAndTruncation(t *testing.T) {
 	if strings.Contains(res.Log, secret) {
 		t.Fatal("segredo não redigido")
 	}
-	if !res.Truncated || res.OriginalBytes <= DefaultMaxLogBytes {
-		t.Fatalf("truncamento = %v original=%d", res.Truncated, res.OriginalBytes)
+	if !res.Truncated || res.OriginalBytes != len(payload) {
+		t.Fatalf("truncamento = %v original=%d esperado=%d", res.Truncated, res.OriginalBytes, len(payload))
 	}
-	if len(res.Log) > DefaultMaxLogBytes {
-		t.Fatalf("log excede limite: %d", len(res.Log))
+	if len(res.Log) > CaptureMaxLogBytes {
+		t.Fatalf("log excede teto de captura: %d", len(res.Log))
+	}
+	if !strings.Contains(res.Log, "linhas omitidas") && !strings.Contains(res.Log, "bytes omitidos") {
+		t.Fatalf("sem marcador explícito de omissão: %.200q", res.Log)
+	}
+	if !strings.Contains(res.Log, "--- FAIL: TestEnd") {
+		t.Fatalf("falha no fim não preservada: %.200q", res.Log[len(res.Log)-200:])
 	}
 	if res.Metadata.ProviderRunID != "123" || res.Metadata.ProviderJobID != "456" {
 		t.Fatalf("metadados = %+v", res.Metadata)
+	}
+}
+
+func TestFetchJobLogAPIBelowCaptureMaxNotTruncated(t *testing.T) {
+	_, fixtures := setupFakeGH(t)
+	secret := "ghp_abcdefghijklmnop"
+	payload := "token " + secret + "\n" + strings.Repeat("log line\n", DefaultMaxLogBytes/9) + "end"
+	if len(payload) <= DefaultMaxLogBytes || len(payload) >= CaptureMaxLogBytes {
+		t.Fatalf("payload de teste tem %d bytes, quer entre %d e %d", len(payload), DefaultMaxLogBytes, CaptureMaxLogBytes)
+	}
+	if err := os.WriteFile(filepath.Join(fixtures, "job-log.txt"), []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	provider := NewGitHubProvider()
+	res, err := provider.FetchFailureLog(context.Background(), LogRequest{
+		Workdir:   t.TempDir(),
+		CheckName: "verify",
+		CheckURL:  "https://github.com/o/r/actions/runs/123/job/456",
+	})
+	if err != nil {
+		t.Fatalf("erro = %v", err)
+	}
+	if res.Truncated {
+		t.Fatalf("log abaixo do teto de captura não deveria truncar: log=%d original=%d", len(res.Log), res.OriginalBytes)
+	}
+	if res.OriginalBytes != len(payload) {
+		t.Fatalf("OriginalBytes = %d, quer %d", res.OriginalBytes, len(payload))
+	}
+	if strings.Contains(res.Log, secret) {
+		t.Fatal("segredo não redigido")
+	}
+	if len(res.Log) <= DefaultMaxLogBytes {
+		t.Fatalf("log de captura deveria exceder o teto de exibição (%d): %d", DefaultMaxLogBytes, len(res.Log))
+	}
+	// O teto de exibição/MCP continua cortando em 64 KiB.
+	display, truncated, original := TruncateLog(res.Log, DefaultMaxLogBytes)
+	if !truncated || original != len(res.Log) || len(display) > DefaultMaxLogBytes {
+		t.Fatalf("TruncateLog de exibição regrediu: truncated=%v original=%d len=%d", truncated, original, len(display))
 	}
 }
 

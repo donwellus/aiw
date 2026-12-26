@@ -347,8 +347,11 @@ func TestRunReviewTestLogTruncation(t *testing.T) {
 		}
 		prompt := readReviewStateFile(t, state, "review-prompt-1.txt")
 		for _, want := range []string{
-			"Log de testes truncado: 30000 de 40000 bytes exibidos",
-			"leia o log completo em " + p.workArtifact(run, "test.log"),
+			"Log de testes (extrato: estratégia head_tail",
+			"de 40000 bytes",
+			"linhas citadas [L<n>] referem-se ao log completo em " + p.workArtifact(run, "test.log"),
+			"[L1] ",
+			"bytes omitidos",
 		} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("prompt sem %q:\n%s", want, prompt)

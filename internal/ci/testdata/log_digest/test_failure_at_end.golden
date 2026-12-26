@@ -1,0 +1,16 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 1116,
+  "shown_bytes": 219,
+  "lines_total": 99,
+  "lines_shown": 9,
+  "truncated": true,
+  "text": "[L1-L90] (90 linhas omitidas)\n[L91] ok line 91\n[L92] ok line 92\n[L93] ok line 93\n[L94] ok line 94\n[L95] ok line 95\n[L96] --- FAIL: TestEnd (0.00s)\n[L97]     x_test.go:10: expected 1 got 2\n[L98] FAIL\n[L99] exit status 1\n",
+  "failure_index": [
+    "[L96] --- FAIL: TestEnd (0.00s)",
+    "[L98] FAIL"
+  ],
+  "omitted_ranges": [
+    "L1-L90"
+  ]
+}

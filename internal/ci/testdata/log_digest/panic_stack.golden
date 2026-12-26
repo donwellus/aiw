@@ -1,0 +1,15 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 570,
+  "shown_bytes": 497,
+  "lines_total": 28,
+  "lines_shown": 14,
+  "truncated": true,
+  "text": "[L1-L14] (14 linhas omitidas)\n[L15] noise line 15\n[L16] noise line 16\n[L17] noise line 17\n[L18] noise line 18\n[L19] noise line 19\n[L20] panic: runtime error: index out of range [3] with length 3\n[L21] goroutine 1 [running]:\n[L22] example.com/p/pkg.Foo(0xc000000000)\n[L23] example.com/p/pkg.Foo(0xc000000000)\n[L24] example.com/p/pkg.Foo(0xc000000000)\n[L25] \t/home/user/project/pkg/foo.go:42 +0x1a\n[L26] \t/home/user/project/pkg/bar.go:17\n[L27] \tmain.main()\n[L28] \t/home/user/project/main.go:9 +0x25\n",
+  "failure_index": [
+    "[L20] panic: runtime error: index out of range [3] with length 3"
+  ],
+  "omitted_ranges": [
+    "L1-L14"
+  ]
+}

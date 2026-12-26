@@ -196,14 +196,14 @@ func (p *Pipeline) runValidationWithRetryRounds(
 }
 
 // validationFailureFeedback monta o feedback de correção para a validação que
-// falhou. Para testes o texto permanece idêntico ao histórico.
-func validationFailureFeedback(kind, failedLog string) string {
+// falhou usando o extrato determinístico do log correspondente.
+func (p *Pipeline) validationFailureFeedback(run *RunState, kind, failedLog string) string {
 	if kind == "lint" {
 		return "O lint local falhou após a correção. Corrija os problemas:\n\n" +
-			truncateForPrompt(failedLog, 30000) +
+			p.digestLogBlock(run, "validation.lint", p.workArtifact(run, "lint.log"), failedLog, 30000) +
 			"\n\nLog completo: .aiw-run/lint.log\n"
 	}
-	return testFailureFeedback(failedLog)
+	return p.testFailureFeedback(run, failedLog)
 }
 
 // validateBeforeDelivery valida lint/testes antes de commit/push/PR e, em
@@ -215,7 +215,7 @@ func (p *Pipeline) validateBeforeDelivery(ctx context.Context, run *RunState, tr
 		func(attempt int) int { return initialRound + attempt - 1 },
 		func(kind, failedLog string, round int) error {
 			feedback := "A validação local falhou antes da entrega. Corrija os problemas:\n\n" +
-				validationFailureFeedback(kind, failedLog)
+				p.validationFailureFeedback(run, kind, failedLog)
 			if err := p.correctWithFeedback(ctx, run, trace, feedback, 0, round, budget); err != nil {
 				return err
 			}
@@ -232,7 +232,9 @@ func (p *Pipeline) validateBeforeDelivery(ctx context.Context, run *RunState, tr
 		message = "lint local falhou antes da entrega"
 	}
 	path := p.workArtifact(run, "delivery-blocked.md")
-	p.writeWork(run, "delivery-blocked.md", "# Entrega bloqueada\n\n"+message+".\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+	logPath := p.promptLogPathForFailure(run, failure)
+	logBlock := p.digestLogBlock(run, "delivery.blocked_log", logPath, log, 20000)
+	p.writeWork(run, "delivery-blocked.md", "# Entrega bloqueada\n\n"+message+".\n\n```\n"+logBlock+"\n```\n")
 	p.mirror(run)
 	p.save(run, p.runDir(run))
 	return fmt.Errorf("%w: validação local (%s) falhou antes da entrega; veja %s", ErrDeliveryPending, failure, path)

@@ -1,0 +1,9 @@
+{"Action":"start","Package":"example.com/p"}
+{"Action":"run","Package":"example.com/p","Test":"TestA"}
+{"Action":"output","Package":"example.com/p","Test":"TestA","Output":"=== RUN   TestA\n"}
+{"Action":"output","Package":"example.com/p","Test":"TestA","Output":"    a_test.go:12: erro\n"}
+{"Action":"fail","Package":"example.com/p","Test":"TestA"}
+{"Action":"run","Package":"example.com/p","Test":"TestB"}
+{"Action":"output","Package":"example.com/p","Test":"TestB","Output":"=== RUN   TestB\n"}
+{"Action":"pass","Package":"example.com/p","Test":"TestB"}
+{"Action":"fail","Package":"example.com/p"}

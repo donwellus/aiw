@@ -1,0 +1,5 @@
+{"Action":"run","Package":"example.com/p","Test":"TestAnsi"}
+{"Action":"output","Package":"example.com/p","Test":"TestAnsi","Output":"\u001b[31mFAIL\u001b[0m\n"}
+{"Action":"output","Package":"example.com/p","Test":"TestAnsi","Output":"10%\r50%\n"}
+{"Action":"output","Package":"example.com/p","Test":"TestAnsi","Output":"\u001b]0;titulo\u0007ok\r\n"}
+{"Action":"fail","Package":"example.com/p","Test":"TestAnsi"}
