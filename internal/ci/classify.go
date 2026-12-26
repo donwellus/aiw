@@ -19,6 +19,9 @@ func classifyError(stderr string, exitCode int) error {
 		"not found",
 		"http 404",
 		"status code 404",
+		// logs de job expirados no GitHub
+		"http 410",
+		"status code 410",
 		"invalid argument",
 		"unknown flag",
 		"no such run",

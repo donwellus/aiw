@@ -90,13 +90,16 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 	wt.BaseCommit = mainSHA
 	p.save(run, p.runDir(run))
 
-	ok, log, err := p.runTests(ctx, run, trace)
+	ok, log, failure, err := p.runValidation(ctx, run, trace)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		p.ensureLocalDelivery(run).Status = "tests_failed"
 		p.save(run, p.runDir(run))
+		if failure == "lint" {
+			return nil, fmt.Errorf("%w: lint local falhou após integrar %s\n%s", ErrDeliveryPending, mainRef, truncateForPrompt(log, 20000))
+		}
 		return nil, fmt.Errorf("%w: testes falharam após integrar %s\n%s", ErrDeliveryPending, mainRef, truncateForPrompt(log, 20000))
 	}
 	diff, err := p.snapshotDiff(run)

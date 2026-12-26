@@ -73,8 +73,8 @@ type situationTask struct {
 	Delivery                 string                                 `json:"delivery,omitempty"`
 	DeliveryState            *pipeline.DeliveryStateView            `json:"delivery_state,omitempty"`
 	ReviewProgress           *pipeline.ReviewProgressState          `json:"review_progress,omitempty"`
+	ReviewPending            *pipeline.ReviewPendingState           `json:"review_pending,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState                `json:"base_sync,omitempty"`
-	ExternalSync             *pipeline.ExternalSyncState            `json:"external_sync,omitempty"`
 	BaseUpdate               *pipeline.BaseUpdateState              `json:"base_update,omitempty"`
 	BranchSync               *pipeline.BranchSyncState              `json:"branch_sync,omitempty"`
 	BranchSyncAction         string                                 `json:"branch_sync_action,omitempty"`
@@ -95,9 +95,6 @@ type situationTask struct {
 	PRURL                    string                                 `json:"pr_url,omitempty"`
 	CILogs                   map[string]pipeline.CILogState         `json:"ci_logs,omitempty"`
 	ExternalReviewPending    []string                               `json:"external_review_pending,omitempty"`
-	ExternalReviewDecisions  []pipeline.ExternalReviewDecision      `json:"external_review_decisions,omitempty"`
-	ExternalReviewAmendments []pipeline.ExternalReviewAmendment     `json:"external_review_amendments,omitempty"`
-	DecisionResume           *pipeline.ExternalReviewDecisionResume `json:"decision_resume,omitempty"`
 	GuidanceSummary          *pipeline.GuidanceSummary              `json:"guidance_summary,omitempty"`
 	CostUSD                  float64                                `json:"cost_usd"`
 	LastEventAt              time.Time                              `json:"last_event_at,omitempty"`
@@ -108,6 +105,10 @@ type situationTask struct {
 	ControlQueuedAction      string                                 `json:"control_queued_action,omitempty"`
 	ControlQueuedOperationID string                                 `json:"control_queued_operation_id,omitempty"`
 	ControlQueuedPriority    int                                    `json:"control_queued_priority,omitempty"`
+	ExternalSync             *pipeline.ExternalSyncState            `json:"external_sync,omitempty"`
+	ExternalReviewDecisions  []pipeline.ExternalReviewDecision      `json:"external_review_decisions,omitempty"`
+	ExternalReviewAmendments []pipeline.ExternalReviewAmendment     `json:"external_review_amendments,omitempty"`
+	DecisionResume           *pipeline.ExternalReviewDecisionResume `json:"decision_resume,omitempty"`
 }
 
 func (s *Server) toolSituation() (any, *rpcError) {
@@ -370,6 +371,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 				progress.Blockers = append([]string(nil), run.ReviewProgress.Blockers...)
 				result.ReviewProgress = &progress
 			}
+			if run.ReviewPending != nil && len(run.ReviewPending.Blockers) > 0 {
+				result.ReviewPending = run.ReviewPending
+			}
 			if result.BaseUpdate == nil {
 				result.BaseUpdate = run.BaseUpdate
 			}
@@ -486,6 +490,11 @@ func pausedReason(cfg *config.Config, run *pipeline.RunState) string {
 	marker := filepath.Join(cfg.DataDir(), "runs", run.ID, pipeline.PauseMarker)
 	if _, err := os.Stat(marker); err == nil {
 		return "pausa manual solicitada"
+	}
+	if run.ReviewPending != nil && len(run.ReviewPending.Blockers) > 0 {
+		if summary := pipeline.ReviewPendingSummary(run); strings.TrimSpace(summary) != "" {
+			return summary
+		}
 	}
 	if gate := escalatedGate(run); gate != "" {
 		if gate == "size" {

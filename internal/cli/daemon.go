@@ -206,6 +206,9 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			run := runner.New(cfg, store, p)
+			run.SetPausedDependencyGuard(func(record state.TaskRecord) bool {
+				return control.PreservePausedDependencyBlocked(cfg, record)
+			})
 			drain, ctx := newDrainState(resolvedDrainTimeout)
 			defer drain.Close()
 
@@ -508,6 +511,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: recuperação de base: %v\n", recoverErr)
 				} else if recovered > 0 {
 					fmt.Fprintf(logOut, "[daemon] %d recuperação(ões) de base enfileirada(s)\n", recovered)
+				}
+				if resumed, resumeErr := control.EnqueueDependencyResumeRecoveries(ctx, cfg, store, ops); resumeErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: auto-retomada por dependências: %v\n", resumeErr)
+				} else if resumed > 0 {
+					fmt.Fprintf(logOut, "[daemon] %d auto-retomada(s) por dependências enfileirada(s)\n", resumed)
 				}
 				if propagated, stackErr := control.EnqueueStackPropagations(ctx, cfg, store, ops); stackErr != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: propagação de pilha: %v\n", stackErr)

@@ -150,3 +150,17 @@ func truncateReason(value string, max int) string {
 	}
 	return strings.TrimSpace(value[:max-3]) + "..."
 }
+
+// restoreDeliveryStatusSilent desfaz uma transição transitória (remediating)
+// sem emitir delivery.status; usado no rollback de rodada interrompida por
+// pausa e no início de rodada que falhou antes do engine.
+func (p *Pipeline) restoreDeliveryStatusSilent(run *RunState, previous string) {
+	if run == nil || run.Delivery == nil {
+		return
+	}
+	if run.Delivery.Status == previous {
+		return
+	}
+	run.Delivery.Status = previous
+	p.save(run, p.runDir(run))
+}

@@ -49,11 +49,27 @@ case "$1 $2" in
     exit 0
     ;;
   "api repos"*)
-    if [ -f "$GH_FIXTURES/api-error" ]; then
-      cat "$GH_FIXTURES/api-error" >&2
-      exit 1
-    fi
-    cat "$GH_FIXTURES/jobs.json"
+    case "$2" in
+      */actions/jobs/*/logs)
+        if [ -f "$GH_FIXTURES/job-log-error" ]; then
+          cat "$GH_FIXTURES/job-log-error" >&2
+          exit 1
+        fi
+        if [ -f "$GH_FIXTURES/job-log.txt" ]; then
+          cat "$GH_FIXTURES/job-log.txt"
+          exit 0
+        fi
+        echo "HTTP 404: Not Found" >&2
+        exit 1
+        ;;
+      *)
+        if [ -f "$GH_FIXTURES/api-error" ]; then
+          cat "$GH_FIXTURES/api-error" >&2
+          exit 1
+        fi
+        cat "$GH_FIXTURES/jobs.json"
+        ;;
+    esac
     ;;
   *)
     exit 0
@@ -178,6 +194,9 @@ func TestRerunCIFailureUsesRunIDFromParse(t *testing.T) {
 func TestRemediateCIFailureInProgressDoesNotBlockOrCountRound(t *testing.T) {
 	_, fixtures, p, run := setupCIFixEnv(t)
 	if err := os.WriteFile(filepath.Join(fixtures, "log-error"), []byte("run 123 is still in progress\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixtures, "job-log-error"), []byte("HTTP 500: Internal Server Error\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	check := prCheck{Name: "verify", DetailsURL: "https://github.com/o/r/actions/runs/123/job/456"}

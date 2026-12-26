@@ -1,9 +1,12 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestReviewStageLabel(t *testing.T) {
@@ -272,5 +275,189 @@ func TestReviewProgressLegacyRunResumesAndRecordsParts(t *testing.T) {
 	if loaded.ReviewProgress == nil || loaded.ReviewProgress.Round != 1 || loaded.ReviewProgress.Step != ReviewStepReview ||
 		loaded.ReviewProgress.Part != 0 || loaded.ReviewProgress.Total != 0 {
 		t.Fatalf("progresso final legado = %+v", loaded.ReviewProgress)
+	}
+}
+
+func TestReviewProgressLegacyFlagsNormalizationAndPersistence(t *testing.T) {
+	var legacy RunState
+	if err := json.Unmarshal([]byte(`{"id":"run-progress-legacy","status":"paused","review_progress":{"round":1,"step":"review"}}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	normalized := normalizedReviewProgress(&legacy)
+	if normalized.PostEvidence || normalized.AwaitingEvidence || len(normalized.CorrectionInputs) != 0 {
+		t.Fatalf("flags legadas deveriam normalizar para false/vazio: %+v", normalized)
+	}
+	if normalized.Round != 1 || normalized.Step != ReviewStepReview {
+		t.Fatalf("progresso legado normalizado = %+v", normalized)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		progress *ReviewProgressState
+	}{
+		{"step vazio", &ReviewProgressState{Round: 1, PostEvidence: true, AwaitingEvidence: true, CorrectionInputs: []string{"BLOCKING: a"}}},
+		{"step inválido", &ReviewProgressState{Round: 2, Step: "outro", PostEvidence: true, AwaitingEvidence: true, CorrectionInputs: []string{"BLOCKING: b"}}},
+		{"parte sem total", &ReviewProgressState{Round: 0, Step: ReviewStepReview, Part: 2, PostEvidence: true, AwaitingEvidence: true, CorrectionInputs: []string{"BLOCKING: c"}}},
+		{"correct sem rodada", &ReviewProgressState{Round: 0, Step: ReviewStepCorrect, PostEvidence: true, AwaitingEvidence: true, CorrectionInputs: []string{"BLOCKING: d"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeReviewProgressState(tc.progress)
+			if !got.PostEvidence || !got.AwaitingEvidence {
+				t.Fatalf("flags perdidas na normalização: %+v", got)
+			}
+			if len(got.CorrectionInputs) != 1 || got.CorrectionInputs[0] != tc.progress.CorrectionInputs[0] {
+				t.Fatalf("CorrectionInputs perdidos na normalização: %+v", got)
+			}
+		})
+	}
+
+	p, cfg, run, _ := reviewResumeFixture(t, "run-progress-flags", 10000, 2, "", "")
+	run.ReviewProgress = &ReviewProgressState{
+		Round:            1,
+		Step:             ReviewStepReview,
+		Part:             1,
+		Total:            3,
+		Blockers:         []string{"BLOCKING: a"},
+		PostEvidence:     true,
+		AwaitingEvidence: true,
+		CorrectionInputs: []string{"BLOCKING: a"},
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	p.persistReviewProgress(run, nil, 1, ReviewStepReview, 2, 3, []string{"BLOCKING: a"})
+	if run.ReviewProgress == nil || !run.ReviewProgress.PostEvidence || !run.ReviewProgress.AwaitingEvidence {
+		t.Fatalf("persistReviewProgress apagou flags: %+v", run.ReviewProgress)
+	}
+	if len(run.ReviewProgress.CorrectionInputs) != 1 || run.ReviewProgress.CorrectionInputs[0] != "BLOCKING: a" {
+		t.Fatalf("persistReviewProgress apagou CorrectionInputs: %+v", run.ReviewProgress)
+	}
+	if run.ReviewProgress.Part != 2 || run.ReviewProgress.Total != 3 || run.ReviewProgress.Round != 1 {
+		t.Fatalf("persistReviewProgress perdeu rodada/parte: %+v", run.ReviewProgress)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ReviewProgress == nil || !loaded.ReviewProgress.PostEvidence || !loaded.ReviewProgress.AwaitingEvidence ||
+		len(loaded.ReviewProgress.Blockers) != 1 || loaded.ReviewProgress.Part != 2 || loaded.ReviewProgress.Total != 3 {
+		t.Fatalf("flags não sobreviveram ao run.json: %+v", loaded.ReviewProgress)
+	}
+}
+
+func TestReviewProgressLegacyPausedRunWithoutReviewPendingResumes(t *testing.T) {
+	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
+printf 'APROVADO\n' > "$target"
+`
+	p, cfg, run, state := reviewResumeFixture(t, "run-progress-legacy-resume", 10000, 2, reviewTail, "")
+	writeTestFile(t, filepath.Join(run.Worktree, "file.txt"), "novo\n")
+	run.Status = "paused"
+	run.Stage = "review"
+	run.stage("review").Status = "gated"
+	run.stage("deliver").Status = "done"
+	run.ReviewProgress = &ReviewProgressState{Round: 1, Step: ReviewStepReview}
+	run.ReviewPending = nil
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ReviewPending != nil || loaded.ReviewProgress == nil || loaded.ReviewProgress.PostEvidence || loaded.ReviewProgress.AwaitingEvidence {
+		t.Fatalf("estado legado carregado inesperado: pending=%+v progress=%+v", loaded.ReviewPending, loaded.ReviewProgress)
+	}
+	if err := runReviewLoopOnce(t, p, loaded, loaded.stage("review")); err != nil {
+		t.Fatalf("retomada legada: %v", err)
+	}
+	if got := resetCounter(t, state, "review-count"); got != 1 {
+		t.Fatalf("review-count = %d; esperado 1", got)
+	}
+	after, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ReviewPending != nil {
+		t.Fatalf("retomada legada não deveria criar ReviewPending: %+v", after.ReviewPending)
+	}
+	if after.ReviewProgress == nil || after.ReviewProgress.Round != 1 || after.ReviewProgress.Step != ReviewStepReview ||
+		after.ReviewProgress.PostEvidence || after.ReviewProgress.AwaitingEvidence {
+		t.Fatalf("progresso final legado = %+v", after.ReviewProgress)
+	}
+	prompt := readReviewStateFile(t, state, "review-prompt-1.txt")
+	if !strings.Contains(prompt, "correction-round-1.md") {
+		t.Fatalf("retomada legada não continuou na rodada 1:\n%s", prompt)
+	}
+}
+
+func TestReviewPostEvidenceRunsAtMaxRoundAndPersistsFlagsAcrossResume(t *testing.T) {
+	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
+if [ "$n" -eq 1 ]; then
+  exit 1
+fi
+printf 'APROVADO\n' > "$target"
+`
+	p, cfg, run, state := reviewResumeFixture(t, "run-post-evidence-max-round", 10000, 1, reviewTail, "")
+	writeTestFile(t, filepath.Join(run.Worktree, "file.txt"), "novo\n")
+	diff, err := p.snapshotDiff(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	run.Status = "paused"
+	run.ReviewProgress = &ReviewProgressState{Round: 1, Step: ReviewStepReview}
+	run.ReviewPending = &ReviewPendingState{
+		Blockers: []ReviewPendingBlocker{{ID: "b1", Text: "BLOCKING: file.txt: acesso externo", Status: ReviewBlockerStatusEvidenceRecorded, Missing: "rode setup"}},
+		Evidence: []ReviewEvidenceRecord{{ID: "ev-1", BlockerIDs: []string{"b1"}, Author: "ana", RecordedAt: now, DiffHash: ReviewDiffHash(diff), Content: "dado", Bytes: 4}},
+	}
+	if err := SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ReviewProgress.Round != 1 || loaded.ReviewProgress.PostEvidence || loaded.ReviewProgress.AwaitingEvidence {
+		t.Fatalf("progresso legado inicial = %+v", loaded.ReviewProgress)
+	}
+
+	// Primeira passagem falha no engine depois de persistir PostEvidence=true.
+	if err := runReviewLoopOnce(t, p, loaded, loaded.stage("review")); err == nil {
+		t.Fatal("primeira passagem deveria falhar no engine")
+	}
+	pausedState, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pausedState.ReviewProgress == nil || pausedState.ReviewProgress.Round != 1 || !pausedState.ReviewProgress.PostEvidence {
+		t.Fatalf("PostEvidence deveria estar persistido após falha: %+v", pausedState.ReviewProgress)
+	}
+	if events := reviewEventsNamed(t, cfg, run.ID, "review.evidence.resumed"); len(events) != 1 {
+		t.Fatalf("review.evidence.resumed = %d; esperado 1: %+v", len(events), events)
+	}
+
+	// Retomada em round == max_review_rounds aprova sem incrementar round.
+	if err := runReviewLoopOnce(t, p, pausedState, pausedState.stage("review")); err != nil {
+		t.Fatalf("retomada pós-evidência no limite: %v", err)
+	}
+	if got := resetCounter(t, state, "review-count"); got != 2 {
+		t.Fatalf("review-count = %d; esperado 2", got)
+	}
+	after, err := LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ReviewProgress == nil || after.ReviewProgress.Round != 1 || after.ReviewProgress.PostEvidence || after.ReviewProgress.AwaitingEvidence {
+		t.Fatalf("progresso final pós-evidência = %+v", after.ReviewProgress)
+	}
+	if after.ReviewPending == nil || len(after.ReviewPending.Blockers) != 0 || len(after.ReviewPending.Evidence) != 1 || !after.ReviewPending.Evidence[0].Applied {
+		t.Fatalf("pendência final = %+v", after.ReviewPending)
+	}
+	if events := reviewEventsNamed(t, cfg, run.ID, "review.evidence.resumed"); len(events) != 1 {
+		t.Fatalf("retomada não deveria repetir review.evidence.resumed: %d", len(events))
+	}
+	prompt := readReviewStateFile(t, state, "review-prompt-2.txt")
+	if !strings.Contains(prompt, "EVIDENCIA ev-1") || !strings.Contains(prompt, "dado") {
+		t.Fatalf("prompt da retomada sem evidência:\n%s", prompt)
 	}
 }

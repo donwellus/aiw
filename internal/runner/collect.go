@@ -292,7 +292,7 @@ func (r *Runner) syncPausedDependency(task *source.Task, result dependency.Resul
 	if result.Blocked {
 		updated.BlockedBy = append([]string(nil), result.BlockedBy...)
 		updated.BlockedReason = result.Reason
-	} else {
+	} else if !r.preservePausedDependencyBlock(record) {
 		updated.BlockedBy = nil
 		updated.BlockedReason = ""
 	}
@@ -323,8 +323,10 @@ func (r *Runner) clearBlocked(task *source.Task) error {
 	if record.Status == "paused" {
 		updated := record
 		updated.DependsOn = source.NormalizeDependencies(task.DependsOn)
-		updated.BlockedBy = nil
-		updated.BlockedReason = ""
+		if !r.preservePausedDependencyBlock(record) {
+			updated.BlockedBy = nil
+			updated.BlockedReason = ""
+		}
 		if sameBlockedRecord(record, updated) {
 			return nil
 		}

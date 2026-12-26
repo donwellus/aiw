@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"text/template"
@@ -24,7 +25,6 @@ import (
 	hostgithub "github.com/donwellus/aiw/internal/host/github"
 	"github.com/donwellus/aiw/internal/jsonfile"
 	"github.com/donwellus/aiw/internal/netcheck"
-	"github.com/donwellus/aiw/internal/process"
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/sources"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -1556,7 +1556,7 @@ func (p *Pipeline) implement(ctx context.Context, run *RunState, trace telemetry
 }
 
 func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemetry.Trace, st *StageState, budget float64) (bool, error) {
-	ok, log, err := p.runTests(ctx, run, trace)
+	ok, log, failure, err := p.runValidation(ctx, run, trace)
 	if err != nil {
 		return false, err
 	}
@@ -1567,11 +1567,17 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 		}
 		attempts++
 		st.Rounds = attempts
-		appendEvent(p.runDir(run), "tests.retry", map[string]any{
+		eventName := "tests.retry"
+		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
+		if failure == "lint" {
+			eventName = "lint.retry"
+			feedback = "O lint local falhou após a implementação. Corrija os problemas:\n\n" +
+				truncateForPrompt(log, 30000) + "\n\nLog completo: .aiw-run/lint.log\n"
+		}
+		appendEvent(p.runDir(run), eventName, map[string]any{
 			"attempt": attempts,
 			"stage":   "implement",
 		})
-		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
 		if err := p.implement(ctx, run, trace, feedback, budget); err != nil {
 			if errors.Is(err, ErrPauseRequested) {
 				st.Rounds = attempts - 1
@@ -1581,7 +1587,7 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return false, err
 		}
-		ok, log, err = p.runTests(ctx, run, trace)
+		ok, log, failure, err = p.runValidation(ctx, run, trace)
 		if err != nil {
 			return false, err
 		}
@@ -1589,121 +1595,11 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 	return ok, nil
 }
 
-var (
-	testKillGrace = process.DefaultKillGrace
-	testWaitDelay = process.DefaultWaitDelay
-)
-
-func (p *Pipeline) runTests(ctx context.Context, run *RunState, trace telemetry.Trace) (bool, string, error) {
-	env, envEnabled, envErr := p.effectiveEnv(ctx)
-	if envErr != nil {
-		return false, "", envErr
-	}
-	span := trace.Span("stage.test", map[string]any{"commands": p.Cfg.TestCommands()})
-	var buf bytes.Buffer
-	ok := true
-	commands := p.Cfg.TestCommands()
-	if len(commands) == 0 {
-		buf.WriteString("nenhum comando de teste configurado em codebase.test_commands\n")
-	} else {
-		release, err := p.Limiter.Acquire(ctx, "test:"+filepath.Clean(run.Repo), p.Cfg.Workspace.MaxTestConcurrency)
-		if err != nil {
-			span.End(nil, err)
-			return false, "", err
-		}
-		defer release()
-		parkErr := p.withWorkArtifactsParked(run, func() error {
-			for _, command := range commands {
-				fmt.Fprintf(&buf, "$ %s\n", command)
-				timeout := p.Cfg.Defaults.Timeout.Std()
-				cctx := ctx
-				var cancel context.CancelFunc
-				if timeout > 0 {
-					cctx, cancel = context.WithTimeout(ctx, timeout)
-				}
-				cmd := exec.CommandContext(cctx, "/bin/sh", "-c", command)
-				cmd.Dir = run.Worktree
-				if envEnabled {
-					cmd.Env = env
-				}
-				cleanup := process.ConfigureCommand(cmd, testKillGrace, testWaitDelay)
-				out, err := cmd.CombinedOutput()
-				cleanup()
-				timedOut := err != nil && timeout > 0 && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-				if cancel != nil {
-					cancel()
-				}
-				buf.Write(out)
-				if err != nil {
-					ok = false
-					if timedOut {
-						fmt.Fprintf(&buf, "\n[falhou: timeout: prazo de %s excedido: %v]\n", timeout, err)
-					} else {
-						fmt.Fprintf(&buf, "\n[falhou: %v]\n", err)
-					}
-				} else {
-					buf.WriteString("\n[ok]\n")
-				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-			}
-			return nil
-		})
-		if parkErr != nil {
-			span.End(nil, parkErr)
-			return false, buf.String(), parkErr
-		}
-	}
-	log := buf.String()
-	p.writeWork(run, "test.log", log)
-	p.mirror(run)
-	span.End(map[string]any{"ok": ok}, nil)
-	appendEvent(p.runDir(run), "tests.result", map[string]any{"ok": ok})
-	return ok, log, nil
-}
-
 // testFailureFeedback monta o bloco de feedback com o log da última execução
 // vermelha, truncado no mesmo limite usado por ensureTests.
 func testFailureFeedback(log string) string {
 	return "Os testes falharam após a correção. Corrija os problemas:\n\n" +
 		truncateForPrompt(log, 30000)
-}
-
-// runTestsWithRetry executa os testes e, enquanto falharem e ainda houver
-// tentativa de teste para a rodada de correção, emite tests.retry e chama retry
-// com o log da falha. Retorna o último resultado; ok=false significa tentativas
-// esgotadas. Erros de runTests ou do callback são propagados sem conversão.
-func (p *Pipeline) runTestsWithRetry(
-	ctx context.Context,
-	run *RunState,
-	trace telemetry.Trace,
-	stage string,
-	round int,
-	retry func(failedLog string) error,
-) (bool, string, error) {
-	attempts := 0
-	for {
-		ok, log, err := p.runTests(ctx, run, trace)
-		if err != nil {
-			return false, "", err
-		}
-		if ok || attempts >= p.Cfg.Defaults.MaxTestRetries {
-			return ok, log, nil
-		}
-		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
-			return false, log, err
-		}
-		attempts++
-		appendEvent(p.runDir(run), "tests.retry", map[string]any{
-			"attempt": attempts,
-			"stage":   stage,
-			"round":   round,
-		})
-		if err := retry(log); err != nil {
-			return false, log, err
-		}
-	}
 }
 
 func (p *Pipeline) resolveReviewBlockers(run *RunState, round int, blocking []string) []string {
@@ -1726,6 +1622,98 @@ func (p *Pipeline) resolveReviewBlockers(run *RunState, round int, blocking []st
 	return parseBlocking(content)
 }
 
+func (p *Pipeline) readCorrectionContent(run *RunState, round int) string {
+	if round < 1 {
+		return ""
+	}
+	name := fmt.Sprintf("correction-round-%d.md", round)
+	content := p.readWork(run, name)
+	if strings.TrimSpace(content) == "" {
+		if data, err := os.ReadFile(filepath.Join(p.runDir(run), name)); err == nil {
+			content = string(data)
+		}
+	}
+	return content
+}
+
+func (p *Pipeline) writeReviewBlockers(run *RunState, items []string, summary string) {
+	var builder strings.Builder
+	builder.WriteString("# Revisão bloqueada\n\n")
+	for _, item := range items {
+		fmt.Fprintf(&builder, "- %s\n", item)
+	}
+	if strings.TrimSpace(summary) != "" {
+		builder.WriteString("\n" + strings.TrimSpace(summary) + "\n")
+	}
+	pending := normalizedReviewPending(run)
+	if pending != nil && len(pending.Blockers) > 0 {
+		builder.WriteString("\n## Pendências humanas\n\n")
+		for _, blocker := range pending.Blockers {
+			fmt.Fprintf(&builder, "- %s [%s] %s\n", blocker.ID, reviewBlockerStatusLabel(blocker.Status), blocker.Text)
+			if strings.TrimSpace(blocker.Missing) != "" {
+				fmt.Fprintf(&builder, "  - falta: %s\n", strings.TrimSpace(blocker.Missing))
+			}
+			if strings.TrimSpace(blocker.SuggestedCommand) != "" {
+				fmt.Fprintf(&builder, "  - comando sugerido: %s\n", strings.TrimSpace(blocker.SuggestedCommand))
+			}
+			if len(blocker.Parts) > 0 {
+				parts := sortedUniqueInts(blocker.Parts)
+				partsText := make([]string, 0, len(parts))
+				for _, part := range parts {
+					partsText = append(partsText, fmt.Sprintf("%d", part))
+				}
+				fmt.Fprintf(&builder, "  - partes: %s\n", strings.Join(partsText, ", "))
+			}
+			fmt.Fprintf(&builder, "  - registre a evidência com: aiw evidence %s --blocker %s --text \"<resposta ou dado que falta>\"\n", run.ID, blocker.ID)
+		}
+		for _, record := range pending.Evidence {
+			status := "não aplicada"
+			if record.Applied {
+				status = "aplicada"
+			}
+			fmt.Fprintf(&builder, "- evidência %s [%s] autor=%s registrada_em=%s bytes=%d diff_hash=%s\n",
+				record.ID, status, record.Author, record.RecordedAt.UTC().Format(time.RFC3339Nano), record.Bytes, record.DiffHash)
+		}
+	}
+	builder.WriteString("\nRevise os blockers, ajuste o código ou use um target de refine se a spec/plano precisarem mudar.\n")
+	p.writeWork(run, "review-blockers.md", builder.String())
+}
+
+func emitReviewPendingHuman(runDir string, pending *ReviewPendingState, round int) {
+	if pending == nil || len(pending.Blockers) == 0 {
+		return
+	}
+	blockers := make([]map[string]any, 0, len(pending.Blockers))
+	for _, blocker := range pending.Blockers {
+		entry := map[string]any{
+			"id":                blocker.ID,
+			"text":              blocker.Text,
+			"missing":           blocker.Missing,
+			"suggested_command": blocker.SuggestedCommand,
+			"parts":             append([]int(nil), blocker.Parts...),
+			"from_round":        blocker.FromRound,
+			"status":            blocker.Status,
+			"round":             round,
+			"reason":            "needs_clarification",
+			"motivo":            "needs_clarification",
+		}
+		blockers = append(blockers, entry)
+	}
+	meta := map[string]any{
+		"round":    round,
+		"blockers": blockers,
+	}
+	if len(blockers) == 1 {
+		for key, value := range blockers[0] {
+			if key == "round" {
+				continue
+			}
+			meta[key] = value
+		}
+	}
+	appendEvent(runDir, "review.pending_human", meta)
+}
+
 func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetry.Trace, st *StageState, budget float64) error {
 	testLog := p.readWork(run, "test.log")
 	diff, err := p.snapshotDiff(run)
@@ -1744,49 +1732,161 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 	if st != nil {
 		st.Rounds = round
 	}
-
-	writeBlockers := func(items []string) {
-		var builder strings.Builder
-		builder.WriteString("# Revisão bloqueada\n\n")
-		for _, item := range items {
-			fmt.Fprintf(&builder, "- %s\n", item)
-		}
-		builder.WriteString("\nRevise os blockers, ajuste o código ou use um target de refine se a spec/plano precisarem mudar.\n")
-		p.writeWork(run, "review-blockers.md", builder.String())
+	var correctionInputs []string
+	if len(progress.CorrectionInputs) > 0 {
+		correctionInputs = append([]string(nil), progress.CorrectionInputs...)
 	}
 
 	for {
 		switch step {
 		case ReviewStepReview:
-			p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
+			progress = normalizedReviewProgress(run)
+			prevPending := cloneReviewPending(run.ReviewPending)
+			// Retomada sem evidência nova: não chama engine e pede a ação humana.
+			if progress.AwaitingEvidence && len(blocking) == 0 && !hasRecordedEvidence(run) {
+				items := pendingBlockerTexts(run)
+				summary := ReviewPendingSummary(run)
+				p.writeReviewBlockers(run, items, summary)
+				p.persistReviewProgressState(run, st, ReviewProgressState{
+					Round:            round,
+					Step:             ReviewStepReview,
+					AwaitingEvidence: true,
+					CorrectionInputs: append([]string(nil), correctionInputs...),
+				})
+				p.mirror(run)
+				return fmt.Errorf("%w: %s", ErrPaused, summary)
+			}
+			postBefore := progress.PostEvidence
+			candidates := pendingEvidenceCandidates(run)
+			currentDiffHash := ReviewDiffHash(p.readWork(run, "diff.patch"))
+			postNow := postBefore || len(candidates) > 0
+			p.persistReviewProgressState(run, st, ReviewProgressState{
+				Round:            round,
+				Step:             ReviewStepReview,
+				PostEvidence:     postNow,
+				CorrectionInputs: append([]string(nil), correctionInputs...),
+			})
+			if postNow && !postBefore {
+				blockersByID := pendingBlockersByID(run)
+				parts := reviewEvidenceAffectedParts(candidates, blockersByID)
+				appendEvent(p.runDir(run), "review.evidence.resumed", map[string]any{
+					"round":              round,
+					"evidence_ids":       reviewEvidenceIDs(candidates),
+					"blocker_ids":        reviewEvidenceBlockerIDs(candidates, blockersByID),
+					"parts":              parts,
+					"stale":              len(reviewEvidenceStaleIDs(candidates, currentDiffHash)) > 0,
+					"stale_evidence_ids": reviewEvidenceStaleIDs(candidates, currentDiffHash),
+				})
+			}
 			blocking = nil
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
-			review, err := p.runReview(ctx, run, trace, testLog, round, budget)
+			// Guarda o estado revisado anterior para desfazer a persistência
+			// quando a revisão em modo diferença pausar por pendência humana:
+			// a retomada pós-evidência no mesmo round precisa reconstruir a
+			// mesma diferença/partição para reaproveitar os checkpoints.
+			prevReviewState, _ := p.loadReviewState(ctx, run)
+			result, err := p.runReviewStructured(ctx, run, trace, testLog, round, budget)
 			if err != nil {
 				return err
 			}
-			blocking = parseBlocking(review)
+			blocking = result.Blockers
 			if len(blocking) == 0 {
-				p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
+				next, _, _, changed := updateReviewPending(run, prevPending, nil, nil, nil, round, result.AppliedEvidenceIDs)
+				run.ReviewPending = next
+				if changed && prevPending != nil && len(prevPending.Blockers) > 0 {
+					appendEvent(p.runDir(run), "review.pending_human", map[string]any{
+						"round":    round,
+						"blockers": []map[string]any{},
+					})
+				}
+				p.persistReviewProgressState(run, st, ReviewProgressState{Round: round, Step: ReviewStepReview})
 				return nil
 			}
-			if round >= maxRounds {
-				writeBlockers(blocking)
-				p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, blocking)
+			var outcomes []*CorrectionOutcome
+			if round >= 1 {
+				if correction := p.readCorrectionContent(run, round); strings.TrimSpace(correction) != "" {
+					inputs := append([]string(nil), correctionInputs...)
+					if len(inputs) == 0 {
+						inputs = p.resolveReviewBlockers(run, round, nil)
+					}
+					if len(inputs) == 0 {
+						inputs = append([]string(nil), blocking...)
+					}
+					resolved := resolveCorrectionOutcomes(inputs, correction)
+					outcomes = mapCorrectionOutcomes(inputs, resolved, blocking)
+				}
+			}
+			next, human, fixable, changed := updateReviewPending(run, prevPending, blocking, result.PartsByBlocker, outcomes, round, result.AppliedEvidenceIDs)
+			run.ReviewPending = next
+			if next != nil {
+				p.save(run, p.runDir(run))
+			}
+			if changed && (next != nil || (prevPending != nil && len(prevPending.Blockers) > 0)) {
+				if next != nil && len(next.Blockers) > 0 {
+					emitReviewPendingHuman(p.runDir(run), next, round)
+				} else if prevPending != nil && len(prevPending.Blockers) > 0 {
+					appendEvent(p.runDir(run), "review.pending_human", map[string]any{
+						"round":    round,
+						"blockers": []map[string]any{},
+					})
+				}
+			}
+			if len(fixable) == 0 && len(human) > 0 {
+				if result.Mode == ReviewModeDifference && prevReviewState != nil {
+					p.persistReviewState(run, *prevReviewState)
+				}
+				summary := ReviewPendingSummary(run)
+				p.writeReviewBlockers(run, blocking, summary)
+				p.persistReviewProgressState(run, st, ReviewProgressState{
+					Round:            round,
+					Step:             ReviewStepReview,
+					AwaitingEvidence: true,
+					CorrectionInputs: append([]string(nil), correctionInputs...),
+				})
+				p.mirror(run)
+				return fmt.Errorf("%w: %s", ErrPaused, summary)
+			}
+			if len(human) > 0 {
+				// Fluxo misto: a correção continua apenas com os corrigíveis,
+				// mas a pendência humana permanece visível em
+				// review-blockers.md junto dos bloqueios já exibidos.
+				p.writeReviewBlockers(run, blocking, "")
+				p.mirror(run)
+			}
+			fixableTexts := make([]string, 0, len(fixable))
+			for _, ref := range fixable {
+				fixableTexts = append(fixableTexts, ref.Text)
+			}
+			if round >= maxRounds && !postNow {
+				p.writeReviewBlockers(run, blocking, "")
+				p.persistReviewProgressState(run, st, ReviewProgressState{
+					Round:            round,
+					Step:             ReviewStepReview,
+					Blockers:         blocking,
+					CorrectionInputs: append([]string(nil), correctionInputs...),
+				})
 				p.mirror(run)
 				return fmt.Errorf("%w: revisão ainda com %d bloqueio(s) após %d rodada(s)", ErrPaused, len(blocking), round)
 			}
 			round++
 			step = ReviewStepCorrect
+			blocking = fixableTexts
+			correctionInputs = append([]string(nil), fixableTexts...)
 			if st != nil {
 				st.Rounds = round
 			}
 			appendEvent(p.runDir(run), "review.blocking", map[string]any{"round": round, "blocking": blocking})
-			p.persistReviewProgress(run, st, round, step, 0, 0, blocking)
+			p.persistReviewProgressState(run, st, ReviewProgressState{
+				Round:            round,
+				Step:             step,
+				Blockers:         blocking,
+				CorrectionInputs: append([]string(nil), correctionInputs...),
+			})
 		case ReviewStepCorrect:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
+			correctionInputs = append([]string(nil), blocking...)
 			p.persistReviewProgress(run, st, round, ReviewStepCorrect, 0, 0, blocking)
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
@@ -1798,12 +1898,13 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			p.persistReviewProgress(run, st, round, step, 0, 0, blocking)
 		case ReviewStepTests:
 			blocking = p.resolveReviewBlockers(run, round, blocking)
+			correctionInputs = append([]string(nil), blocking...)
 			p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 			if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 				return err
 			}
-			ok, log, err := p.runTestsWithRetry(ctx, run, trace, "correct", round, func(failedLog string) error {
-				feedback := strings.Join(blocking, "\n") + "\n\n" + testFailureFeedback(failedLog)
+			ok, log, failure, err := p.runValidationWithRetry(ctx, run, trace, "correct", round, func(kind, failedLog string) error {
+				feedback := formatCorrectionFeedback(blocking) + "\n\n" + validationFailureFeedback(kind, failedLog)
 				if err := p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), round, budget); err != nil {
 					return err
 				}
@@ -1814,12 +1915,21 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 			}
 			if !ok {
 				message := "testes falharam após a correção da revisão"
-				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## Testes\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+				section := "Testes"
+				if failure == "lint" {
+					message = "lint falhou após a correção da revisão"
+					section = "Lint"
+				}
+				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## "+section+"\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
 				p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: %s", ErrPaused, message)
 			}
-			p.persistReviewProgress(run, st, round, ReviewStepReview, 0, 0, nil)
+			p.persistReviewProgressState(run, st, ReviewProgressState{
+				Round:            round,
+				Step:             ReviewStepReview,
+				CorrectionInputs: append([]string(nil), correctionInputs...),
+			})
 			blocking = nil
 			if _, err := p.snapshotDiff(run); err != nil {
 				return err
@@ -1833,7 +1943,7 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 }
 
 func (p *Pipeline) correct(ctx context.Context, run *RunState, trace telemetry.Trace, blocking []string, round int, budget float64) error {
-	return p.correctWithFeedback(ctx, run, trace, strings.Join(blocking, "\n"), len(blocking), round, budget)
+	return p.correctWithFeedback(ctx, run, trace, formatCorrectionFeedback(blocking), len(blocking), round, budget)
 }
 
 func (p *Pipeline) correctWithFeedback(ctx context.Context, run *RunState, trace telemetry.Trace, feedback string, blockingCount, round int, budget float64) error {
@@ -1874,8 +1984,27 @@ func reviewPartResult(content string) (string, int) {
 	return "blocked", len(blockers)
 }
 
+type reviewRunResult struct {
+	Content            string
+	Blockers           []string
+	PartsByBlocker     map[string][]int
+	AppliedEvidenceIDs []string
+	Mode               string
+}
+
 func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry.Trace, testLog string, round int, budget float64) (string, error) {
+	result, err := p.runReviewStructured(ctx, run, trace, testLog, round, budget)
+	if err != nil {
+		return "", err
+	}
+	return result.Content, nil
+}
+
+func (p *Pipeline) runReviewStructured(ctx context.Context, run *RunState, trace telemetry.Trace, testLog string, round int, budget float64) (reviewRunResult, error) {
 	diff := p.readWork(run, "diff.patch")
+	currentDiffHash := ReviewDiffHash(diff)
+	blockersByID := pendingBlockersByID(run)
+	evidenceCandidates := pendingEvidenceCandidates(run)
 	limit := p.Cfg.Defaults.ReviewMaxDiffBytesValue()
 	files := sortDiffFiles(parseDiffFiles(diff))
 	engineName, model := p.engineFor(run, "review")
@@ -1883,7 +2012,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	currentTree, err := wt.ContentTree(ctx)
 	if err != nil {
-		return "", err
+		return reviewRunResult{}, err
 	}
 	decision := p.decideReviewMode(ctx, run, round, currentTree)
 	p.emitReviewModeEvent(run, round, decision)
@@ -1897,7 +2026,29 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	}
 
 	if decision.Mode == ReviewModeDifference {
-		return p.runReviewDifference(ctx, run, trace, round, limit, diff, files, currentTree, decision, previousReview, testLog, engineName, model, budget)
+		result, err := p.runReviewDifference(ctx, run, trace, round, limit, diff, files, currentTree, decision, previousReview, testLog, engineName, model, budget, currentDiffHash, blockersByID, evidenceCandidates)
+		result.Mode = decision.Mode
+		return result, err
+	}
+
+	appliedSet := map[string]bool{}
+	addApplied := func(records []ReviewEvidenceRecord) {
+		for _, record := range records {
+			if record.ID != "" {
+				appliedSet[record.ID] = true
+			}
+		}
+	}
+	appliedIDs := func() []string {
+		if len(appliedSet) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(appliedSet))
+		for id := range appliedSet {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		return ids
 	}
 
 	if len(diff) <= limit {
@@ -1910,21 +2061,23 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		data := baseData()
 		data.Diff = diff
 		data.DiffOmitted = false
+		addApplied(evidenceCandidates)
+		applyReviewEvidenceToData(&data, evidenceCandidates, blockersByID, currentDiffHash)
 		prompt, err := p.renderPrompt(run, "review", data)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		if err := p.removeReviewArtifact(run, "review.md"); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.writeWork(run, "review.output.md", res.Output+"\n")
 		engineContent, err := p.finalizeReviewArtifact(run, "review.md", res.Output, engineName)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		var coverage string
 		if len(files) == 0 {
@@ -1937,7 +2090,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 			coverage, err = renderCoverageTable(files, []reviewPart{{Number: 1, Files: paths}})
 		}
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		final := assembleReviewFinal(engineContent, coverage)
 		p.writeWork(run, "review.md", final)
@@ -1952,12 +2105,17 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 			"blockers": blockers,
 		})
 		persistReview()
-		return final, nil
+		return reviewRunResult{
+			Content:            final,
+			Blockers:           parseBlocking(final),
+			AppliedEvidenceIDs: appliedIDs(),
+			Mode:               decision.Mode,
+		}, nil
 	}
 
 	parts := partitionReviewParts(files, limit)
 	if len(files) == 0 || len(parts) == 0 {
-		return "", errors.New("diff acima do limite sem seções de arquivo parseáveis para revisão por partes")
+		return reviewRunResult{}, errors.New("diff acima do limite sem seções de arquivo parseáveis para revisão por partes")
 	}
 	total := len(parts)
 	index := formatDiffIndex(files)
@@ -1968,7 +2126,10 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
 		hash := reviewPartDigest(rawByPath, filesSorted, ReviewModeComplete, "")
-		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
+		recordsForPart := reviewEvidenceForPart(evidenceCandidates, blockersByID, part.Number, total)
+		evidenceDigest := reviewEvidenceDigest(recordsForPart, currentDiffHash)
+		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash, evidenceDigest); ok {
+			addApplied(recordsForPart)
 			p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
 			appendEvent(p.runDir(run), "review.part.started", map[string]any{
 				"round": round,
@@ -1976,13 +2137,17 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 				"total": total,
 			})
 			p.writeWork(run, partName, content)
-			appendEvent(p.runDir(run), "review.part.reused", map[string]any{
+			reusedMeta := map[string]any{
 				"round": round,
 				"part":  part.Number,
 				"total": total,
 				"files": append([]string(nil), filesSorted...),
 				"hash":  hash,
-			})
+			}
+			if evidenceDigest != "" {
+				reusedMeta["evidence_digest"] = evidenceDigest
+			}
+			appendEvent(p.runDir(run), "review.part.reused", reusedMeta)
 			partContents = append(partContents, content)
 			p.mirror(run)
 			result, blockers := reviewPartResult(content)
@@ -1996,7 +2161,7 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 			continue
 		}
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
 		appendEvent(p.runDir(run), "review.part.started", map[string]any{
@@ -2012,23 +2177,25 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 		data.ReviewPartTotal = total
 		data.ReviewPartFiles = append([]string(nil), part.Files...)
 		data.ReviewPath = p.workArtifact(run, partName)
+		addApplied(recordsForPart)
+		applyReviewEvidenceToData(&data, recordsForPart, blockersByID, currentDiffHash)
 		prompt, err := p.renderPrompt(run, "review", data)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		if err := p.removeReviewArtifact(run, partName); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.writeWork(run, fmt.Sprintf("review-part-%d.output.md", part.Number), res.Output+"\n")
 		content, err := p.finalizeReviewArtifact(run, partName, res.Output, engineName)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
-		putReviewCheckpoint(&store, round, filesSorted, hash, content)
+		putReviewCheckpoint(&store, round, filesSorted, hash, evidenceDigest, content)
 		if err := p.saveReviewCheckpoints(run, store); err != nil && p.Log != nil {
 			p.Log.Warn("falha ao gravar checkpoints de revisão", "error", err)
 		}
@@ -2048,21 +2215,27 @@ func (p *Pipeline) runReview(ctx context.Context, run *RunState, trace telemetry
 	for i, content := range partContents {
 		partBlockers = append(partBlockers, reviewPartBlockers{Part: parts[i].Number, Items: parseBlocking(content)})
 	}
-	blockers := groupReviewBlockers(partBlockers)
+	blockers, partsByBlocker := groupReviewBlockersWithParts(partBlockers)
 	baseBody := "APROVADO"
 	if len(blockers) > 0 {
 		baseBody = strings.Join(blockers, "\n")
 	}
 	coverage, err := renderCoverageTable(files, parts)
 	if err != nil {
-		return "", err
+		return reviewRunResult{}, err
 	}
 	final := assembleReviewFinal(baseBody, coverage)
 	p.writeWork(run, "review.md", final)
 	p.writeWork(run, fmt.Sprintf("review-round-%d.md", round), final)
 	p.mirror(run)
 	persistReview()
-	return final, nil
+	return reviewRunResult{
+		Content:            final,
+		Blockers:           blockers,
+		PartsByBlocker:     partsByBlocker,
+		AppliedEvidenceIDs: appliedIDs(),
+		Mode:               decision.Mode,
+	}, nil
 }
 
 func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.Trace, opts Options, budget float64) error {
@@ -2130,6 +2303,26 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 	}
 
 	needsNewPR := p.deliveryModeOf(run) == DeliveryModePR && !p.prExists(run)
+	if len(p.Cfg.LintCommands()) > 0 && (changed || needsNewPR) {
+		if err := p.validateBeforeDelivery(ctx, run, trace, budget); err != nil {
+			span.End(nil, err)
+			return err
+		}
+		changed, err = wt.Changed(ctx)
+		if err != nil {
+			span.End(nil, err)
+			return err
+		}
+		diff, err = p.snapshotDiff(run)
+		if err != nil {
+			span.End(nil, err)
+			return err
+		}
+		if err := p.checkDeliverySize(run, diff); err != nil {
+			span.End(nil, err)
+			return err
+		}
+	}
 	meta, err := p.resolveDeliveryMetadata(ctx, run, trace, budget, changed, needsNewPR)
 	if err != nil {
 		span.End(nil, err)
@@ -2265,6 +2458,11 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
 		return externalDecisionPendingError()
 	}
+	if resume {
+		// Retomada humana recomeça o orçamento de tentativas transitórias
+		// do log de CI.
+		p.resetCILogWaits(run)
+	}
 	if StackMergeLocked(run) {
 		reason := stackMergeBlockedReason(run)
 		return fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
@@ -2312,6 +2510,7 @@ retry:
 		if err != nil {
 			return err
 		}
+		p.pruneCILogWaits(run, status)
 		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
 			p.recordPRClosed(ctx, run, status)
 			return fmt.Errorf("%w: entrega bloqueada: PR está CLOSED", ErrDeliveryPending)
@@ -2411,22 +2610,6 @@ retry:
 			if previous != nil {
 				previousRound = previous.Round
 			}
-			checkLabel := checkName(failures[0])
-			ciRound := 1
-			if run.CIFix != nil {
-				ciRound = run.CIFix.Rounds + 1
-			}
-			p.transitionDeliveryState(run, DeliveryTransition{
-				Status: DeliveryStatusWaitingCI,
-				Reason: "aguardando correção do check " + checkLabel,
-			})
-			p.transitionDeliveryState(run, DeliveryTransition{
-				Status:         DeliveryStatusRemediating,
-				Round:          ciRound,
-				Reason:         "corrigindo check " + checkLabel,
-				WorktreeInUse:  true,
-				WorktreeReason: "corrigindo check " + checkLabel,
-			})
 			fixed, transient, fixErr := p.remediateCIFailures(ctx, run, trace, wt, failures, budget, previousRound)
 			if fixErr != nil {
 				if errors.Is(fixErr, ErrPauseRequested) {
@@ -2490,11 +2673,14 @@ retry:
 						Reason:        "CI transitório; aguardando novo check",
 					})
 				}
-				if time.Now().After(deadline) {
-					reason := p.ciTimeoutReason(run, *transient)
-					return p.pauseCIFixKind(run, checkName(*transient), "timeout", reason, "")
+				// Backoff/limite persistidos por check: transitório mantém
+				// waiting_ci estável sem consumir rodada; esgotar pausa timeout.
+				wait, pauseErr := p.ciTransientWait(run, *transient, deadline)
+				if pauseErr != nil {
+					return pauseErr
 				}
-				if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+				p.setDeliveryStatus(run, "waiting_ci")
+				if err := p.waitPoll(ctx, p.runDir(run), wait); err != nil {
 					return err
 				}
 				continue
@@ -2519,6 +2705,16 @@ retry:
 			if strings.HasPrefix(reason, "check ") && strings.HasSuffix(reason, " falhou") {
 				name := strings.TrimSuffix(strings.TrimPrefix(reason, "check "), " falhou")
 				check, _ := findStatusCheck(status, name)
+				if blockedReason, blocked := p.ciLogWaitBlocked(run, check); blocked {
+					return fmt.Errorf("%w: %s", ErrDeliveryPending, blockedReason)
+				}
+				if wait, pending := p.ciLogWaitBackoffPending(run, check, time.Now()); pending {
+					p.setDeliveryStatus(run, "waiting_ci")
+					if err := p.waitPoll(ctx, p.runDir(run), wait); err != nil {
+						return err
+					}
+					continue
+				}
 				res, capErr := p.captureCIFailureLog(ctx, run, check)
 				switch {
 				case capErr == nil:
@@ -2526,15 +2722,17 @@ retry:
 				case netcheck.IsNetwork(capErr):
 					return capErr
 				case errors.Is(capErr, ci.ErrTransient):
+					p.recordCILogTransient(run, check)
 					p.transitionDeliveryState(run, DeliveryTransition{
 						Status: DeliveryStatusWaitingCI,
 						Reason: "CI transitório; aguardando novo check",
 					})
-					if time.Now().After(deadline) {
-						timeoutReason := p.ciTimeoutReason(run, check)
-						return p.pauseCIFixKind(run, name, "timeout", timeoutReason, "")
+					wait, pauseErr := p.ciTransientWait(run, check, deadline)
+					if pauseErr != nil {
+						return pauseErr
 					}
-					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+					p.setDeliveryStatus(run, "waiting_ci")
+					if err := p.waitPoll(ctx, p.runDir(run), wait); err != nil {
 						return err
 					}
 					continue

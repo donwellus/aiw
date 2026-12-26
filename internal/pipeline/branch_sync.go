@@ -340,6 +340,23 @@ func (p *Pipeline) syncNeedsDecision(run *RunState, manageDelivery bool, reason 
 	})
 }
 
+// syncValidationNeedsDecision classifica falhas de validação local (testes ou
+// lint) após sincronizar a branch como bloqueio que exige decisão humana.
+func syncValidationNeedsDecision(stage branchSyncStage, err error) (string, bool) {
+	if stage != branchSyncStageTests || err == nil {
+		return "", false
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "testes falharam após sincronizar a branch"):
+		return "testes falharam após sincronizar a base", true
+	case strings.Contains(msg, "lint local falhou após sincronizar a branch"):
+		return "lint local falhou após sincronizar a base", true
+	default:
+		return "", false
+	}
+}
+
 func syncConflictNeedsDecisionReason(err error) string {
 	message := ""
 	if err != nil {
@@ -704,12 +721,16 @@ func (p *Pipeline) mergeBaseFlow(ctx context.Context, run *RunState, wt *worktre
 	}
 	newHead = strings.TrimSpace(newHead)
 	if newHead != oldHead {
-		ok, log, testErr := p.runTests(ctx, run, trace)
+		ok, log, failure, testErr := p.runValidation(ctx, run, trace)
 		if testErr != nil {
 			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, testErr)
 		}
 		if !ok {
-			err := fmt.Errorf("testes falharam após sincronizar a branch\n%s", truncateForPrompt(log, 20000))
+			message := "testes falharam após sincronizar a branch"
+			if failure == "lint" {
+				message = "lint local falhou após sincronizar a branch"
+			}
+			err := fmt.Errorf("%s\n%s", message, truncateForPrompt(log, 20000))
 			return p.failMergedFlow(ctx, wt, run, oldHead, newHead, baseCommit, baseRef, preserveResolutionOnFailure, branchSyncStageTests, err)
 		}
 	}
@@ -881,8 +902,8 @@ func (p *Pipeline) failSyncBranchFlow(run *RunState, result *SyncBranchResult, b
 		Resolution:      flowErr.Resolution,
 		PreservationErr: flowErr.PreservationErr,
 	})
-	if flowErr.Stage == branchSyncStageTests && strings.Contains(err.Error(), "testes falharam após sincronizar a branch") {
-		p.syncNeedsDecision(run, manageDelivery, "testes falharam após sincronizar a base")
+	if reason, ok := syncValidationNeedsDecision(flowErr.Stage, err); ok {
+		p.syncNeedsDecision(run, manageDelivery, reason)
 	} else {
 		p.restoreSyncPreviousDelivery(run, previous, manageDelivery, syncFailureRestoreReason(flowErr.Stage, failureErr))
 	}
@@ -892,8 +913,8 @@ func (p *Pipeline) failSyncBranchFlow(run *RunState, result *SyncBranchResult, b
 func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *worktree.Worktree, result *SyncBranchResult, oldHead, baseCommit, baseRef string, opts SyncBranchOptions, trace telemetry.Trace, previous *DeliveryState, manageDelivery bool) (*SyncBranchResult, error) {
 	fail := func(oldHeadArg, newHeadArg, stage string, cause error) (*SyncBranchResult, error) {
 		res, failureErr := p.failSyncAfterReset(ctx, wt, run, result, oldHeadArg, newHeadArg, baseCommit, baseRef, stage, cause, false)
-		if stage == "tests" && strings.Contains(cause.Error(), "testes falharam após sincronizar a branch") {
-			p.syncNeedsDecision(run, manageDelivery, "testes falharam após sincronizar a base")
+		if reason, ok := syncValidationNeedsDecision(branchSyncStage(stage), cause); ok {
+			p.syncNeedsDecision(run, manageDelivery, reason)
 		} else {
 			p.restoreSyncPreviousDelivery(run, previous, manageDelivery, syncFailureRestoreReason(branchSyncStage(stage), failureErr))
 		}
@@ -920,12 +941,16 @@ func (p *Pipeline) syncBranchRebase(ctx context.Context, run *RunState, wt *work
 		return fail(oldHead, "", "head", err)
 	}
 	if newHead != oldHead {
-		ok, log, testErr := p.runTests(ctx, run, trace)
+		ok, log, failure, testErr := p.runValidation(ctx, run, trace)
 		if testErr != nil {
 			return fail(oldHead, newHead, "tests", testErr)
 		}
 		if !ok {
-			err := fmt.Errorf("testes falharam após sincronizar a branch\n%s", truncateForPrompt(log, 20000))
+			message := "testes falharam após sincronizar a branch"
+			if failure == "lint" {
+				message = "lint local falhou após sincronizar a branch"
+			}
+			err := fmt.Errorf("%s\n%s", message, truncateForPrompt(log, 20000))
 			return fail(oldHead, newHead, "tests", err)
 		}
 	}

@@ -62,6 +62,7 @@ func NewRoot() *cobra.Command {
 		newInstallCommand(opts),
 		newPRCommand(opts),
 		newApproveCommand(opts),
+		newEvidenceCommand(opts),
 		newResumeCommand(opts),
 		newReviewDecisionPreviewCommand(opts),
 		newReviewDecisionCommand(opts),

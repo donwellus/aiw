@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/donwellus/aiw/internal/source"
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -106,6 +107,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	if err != nil {
 		return prPassOutcome{}, err
 	}
+	p.pruneCILogWaits(run, status)
 	out := prPassOutcome{Status: status, AlreadyArmed: status.AutoMergeRequest != nil}
 
 	// Estados terminais do PR vencem o hold de needs_decision: a run precisa
@@ -304,27 +306,19 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	}
 
 	if failures := p.failedCIFixChecks(status); len(failures) > 0 {
+		if origin == passRequested {
+			// Retomada humana por resume/aiw merge recomeça o orçamento de
+			// tentativas transitórias do log.
+			p.resetCILogWaits(run)
+		}
+		// O status real de rodada (remediating) e o estado de espera
+		// waiting_ci são persistidos em remediateCIFailure antes de chamar a
+		// correção de CI; tentativa transitória não alterna o status.
 		previous := snapshotDeliveryState(run)
 		previousRound := 0
 		if previous != nil {
 			previousRound = previous.Round
 		}
-		checkLabel := checkName(failures[0])
-		ciRound := 1
-		if run.CIFix != nil {
-			ciRound = run.CIFix.Rounds + 1
-		}
-		p.transitionDeliveryState(run, DeliveryTransition{
-			Status: DeliveryStatusWaitingCI,
-			Reason: "aguardando correção do check " + checkLabel,
-		})
-		p.transitionDeliveryState(run, DeliveryTransition{
-			Status:         DeliveryStatusRemediating,
-			Round:          ciRound,
-			Reason:         "corrigindo check " + checkLabel,
-			WorktreeInUse:  true,
-			WorktreeReason: "corrigindo check " + checkLabel,
-		})
 		fixed, transient, err := p.remediateCIFailures(ctx, run, trace, wt, failures, budget, previousRound)
 		if err != nil {
 			if errors.Is(err, ErrPauseRequested) {
@@ -384,16 +378,14 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		}
 		if transient != nil {
 			p.clearCIFixTransientError(run)
-			if run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
-				p.transitionDeliveryState(run, DeliveryTransition{
-					Status:        DeliveryStatusWaitingCI,
-					Round:         previousRound,
-					RoundExplicit: true,
-					Reason:        "CI transitório; aguardando novo check",
-				})
+			wait, pauseErr := p.ciTransientWait(run, *transient, time.Time{})
+			if pauseErr != nil {
+				out.Result = DeliveryPollChecksFailed
+				out.Reason = strings.TrimSpace(pauseErr.Error())
+				return out, out.pendingError(pauseErr)
 			}
 			out.Result = DeliveryPollChecksPending
-			out.Reason = "CI transitório; nova passagem necessária"
+			out.Reason = fmt.Sprintf("CI transitório; nova tentativa em %s", wait.Round(time.Second))
 			return out, nil
 		}
 	}

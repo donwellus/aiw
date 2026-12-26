@@ -41,6 +41,10 @@ var deliveryFields = map[string]fieldKind{
 	"reviewers_count":              kindInt,
 }
 
+var codebaseFields = map[string]fieldKind{
+	"lint_commands": kindStringList,
+}
+
 var defaultsFields = map[string]fieldKind{
 	"workers":               kindInt,
 	"budget_usd":            kindNumber,
@@ -122,6 +126,11 @@ func resolveField(cfg *config.Config, path string) (fieldSpec, error) {
 	}
 	if len(parts) == 2 && parts[0] == "delivery" {
 		if kind, ok := deliveryFields[parts[1]]; ok {
+			return fieldSpec{path: trimmed, kind: kind}, nil
+		}
+	}
+	if len(parts) == 2 && parts[0] == "codebase" {
+		if kind, ok := codebaseFields[parts[1]]; ok {
 			return fieldSpec{path: trimmed, kind: kind}, nil
 		}
 	}

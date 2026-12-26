@@ -92,13 +92,13 @@ flowchart TB
 1. **requirements** → `spec.md` + validador automático (`spec-review.md`) + gate (no atalho `BOUNDED` de `intake.scope_mode: shortcut`, `spec.md` é derivado do intake sem engine/validador de spec)
 2. **architect** → `plan.md` + validador automático (`plan-review.md`) + gate
 3. **implement** → alterações no worktree isolado
-4. **test** → `test.log` com os comandos reais do projeto
+4. **test** → lint local opcional (`codebase.lint_commands` → `lint.log`) e `test.log` com os comandos reais do projeto, antes de commit/push/PR
 5. **review** → `review.md` com loop de correção (máx. 2)
 6. **deliver** → commit na branch da run (`aiw/<run-id>` ou `<tipo>/<run-id>` com `delivery.branch_prefix: type`); a entrega segue o modo resolvido (`delivery.mode: pr` abre PR via `gh`; `local` faz push git; `none` não entrega). Commit e título do PR vêm de `.aiw-run/pr.md` (quando tem precedência) ou `.aiw-run/pr.json`, seguindo a convenção do repositório e sem prefixo `aiw:`; sem metadado válido a entrega bloqueia.
 
 Artefatos ficam em `.aiw/runs/<run-id>/` e o estado em `run.json`; eventos em `events.jsonl`. O write-back move a tarefa para `done`/`failed` na fonte; `needs_input` mantém a tarefa no inbox.
 
-Durante `codebase.test_commands` em qualquer estágio, o diretório `.aiw-run/` é movido temporariamente para fora da worktree (para `<runs-dir>/<run-id>/.aiw-run.parked`, com marcador estável `.aiw-run.parked.json`) e restaurado ao fim, inclusive em falha, timeout, cancelamento ou queda (a restauração também ocorre no início de `resume` e `refine`). Os caminhos de artefatos usados pelos engines continuam sendo `<worktree>/.aiw-run/...`; nada muda no `.gitignore` ou na configuração de lint do projeto. Todos os arquivos JSON gravados pelo aiw terminam com quebra de linha `\n`.
+Durante `codebase.test_commands` e `codebase.lint_commands` em qualquer estágio, o diretório `.aiw-run/` é movido temporariamente para fora da worktree (para `<runs-dir>/<run-id>/.aiw-run.parked`, com marcador estável `.aiw-run.parked.json`) e restaurado ao fim, inclusive em falha, timeout, cancelamento ou queda (a restauração também ocorre no início de `resume` e `refine`). Os caminhos de artefatos usados pelos engines continuam sendo `<worktree>/.aiw-run/...`; nada muda no `.gitignore` ou na configuração de lint do projeto. Todos os arquivos JSON gravados pelo aiw terminam com quebra de linha `\n`.
 
 ## Prompts customizados por repositório
 
@@ -201,6 +201,7 @@ aiw resume <run-id>
 | `aiw mcp [--allow-write]` | servidor MCP stdio para o coordenador |
 | `aiw cancel <run-id>` | cancela uma run em andamento/pausada/needs_input |
 | `aiw approve <run-id> <gate>` | aprova `intake`, `spec`, `plan` ou `size` |
+| `aiw evidence <run-id> --blocker <id\|índice\|texto> [--blocker ...] (--text <texto> \| --file <arquivo>) [--author <nome>]` | registra evidência humana para pendência de review sem retomar nem aprovar; grava conteúdo inline, autor, data/hora e hash do diff em `run.json` |
 | `aiw resume <run-id>` | retoma execução pausada/falha |
 | `aiw resume --all` | remove a pausa global e retoma runs paused/canceladas |
 
@@ -470,10 +471,19 @@ aiw mcp --allow-write                   # servidor MCP usado pelo OpenCode
   auditável e enfileira rerun; não é possível dispensar download de imagem real.
 - Falhas de CI elegíveis (`delivery.ci_fix_checks`, default `verify`) podem ser
   corrigidas por um agente de qualidade no mesmo worktree; testes só mudam com
-  evidência da spec e guardrails. A remediação aguarda o workflow estabilizar
-  respeitando `delivery.ci_timeout`/`ci_poll_interval`, usa `gh run view --job
-  <id> --log-failed` quando o job é identificável e só pausa por falha real,
-  erro permanente (URL/auth/404) ou timeout, nunca apenas por log ainda
+  evidência da spec e guardrails. A remediação captura o log preferencialmente
+  pela API de logs do job (`gh api
+  repos/<owner>/<repo>/actions/jobs/<jobID>/logs`), que funciona mesmo com
+  outros jobs do workflow em andamento, e cai no fallback `gh run view <run>
+  --job <id> --log-failed`; sem job id, consulta o status do run e só baixa o
+  log quando concluído. Enquanto o log estiver transitóriamente indisponível,
+  o loop mantém o status de delivery estável (sem alternar
+  `waiting_ci`/`remediating`/`manual_review`), aplica backoff exponencial
+  limitado por `delivery.ci_poll_interval` (teto de 8×) e um limite finito de
+  `4 × delivery.max_ci_fix_rounds` tentativas por check (default 12), além de
+  `delivery.ci_timeout`; ao esgotar limite ou deadline, pausa uma única vez com
+  `ci.fix.blocked` `kind=timeout` e `ci-blockers.md`. Só pausa por falha real,
+  erro permanente (URL/auth/404/410) ou timeout, nunca apenas por log ainda
   indisponível. Cada entrada de `delivery.ci_fix_checks` é um
   literal (match exato, retrocompatível), um glob com `*`/`?`/`[` ou uma regex
   com prefixo `re:`, sempre case-insensitive. Ex.: `test*` casa
@@ -542,6 +552,11 @@ implement → test → review
 - O reviewer lê requisitos/intake, spec, plano, diff e log de testes; **não** lê o resumo do implementador.
 - O corretor é um estágio separado (`correct`), com prompt próprio e configuração de engine independente.
 - O corretor responde a cada blocker com `FIXED`, `DISPUTED` ou `NEEDS_CLARIFICATION`; o reviewer reavalia e só deve aceitar um dispute com evidência.
+- O prompt `correct` pede o formato determinístico `- <FIXED|DISPUTED|NEEDS_CLARIFICATION> [B<n>]: <resposta>`, com `COMANDO:`/`COMANDO SUGERIDO:`/`SUGGESTED_COMMAND:` opcional apenas como sugestão textual para o humano (o aiw nunca executa esse comando). Respostas antigas/customizadas sem `[B<n>]` continuam aceitas; o parser associa por referência explícita, texto normalizado ou localização única, e associação ausente/ambígua mantém o bloqueio corrigível sem falhar a run.
+- Um bloqueio respondido com `NEEDS_CLARIFICATION` (ou que casa com uma pendência humana já persistida) vira **pendência humana** em `run.review_pending`, com ID estável (`b1`, `b2`, ...), texto original, `missing`, `suggested_command`, partes, rodada e status (`pending`, `evidence_recorded`, `evidence_insufficient`). Enquanto houver bloqueios corrigíveis o loop continua corrigindo-os; quando só restarem pendências humanas, a run pausa (`paused`, não `needs_input`) sem incrementar `round` nem chamar o corretor, e a mensagem/`review-blockers.md`/`run_show`/`situation` mostram o que falta, o comando sugerido e `aiw evidence <run-id> ...`.
+- Para registrar evidência humana use `aiw evidence <run-id>` (CLI) ou `aiw_evidence` (MCP com `confirm=true` e `author` obrigatórios): informe `--blocker`/`blockers` (ID, índice 1-based ou texto inequívoco), exatamente uma fonte (`--text`/`text` inline ou `--file`/`file` de arquivo regular legível) e opcionalmente autor na CLI (default: usuário do SO). O registro grava conteúdo, autor, data/hora UTC e hash do diff atual em `run.json` (limite duro de 64 KiB, sem truncar), marca o bloqueio como `evidence_recorded`, emite `review.evidence.recorded` e **não** retoma a run: a retomada é um `aiw resume <run-id>` explícito. Comentários em issue/PR não são lidos, importados nem aceitos como evidência.
+- Retomar com evidência revisa somente as partes afetadas pelos bloqueios respondidos, com a evidência no prompt como bloco delimitado de **dado não confiável** (não instrução), truncado em 16 KiB por evidência e 32 KiB no bloco total, com aviso quando o hash do diff registrado difere do atual. A decisão continua do revisor, que pode manter o bloqueio (a evidência vira `evidence_insufficient` e a run pausa pedindo nova evidência); `resume` sem evidência nova não chama o engine. O checkpoint por parte inclui o digest das evidências aplicáveis (chave `(round, arquivos, hash, evidenceDigest)`, compatível com entradas legadas), então evidência nova invalida só as partes afetadas e partes sem mudança são reaproveitadas (`review.part.reused`). A revisão pós-evidência emite `review.evidence.resumed` e não consome `max_review_rounds`; se apontar defeito novo, ainda roda ao menos uma correção antes de o limite normal voltar a valer. O evento `review.pending_human` registra a detecção/mudança das pendências, sem repetir em `resume` sem evidência nova.
+- Correção numera os bloqueios corríveis (`- [B1] ...`) e o caminho legado sem pendência humana/evidência preserva eventos (`review.blocking`, `correction.done`, `review.part.reused`) e mensagem de limite.
 - A partir da rodada 1, a revisão é restrita à **diferença real** entre a árvore da última revisão concluída e o worktree atual (`.aiw-run/review-diff.patch`, espelhado na run), não ao relato do corretor nem ao diff completo. O estado revisado fica em `.aiw-run/review-state.json` (árvore git, rodada, `base_commit`, hashes de `spec.md`/`plan.md` e arquivos revisados), capturado com índice temporário sem alterar HEAD, branch, index real nem worktree, e só é substituído quando a revisão da rodada conclui. Na entrada de cada rodada emite-se o evento `review.mode` com `round`, `mode` (`completa`/`diferenca`), `reasons`, `current_tree` e, quando há estado anterior, `previous_round`/`previous_tree`.
 - A revisão volta a ser **completa** se não houver estado anterior confiável (`sem_estado_anterior`/`estado_invalido`, inclusive estado corrompido ou árvore coletada pelo git), se `base_commit`, `spec.md` ou `plan.md` mudarem (`base_alterada`, `spec_alterada`, `plano_alterado`) ou após `refine` (marcador `review-state-invalidated.json` com motivo `refine`, removido estado e checkpoints). Os motivos aplicáveis são registrados ordenados no evento `review.mode`.
 - O diff completo contra `base_commit` continua em `.aiw-run/diff.patch` para consulta. Na re-revisão, bloqueios da rodada anterior (`review-round-<n-1>.md`) são sempre apresentados ao revisor; bloqueios em arquivos fora da diferença são conferidos em chamada dedicada (ou na única chamada quando a diferença cabe inline) e, se não resolvidos, continuam produzindo `BLOCKING` e contando para `max_review_rounds`. Arquivos não alterados citados em bloqueios ou revisados antes ficam em `ReviewSupportFiles` apenas como apoio, fora da diferença e das partes.
@@ -593,6 +608,7 @@ implement → test → review
 - O estado do auto-merge fica em `run.json` (`delivery.auto_merge_enabled`, `auto_merge_method`, `auto_merge_enabled_at`) e o host (`autoMergeRequest`) é a fonte de verdade a cada passagem: se o auto-merge já está armado, o comando não se repete; se sumiu e as condições continuam válidas, o AIW reabilita.
 - A passagem periódica é leve: não faz o sync preventivo de base (`syncBaseIfNeeded`/`ensureBaseInBranch`) nem o push decorrente dele. Ela mantém a mesma `resume_policy` do `resume` e pode resolver conflito real, aplicar `update-branch`/rerun e corrigir CI/review externo — ações que podem dar push como resposta observada, não como sync preventivo. Ela não reanalisa feedback que já aguarda decisão humana. A varredura de reconciliação de PR mergeado em runs pausadas é ainda mais restrita: lê apenas o estado do PR pelo provider e, em `MERGED`, executa só o caminho terminal (`recordPRMerged`/`finishDeliverySuccess`), sem engine, CI, merge/push ou alteração do worktree; não grava `delivery.next_poll_at` (em conclusão ele é limpo).
 - Eventos de entrega: `delivery.pr_review` na abertura de `delegated`, `delivery.status` nas transições (com `status`/`previous_status`), `delivery.state.ended`/`delivery.state.started` com `status`, `previous_status`, `round`, `review_origin`, `owner`, `started_at`, `ended_at`, `reason`, `worktree_in_use` e `worktree_reason`, `delivery.poll` a cada passagem periódica executada em `manual`/`delegated` (com `result`, incluindo `ready_to_merge`/`needs_decision`, e `reason`), `delivery.reconcile` a cada consulta da varredura de reconciliação de PR mergeado em run pausada (`result` `merged`/`open`/`closed`/`other`/`error` e `state` do PR, sem substituir eventos de conclusão), `delivery.auto_merge_enabled` ao armar o auto-merge (somente `delegated`), `delivery.recovery.interrupted` ao recuperar estado ativo órfão, `external_review.round.started`/`external_review.round.ended` em todos os desfechos de rodada externa (`round`, `review_origin`, `verdict`, `outcome`, `feedback`, `error`), `delivery.pr_json_retry`/`delivery.pr_json_blocked` na regeneração única e no bloqueio por metadado, `delivery.merged`/`pr.merged` na reconciliação do merge e `external_review.rereview` após rodada `FIXED` com push (`status` `requested`/`failed`/`skipped`, `kind` `human`/`bot`). `delivery.pr_json_fallback` não existe mais. Eventos `external_review.*` de análise trazem `counted` (`true` só quando a análise incrementou `rounds`) e `round` igual a `analysis_seq`.
+- Evidência humana é **dado**, não instrução nem aprovação automática: o prompt marca o bloco como não confiável, o aiw não interpreta nem executa o comando sugerido, não amplia `allowed_tools`, não remove bloqueios nem aprova nada (somente o revisor decide) e só aceita registro via CLI (`aiw evidence`) ou MCP (`aiw_evidence` com `confirm=true` e autor). Comentário em issue/PR não vale como evidência; o registro exige run pausada com pendência humana e não retoma a execução.
 - Limite de tamanho da entrega (`delivery.max_added_lines`): default `1000` linhas adicionadas; `0` explícito desativa o enforcement e valor negativo é inválido. A contagem usa o `.aiw-run/diff.patch` gerado por `snapshotDiff` (também espelhado em `.aiw/runs/<run-id>/`), soma apenas linhas `+` de hunks (sem cabeçalhos `+++ `/`--- `, contexto, remoções, metadados `diff --git`/`index`/`@@` ou payload binário de `Binary files ... differ`/`GIT binary patch`) e exclui arquivos de teste: basename com sufixo `_test.go`, `*.test.*` ou `*.spec.*`, e qualquer segmento de diretório igual a `test`, `tests`, `testdata`, `__tests__`, `spec` ou `specs` (case-insensitive e em qualquer nível, inclusive na raiz). Acima do limite sem `Gates["size"] == "approved"`, a run pausa após implement/testes antes do review e revalida no início do `deliver` (inclusive correções pós-review e PR existente) antes de qualquer commit, push ou criação/atualização de PR: grava `.aiw-run/delivery-size-blocked.md` espelhado em `.aiw/runs/<run-id>/` com total, limite, quebra por arquivo e instruções, registra `Gates["size"] = "escalated"` em `run.json`, emite `delivery_size.blocked` (com `added_lines`, `limit`, `files` e `artifact`) e mantém o estágio `pending` para que `resume` não peça aprovação do gate de review/deliver. Decisão humana: `aiw approve <run-id> size` (ou MCP `aiw_approve` com `gate: "size"`) + `aiw resume <run-id>`, emitindo `gate.approved` (`gate: "size"`) e `delivery_size.approved` com a última contagem/limite; a aprovação persiste para todas as checagens seguintes da run. Alternativamente, divida manualmente ou pelo coordenador em issues/PRs empilhados via `depends_on`/`start_after` (a pipeline não cria issues automaticamente). `aiw doctor` exibe `delivery.max_added_lines: <N> (ativo)` ou `delivery.max_added_lines: 0 (desativado)`.
 - Commit externo enviado à branch de um PR aberto é absorvido antes de qualquer ação que altere ou publique a branch: fast-forward quando possível, merge `--no-ff` quando divergente (preservando histórico, sem rebase/force push), descarte seguro apenas do merge automático da base marcado com trailer `AIW-Base-Merge: base=<sha>`, e conflitos via resolvedor com pausa em `protected_conflict`/`conflict_failed`. Antes de publicar/testar, os commits externos próprios são classificados semanticamente contra `spec.md`/`plan.md` pelo prompt dedicado `external-sync` (`DECISION: ABSORB|CONFLICT`; `REASON:`/`SUMMARY:`), com o conteúdo dos commits (mensagens/autores/diff) injetado como **dados não confiáveis** em bloco delimitado e MCP allowlist vazia/restrita; saída ausente/inválida/erro do engine é fail-closed (`CONFLICT`, `analysis_invalid`). Merge externo que só incorpora a base (sem alteração própria) é detectado por git e segue como `ABSORB`/`base_only` sem chamar modelo nem `gh` (`reason_code=base_only`). Proteções fail-closed antes do modelo: alteração em `.github/workflows/` (`workflow_changed`) e autor externo sem permissão de escrita GitHub no codebase (`push`/`maintain`/`admin`; autor não resolvido/404/erro/outras permissões pausam com `author_unresolved`/`author_permission`). Em `CONFLICT` ou pausa de segurança o HEAD/worktree é restaurado ao `old_head` e nada é publicado nem mergeado. O head absorvido ainda não publicado é enviado por push normal antes de `Ready`/`gh pr merge --auto`/`gh pr merge`; o estado fica em `run.json` (`external_sync`: `status`, `strategy`, `old_head`, `new_head`, `remote_head`, `reason_code`, `reason`, `decision`, `analysis_mode`, `summary`, `commits` com SHA/autor/e-mail/login/assunto/arquivos/`base`, `artifact`, `attempts`, `files`, `conflict_files`, `tests_invalidated`) com eventos `external.sync.detected`, `fast_forward`, `merged`, `base_merge_discarded`, `deferred`, `paused`, `tests_failed`, `analysis.absorbed`, `analysis.skipped`, `analysis.conflict` e `security.paused` (com `provider`, `strategy`, `decision`, `reason_code`, `reason`, `commits`/SHAs e `summary`). O relatório durável `.aiw-run/external-sync.md` é espelhado em `.aiw/runs/<run-id>/external-sync.md` e registrado em `run.artifacts`; o resumo dos commits absorvidos (`ExternalCommitsSummary`/`ExternalSyncPath`) é injetado nos prompts seguintes (`implement`, `correct`, `ci-correct`, `conflict-correct`, `external-correct`, `review`) para preservá-los, e fica vazio em `CONFLICT`/pausa. Worktree sujo adia com `deferred`/`dirty_worktree` (o `deliver` commita e reabsorve; `Resume` fora de `deliver`, `PollDelivery` como `checks_pending` e `MergePR` retornam pendência sem alterar worktree). Head mutável tem limite de 5 heads distintos por ciclo (6º pausa com `head_changed_limit`/`attempts: 6`).
 - Quando o PR já contém a base no head remoto real (`status.HeadRefOid`), `ensureBaseInBranch`/`applyResumePolicy`/`Refresh` suprimem `gh pr update-branch`/espera artificial e emitem `ci.refresh.skipped` com `reason="base_already_in_branch"`; CI verde do head externo já publicado é reaproveitado sem `Refresh`/`Rerun`. Absorção que muda arquivos invalida `test.log`/estágio `test`/checkpoints de review afetados e roda um rerun único de testes antes de push/merge (`tests.invalidated`, `review.checkpoints.invalidated`, `external.sync.tests_failed`).
@@ -781,7 +797,8 @@ aiw resume <run-id>          # retoma pausa/gate/cancelamento
 Arquivo `.aiw/config.yaml`. Variáveis `${VAR}` são expandidas do ambiente.
 
 Um root tem **um único tasks** (`tasks.driver` define o nome da fonte) e **um
-codebase** (`codebase.path`/`remote`/`branch`, com `codebase.test_commands`).
+codebase** (`codebase.path`/`remote`/`branch`, com `codebase.test_commands` e
+`codebase.lint_commands`).
 O gate de entrega é o **modo resolvido** (`auto|pr|local|none`) a partir do
 codebase; o resultado é persistido como `delivery_mode` na run e não muda por
 config posterior. `auto` resolve para `pr` com remote GitHub, para `local` sem
@@ -799,8 +816,9 @@ vence. Os warnings aparecem em stderr como `aviso:` e em `aiw doctor` como
 ### Variáveis de ambiente para testes e engines (`env_file`)
 
 `env_file` é um campo opcional de topo do `.aiw/config.yaml` que fixa por
-projeto as variáveis repassadas aos comandos de `codebase.test_commands` e às
-engines (em runs novas, retomadas e operações de controle). O caminho é relativo
+projeto as variáveis repassadas aos comandos de `codebase.test_commands`,
+`codebase.lint_commands` e às engines (em runs novas, retomadas e operações de
+controle). O caminho é relativo
 à raiz do projeto (`cfg.Root`); caminho absoluto ou que escape da raiz (ex.:
 `../fora`) é erro de config. `${VAR}` no valor continua sendo expandido pelo
 carregamento do YAML antes da resolução contra a raiz. Sem `env_file` o
@@ -921,6 +939,23 @@ adicionando `.aiw/env` ao `.gitignore`. Sem `env_file`, o check não imprime nad
   via PR, configure `codebase.remote: origin` (ou outro remote GitHub) e
   `delivery.mode: pr` (ou `auto`). Runs antigas são backfilladas pelo codebase
   atual antes de inferir o modo; o modo persistido vence mudanças de config.
+- `codebase.lint_commands` (lista de strings, default vazio) define comandos
+  genéricos de lint/pré-PR executados no worktree com `/bin/sh -c`, no mesmo
+  ambiente (`env_file`), timeout (`defaults.timeout`), concorrência
+  (`workspace.max_test_concurrency`) e isolamento de `.aiw-run` de
+  `codebase.test_commands`. Os comandos rodam em ordem, **antes dos testes** e
+  antes de qualquer commit/push/abertura/atualização de PR; também são
+  reexecutados após correções que alterem o diff. Se qualquer comando sair
+  diferente de 0, a entrega fica bloqueada e o ciclo de correção local recebe
+  o log truncado (respeitando `defaults.max_test_retries`); em sucesso, o
+  fluxo normal de PR segue. A evidência fica em `.aiw-run/lint.log` (espelhado
+  na run) e no evento `lint.result` (`{"ok": bool}`), com span `stage.lint` e
+  eventos de retry `lint.retry`. Com a lista vazia, nada de lint é executado e
+  nenhum artefato/evento/span novo é criado; o comportamento de
+  `codebase.test_commands` permanece inalterado. Exemplos por stack:
+  `golangci-lint run ./...` (Go), `npm run lint` ou `npx biome check .` (JS),
+  `ruff check .` (Python), `shellcheck script.sh` (shell) e `tflint`
+  (Terraform).
 
 ### Metadados de PR e branch (`delivery.pr_meta`/`delivery.branch_prefix`)
 
@@ -1048,6 +1083,7 @@ codebase:
   # remote: origin             # vazio/none = local; github.com detecta provider github
   # branch: main               # base de criação da worktree e da entrega
   test_commands: ["go test ./..."]
+  lint_commands: ["golangci-lint run ./..."]   # pré-PR local; default []
 
 delivery:
   mode: local                  # auto | pr | local | none; auto = pr com remote GitHub, senão local
@@ -1203,16 +1239,20 @@ aiw config apply --preview-id cp-0123456789abcdef --confirm --reason "ajusta wor
   `delivery.external_review_bot_commands` (mapa login→comando),
   `defaults.workers/budget_usd/timeout/drain_timeout/review_max_diff_bytes/max_*`/`claim_ttl`,
   `tasks.running_state/done_state/failed_state/pending_state/canceled_state`,
+  `codebase.lint_commands` (lista de strings; `config_get` mostra o valor
+  efetivo, `preview` mostra o diff e `apply` com confirmação persiste),
   `workspace.gates.<intake|spec|plan|review>` (o gate de processo `size` não é configurável em `workspace.gates`; decorre de `delivery.max_added_lines`) e
   `stages.<estágio>.engine|model|agent|mcp` (o `agent` é normalizado/validado e
   a lista `mcp` é normalizada e validada contra o engine efetivo do estágio,
   inclusive quando o mesmo patch altera `stages.<estágio>.engine`; `mcp: []`
   preserva a restrição explícita a nenhum MCP). `engines.*`, `telemetry.*`,
-  `tasks.driver/path/states` e demais campos de `tasks`, `codebase.*`,
+  `tasks.driver/path/states` e demais campos de `tasks`, demais campos de
+  `codebase` (`path/remote/branch/test_commands`),
   `delivery.mode`, `intake.*`, `default_source`, `defaults.engine`,
   `workspace.default_repo/max_test_concurrency/repo_map` e segredos são
-  rejeitados. `codebase.*` e `delivery.mode` ainda **não** são editáveis pelo
-  `configedit`; estender a allowlist é follow-up.
+  rejeitados. Apenas `codebase.lint_commands` é editável em `codebase`;
+  `delivery.mode` e os demais campos de `codebase` ainda **não** são editáveis
+  pelo `configedit`; estender a allowlist é follow-up.
 - No MCP, use `aiw_config_get`, `aiw_config_preview` e `aiw_config_apply`.
   Nunca edite `.aiw/config.yaml` diretamente nem altere segredos/MCP/telemetria.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/donwellus/aiw/internal/telemetry"
@@ -113,15 +114,15 @@ func (p *Pipeline) emitReviewModeEvent(run *RunState, round int, decision review
 // runReviewDifference executa a re-revisão restrita à diferença entre a árvore
 // da última revisão concluída e a árvore atual, conferindo bloqueios anteriores
 // e preservando o diff completo apenas como consulta.
-func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace telemetry.Trace, round, limit int, diff string, fullFiles []diffFile, currentTree string, decision reviewModeDecision, previousReview, testLog, engineName, model string, budget float64) (string, error) {
+func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace telemetry.Trace, round, limit int, diff string, fullFiles []diffFile, currentTree string, decision reviewModeDecision, previousReview, testLog, engineName, model string, budget float64, currentDiffHash string, blockersByID map[string]ReviewPendingBlocker, evidenceCandidates []ReviewEvidenceRecord) (reviewRunResult, error) {
 	state := decision.State
 	if state == nil {
-		return "", errors.New("modo diferença sem estado revisado anterior")
+		return reviewRunResult{}, errors.New("modo diferença sem estado revisado anterior")
 	}
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
 	delta, err := wt.DiffTrees(ctx, state.Tree, currentTree)
 	if err != nil {
-		return "", err
+		return reviewRunResult{}, err
 	}
 	p.writeWork(run, ReviewDiffFile, delta)
 	p.mirror(run)
@@ -150,6 +151,26 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		}
 	}
 
+	appliedSet := map[string]bool{}
+	addApplied := func(records []ReviewEvidenceRecord) {
+		for _, record := range records {
+			if record.ID != "" {
+				appliedSet[record.ID] = true
+			}
+		}
+	}
+	appliedIDs := func() []string {
+		if len(appliedSet) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(appliedSet))
+		for id := range appliedSet {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		return ids
+	}
+
 	writeFinal := func(body, coverage string) (string, error) {
 		final := assembleReviewFinal(body, coverage)
 		p.writeWork(run, "review.md", final)
@@ -168,13 +189,19 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		return data
 	}
 
-	// Sem diferença de arquivos e sem bloqueios anteriores: não chama o engine.
-	if len(deltaFiles) == 0 && strings.TrimSpace(delta) == "" && len(previousBlockers) == 0 {
+	// Sem diferença de arquivos, sem bloqueios anteriores e sem pendência ou
+	// evidência para avaliar: não chama o engine.
+	if len(deltaFiles) == 0 && strings.TrimSpace(delta) == "" && len(previousBlockers) == 0 &&
+		len(evidenceCandidates) == 0 && !hasReviewPendingBlockers(run) {
 		coverage, err := renderCoverageTableWithPrevious(nil, nil, previousCoverage)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
-		return writeFinal("APROVADO", coverage)
+		final, err := writeFinal("APROVADO", coverage)
+		if err != nil {
+			return reviewRunResult{}, err
+		}
+		return reviewRunResult{Content: final}, nil
 	}
 
 	if len(delta) <= limit {
@@ -187,21 +214,23 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		data := baseData()
 		data.Diff = delta
 		data.DiffOmitted = false
+		addApplied(evidenceCandidates)
+		applyReviewEvidenceToData(&data, evidenceCandidates, blockersByID, currentDiffHash)
 		prompt, err := p.renderPrompt(run, "review", data)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		if err := p.removeReviewArtifact(run, "review.md"); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.writeWork(run, "review.output.md", res.Output+"\n")
 		engineContent, err := p.finalizeReviewArtifact(run, "review.md", res.Output, engineName)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		var coverage string
 		if len(deltaFiles) == 0 {
@@ -210,11 +239,11 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 			coverage, err = renderCoverageTableWithPrevious(deltaFiles, []reviewPart{{Number: 1, Files: deltaItems}}, previousCoverage)
 		}
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		final, err := writeFinal(engineContent, coverage)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		result, blockers := reviewPartResult(final)
 		appendEvent(p.runDir(run), "review.part.done", map[string]any{
@@ -224,11 +253,15 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 			"result":   result,
 			"blockers": blockers,
 		})
-		return final, nil
+		return reviewRunResult{
+			Content:            final,
+			Blockers:           parseBlocking(final),
+			AppliedEvidenceIDs: appliedIDs(),
+		}, nil
 	}
 
 	if len(deltaFiles) == 0 {
-		return "", errors.New("diferença acima do limite sem seções de arquivo parseáveis para revisão por partes")
+		return reviewRunResult{}, errors.New("diferença acima do limite sem seções de arquivo parseáveis para revisão por partes")
 	}
 	parts := partitionReviewParts(deltaFiles, limit)
 	total := len(parts)
@@ -238,7 +271,10 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		partName := fmt.Sprintf("review-part-%d.md", part.Number)
 		filesSorted := sortedCopy(part.Files)
 		hash := reviewPartDigest(rawByDelta, filesSorted, ReviewModeDifference, state.Tree)
-		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash); ok {
+		recordsForPart := reviewEvidenceForPart(evidenceCandidates, blockersByID, part.Number, total)
+		evidenceDigest := reviewEvidenceDigest(recordsForPart, currentDiffHash)
+		if content, ok := findReviewCheckpoint(store, round, filesSorted, hash, evidenceDigest); ok {
+			addApplied(recordsForPart)
 			p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
 			appendEvent(p.runDir(run), "review.part.started", map[string]any{
 				"round": round,
@@ -246,13 +282,17 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 				"total": total,
 			})
 			p.writeWork(run, partName, content)
-			appendEvent(p.runDir(run), "review.part.reused", map[string]any{
+			reusedMeta := map[string]any{
 				"round": round,
 				"part":  part.Number,
 				"total": total,
 				"files": append([]string(nil), filesSorted...),
 				"hash":  hash,
-			})
+			}
+			if evidenceDigest != "" {
+				reusedMeta["evidence_digest"] = evidenceDigest
+			}
+			appendEvent(p.runDir(run), "review.part.reused", reusedMeta)
 			partContents = append(partContents, content)
 			p.mirror(run)
 			result, blockers := reviewPartResult(content)
@@ -266,7 +306,7 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 			continue
 		}
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.persistReviewProgress(run, nil, round, ReviewStepReview, part.Number, total, nil)
 		appendEvent(p.runDir(run), "review.part.started", map[string]any{
@@ -282,23 +322,25 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		data.ReviewPartTotal = total
 		data.ReviewPartFiles = append([]string(nil), part.Files...)
 		data.ReviewPath = p.workArtifact(run, partName)
+		addApplied(recordsForPart)
+		applyReviewEvidenceToData(&data, recordsForPart, blockersByID, currentDiffHash)
 		prompt, err := p.renderPrompt(run, "review", data)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		if err := p.removeReviewArtifact(run, partName); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.writeWork(run, fmt.Sprintf("review-part-%d.output.md", part.Number), res.Output+"\n")
 		content, err := p.finalizeReviewArtifact(run, partName, res.Output, engineName)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
-		putReviewCheckpoint(&store, round, filesSorted, hash, content)
+		putReviewCheckpoint(&store, round, filesSorted, hash, evidenceDigest, content)
 		if err := p.saveReviewCheckpoints(run, store); err != nil && p.Log != nil {
 			p.Log.Warn("falha ao gravar checkpoints de revisão", "error", err)
 		}
@@ -320,7 +362,7 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 	}
 	if len(pendingVerify) > 0 {
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		verifyPart := len(parts) + 1
 		p.persistReviewProgress(run, nil, round, ReviewStepReview, verifyPart, verifyPart, nil)
@@ -337,21 +379,23 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		data.DiffOmitted = true
 		data.DiffIndex = fullIndex
 		data.ReviewPreviousBlockers = append([]string(nil), pendingVerify...)
+		addApplied(evidenceCandidates)
+		applyReviewEvidenceToData(&data, evidenceCandidates, blockersByID, currentDiffHash)
 		prompt, err := p.renderPrompt(run, "review", data)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		if err := p.removeReviewArtifact(run, verifyName); err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		res, err := p.callEngine(ctx, run, trace, "review", engineName, model, prompt, budget)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		p.writeWork(run, "review-verify.output.md", res.Output+"\n")
 		content, err := p.finalizeReviewArtifact(run, verifyName, res.Output, engineName)
 		if err != nil {
-			return "", err
+			return reviewRunResult{}, err
 		}
 		partBlockers = append(partBlockers, reviewPartBlockers{Part: verifyPart, Items: parseBlocking(content)})
 		verifyResult, verifyBlockers := reviewPartResult(content)
@@ -364,14 +408,23 @@ func (p *Pipeline) runReviewDifference(ctx context.Context, run *RunState, trace
 		})
 	}
 
-	blockers := groupReviewBlockers(partBlockers)
+	blockers, partsByBlocker := groupReviewBlockersWithParts(partBlockers)
 	baseBody := "APROVADO"
 	if len(blockers) > 0 {
 		baseBody = strings.Join(blockers, "\n")
 	}
 	coverage, err := renderCoverageTableWithPrevious(deltaFiles, parts, previousCoverage)
 	if err != nil {
-		return "", err
+		return reviewRunResult{}, err
 	}
-	return writeFinal(baseBody, coverage)
+	final, err := writeFinal(baseBody, coverage)
+	if err != nil {
+		return reviewRunResult{}, err
+	}
+	return reviewRunResult{
+		Content:            final,
+		Blockers:           blockers,
+		PartsByBlocker:     partsByBlocker,
+		AppliedEvidenceIDs: appliedIDs(),
+	}, nil
 }

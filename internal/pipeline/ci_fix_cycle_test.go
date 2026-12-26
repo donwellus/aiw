@@ -143,11 +143,13 @@ func TestCIFixTransientReturnsWaitingCIWithoutCodeChange(t *testing.T) {
 		t.Fatalf("worktree mudou em falha transitória: %q -> %q", statusBefore, statusAfter)
 	}
 	statuses := deliveryStateStartedStatuses(t, f.cfg, f.run.ID)
-	if !containsSubsequence(statuses, []string{DeliveryStatusRemediating, DeliveryStatusWaitingCI}) {
+	if !containsSubsequence(statuses, []string{DeliveryStatusWaitingCI}) {
 		t.Fatalf("sequência = %v", statuses)
 	}
-	if containsSubsequence(statuses, []string{DeliveryStatusFixing}) {
-		t.Fatalf("falha transitória não deveria passar por fixing: %v", statuses)
+	for _, active := range []string{DeliveryStatusFixing, DeliveryStatusAnswering, DeliveryStatusRemediating} {
+		if containsSubsequence(statuses, []string{active}) {
+			t.Fatalf("falha transitória de log não deveria entrar em %s: %v", active, statuses)
+		}
 	}
 }
 
