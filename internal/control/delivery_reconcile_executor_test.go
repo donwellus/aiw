@@ -12,6 +12,7 @@ import (
 func TestControlDeliveryReconcileDispatch(t *testing.T) {
 	cases := []struct {
 		name        string
+		merge       string
 		result      *pipeline.DeliveryPollResult
 		runErr      error
 		saveSuccess bool
@@ -19,6 +20,33 @@ func TestControlDeliveryReconcileDispatch(t *testing.T) {
 		wantResult  string
 		wantCleanup bool
 	}{
+		{
+			name:  "auto_merged",
+			merge: "auto",
+			result: &pipeline.DeliveryPollResult{
+				Result:         pipeline.DeliveryPollMerged,
+				Reason:         "PR mergeado pelo host",
+				RunStatus:      "succeeded",
+				DeliveryStatus: pipeline.DeliveryStatusMerged,
+				Merged:         true,
+			},
+			saveSuccess: true,
+			wantStatus:  StatusSucceeded,
+			wantResult:  pipeline.DeliveryPollMerged,
+			wantCleanup: true,
+		},
+		{
+			name:  "auto_open",
+			merge: "auto",
+			result: &pipeline.DeliveryPollResult{
+				Result:         pipeline.DeliveryReconcileOpen,
+				Reason:         "PR aberto (OPEN)",
+				RunStatus:      "paused",
+				DeliveryStatus: "waiting_ci",
+			},
+			wantStatus: StatusSucceeded,
+			wantResult: pipeline.DeliveryReconcileOpen,
+		},
 		{
 			name: "merged",
 			result: &pipeline.DeliveryPollResult{
@@ -70,7 +98,11 @@ func TestControlDeliveryReconcileDispatch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newControlDeliveryFixture(t, "pr", "delegated")
+			mode := tc.merge
+			if mode == "" {
+				mode = "delegated"
+			}
+			f := newControlDeliveryFixture(t, "pr", mode)
 			run := f.seedPollRun(t, "run-exec-reconcile-"+tc.name, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 				run.Delivery.Status = "waiting_ci"
 			})

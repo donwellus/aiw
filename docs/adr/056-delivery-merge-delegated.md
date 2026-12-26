@@ -340,3 +340,52 @@ não deve ser concluído nem alterado por essa varredura.
   existentes de entrega e conclusão mantêm o contrato anterior.
 - Novo evento auditável e argumento `reconcile` da operação
   `delivery_poll`; nenhuma configuração nova é introduzida.
+
+## Atualização #243 — reconciliação de PR mergeado também em `delivery.merge: auto`
+
+### Contexto
+
+A reconciliação leve de PR já mergeado (#230/#233) ficou restrita a
+`delivery.merge: manual|delegated`. Em `delivery.merge: auto`, a run que pausa
+em `deliver` com PR conhecido (ex.: timeout de CI) e tem o PR mergeado no host
+depois ficava `paused` até `aiw_resume`, embora o loop de delivery do daemon já
+rodasse independentemente do modo.
+
+### Decisão
+
+1. Separar a normalização: `NormalizeDeliveryPollMode` permanece inalterada
+   (`""`/`manual`→`manual`, `delegated`→`delegated`, `auto`/desconhecido→`""`),
+   e `NormalizeDeliveryReconcileMode` passa a aceitar `auto` (`""`/`manual`→
+   `manual`, `delegated`→`delegated`, `auto`→`auto`, desconhecido→`""`).
+   `DeliveryReconcileEligible` recebe o modo já normalizado e aceita
+   exclusivamente `manual|delegated|auto`, sem reaplicar `""→manual`.
+2. Em `auto` não há passagem periódica, então toda run `paused` com PR conhecido
+   é elegível à reconciliação independentemente de `delivery.status`
+   (`needs_input` e runs não pausadas continuam excluídas). Em
+   `manual|delegated` a exclusão dos estados já cobertos pela passagem
+   periódica é mantida.
+3. `EnqueueDeliveryPolls` calcula `pollMode` e `reconcileMode`; configuração
+   desconhecida (`delivery.merge: bogus`) retorna 0 antes do loop e não chama
+   recuperação de órfãos. Em `auto` (`pollMode == ""`), só a operação
+   `ActionDeliveryPoll` com `reconcile: "merged_pr"` é enfileirada; nunca há
+   passagem periódica (args `nil`), gravação de `next_poll_at` nem
+   `RecoverOrphanActiveDeliveryStates` no tick.
+4. `ReconcileMergedPR` continua consultando apenas o provider (`Checks`),
+   concluindo em `MERGED` por `recordPRMerged` + `finishDeliverySuccess`
+   (reason `delivery_reconcile`), com no-op em `OPEN`/`CLOSED`/erro transitório.
+   Em `auto` não há atalho de recuperação de crash sem consulta ao provider:
+   `paused` com `PRMerged=true` + `delivery.status=merged` conclui via consulta
+   ao provider + `recordPRMerged` idempotente + `finishDeliverySuccess`.
+5. Gates (pausa global, drain, `PAUSE` da run, `aiw:hold` cache/fonte) e
+   `delivery.poll_interval`/`--once`/tick imediato de startup/restart são os
+   mesmos já existentes; nenhuma chave de configuração, ação de controle ou
+   evento novo foi introduzido.
+
+### Consequências
+
+- Run `paused` em `auto` com PR já `MERGED` no host conclui automaticamente sem
+  `aiw_resume`, com write-back e `status=succeeded`/`delivery=merged`.
+- A passagem periódica completa de review/CI e o auto-merge de PR `OPEN`
+  continuam desabilitados em `auto`; apenas a varredura leve roda no loop.
+- `bogus` continua inelegível em todas as camadas e
+  `manual|delegated` mantêm o comportamento anterior.

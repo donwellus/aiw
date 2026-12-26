@@ -67,7 +67,37 @@ func TestEnqueueDeliveryReconcileMatrix(t *testing.T) {
 		{name: "delivery_nil", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Delivery = nil
 		}},
-		{name: "merge_auto", merge: "auto", status: "waiting_ci", want: "none"},
+		{name: "merge_auto", merge: "auto", status: "waiting_ci", want: "reconcile"},
+		{name: "auto_paused", merge: "auto", status: "paused", want: "reconcile"},
+		{name: "auto_conflict", merge: "auto", status: "conflict", want: "reconcile"},
+		{name: "auto_manual_review", merge: "auto", status: pipeline.DeliveryStatusManualReview, want: "reconcile"},
+		{name: "auto_pr_review", merge: "auto", status: pipeline.DeliveryStatusPRReview, want: "reconcile"},
+		{name: "auto_merge_enabled", merge: "auto", status: pipeline.DeliveryStatusAutoMergeEnabled, want: "reconcile"},
+		{name: "auto_merged_sem_prmerged", merge: "auto", status: pipeline.DeliveryStatusMerged, want: "reconcile"},
+		{name: "auto_merged_com_prmerged", merge: "auto", status: pipeline.DeliveryStatusMerged, want: "reconcile", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.PRMerged = true
+		}},
+		{name: "auto_needs_input", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.Status = "needs_input"
+		}},
+		{name: "auto_succeeded", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.Status = "succeeded"
+		}},
+		{name: "auto_failed", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.Status = "failed"
+		}},
+		{name: "auto_sem_pr", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.PRURL = ""
+		}},
+		{name: "auto_delivery_nil", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.Delivery = nil
+		}},
+		{name: "auto_mode_local", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.DeliveryMode = pipeline.DeliveryModeLocal
+		}},
+		{name: "auto_mode_none", merge: "auto", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+			run.DeliveryMode = pipeline.DeliveryModeNone
+		}},
 		{name: "merge_bogus", merge: "bogus", status: "waiting_ci", want: "none"},
 	}
 	for _, tc := range cases {
@@ -139,63 +169,64 @@ func TestEnqueueDeliveryReconcileMatrix(t *testing.T) {
 }
 
 func TestEnqueueDeliveryReconcileGates(t *testing.T) {
-	seed := func(t *testing.T, runID string) (*controlDeliveryFixture, *pipeline.RunState) {
+	seed := func(t *testing.T, runID, mode string) (*controlDeliveryFixture, *pipeline.RunState) {
 		t.Helper()
-		f := newControlDeliveryFixture(t, "pr", "delegated")
+		f := newControlDeliveryFixture(t, "pr", mode)
 		run := f.seedPollRun(t, runID, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Delivery.Status = "conflict"
 		})
 		return f, run
 	}
-	t.Run("global_pause", func(t *testing.T) {
-		f, _ := seed(t, "run-reconcile-gate-pause")
-		if err := pause.Set(f.cfg.DataDir(), "teste"); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
-	})
-	t.Run("drain", func(t *testing.T) {
-		f, _ := seed(t, "run-reconcile-gate-drain")
-		if err := draining.Write(f.cfg.DataDir(), draining.State{RequestedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
-	})
-	t.Run("run_pause_marker", func(t *testing.T) {
-		f, run := seed(t, "run-reconcile-gate-marker")
-		dir := filepath.Join(f.cfg.RunsDir(), run.ID)
-		if err := os.WriteFile(filepath.Join(dir, pipeline.PauseMarker), []byte("pause\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
-		if _, err := os.Stat(filepath.Join(dir, pipeline.PauseMarker)); err != nil {
-			t.Fatalf("marcador PAUSE removido: %v", err)
-		}
-	})
-	t.Run("hold_cache", func(t *testing.T) {
-		f, _ := seed(t, "run-reconcile-gate-hold-cache")
-		// Atualiza o cache no state/run para conter aiw:hold.
-		run, err := pipeline.LoadRun(f.cfg, "run-reconcile-gate-hold-cache")
-		if err != nil {
-			t.Fatal(err)
-		}
-		run.Task.Labels = append(run.Task.Labels, source.HoldLabel)
-		if err := pipeline.SaveRun(f.cfg, run); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
-	})
-	t.Run("live_hold", func(t *testing.T) {
-		f, _ := seed(t, "run-reconcile-gate-hold-live")
-		writeControlFile(t, filepath.Join(f.root, "tasks", "001.md"), `---
+	for _, mode := range []string{"delegated", "auto"} {
+		t.Run("global_pause_"+mode, func(t *testing.T) {
+			f, _ := seed(t, "run-reconcile-gate-pause-"+mode, mode)
+			if err := pause.Set(f.cfg.DataDir(), "teste"); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
+				t.Fatalf("n=%d err=%v", n, err)
+			}
+		})
+		t.Run("drain_"+mode, func(t *testing.T) {
+			f, _ := seed(t, "run-reconcile-gate-drain-"+mode, mode)
+			if err := draining.Write(f.cfg.DataDir(), draining.State{RequestedAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
+				t.Fatalf("n=%d err=%v", n, err)
+			}
+		})
+		t.Run("run_pause_marker_"+mode, func(t *testing.T) {
+			f, run := seed(t, "run-reconcile-gate-marker-"+mode, mode)
+			dir := filepath.Join(f.cfg.RunsDir(), run.ID)
+			if err := os.WriteFile(filepath.Join(dir, pipeline.PauseMarker), []byte("pause\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
+				t.Fatalf("n=%d err=%v", n, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, pipeline.PauseMarker)); err != nil {
+				t.Fatalf("marcador PAUSE removido: %v", err)
+			}
+		})
+		t.Run("hold_cache_"+mode, func(t *testing.T) {
+			f, run := seed(t, "run-reconcile-gate-hold-cache-"+mode, mode)
+			// Atualiza o cache no state/run para conter aiw:hold.
+			loaded, err := pipeline.LoadRun(f.cfg, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded.Task.Labels = append(loaded.Task.Labels, source.HoldLabel)
+			if err := pipeline.SaveRun(f.cfg, loaded); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
+				t.Fatalf("n=%d err=%v", n, err)
+			}
+		})
+		t.Run("live_hold_"+mode, func(t *testing.T) {
+			f, _ := seed(t, "run-reconcile-gate-hold-live-"+mode, mode)
+			writeControlFile(t, filepath.Join(f.root, "tasks", "001.md"), `---
 id: 001
 title: Tarefa de controle
 repo: ./demo
@@ -205,163 +236,242 @@ acceptance:
 ---
 Implemente algo simples para validar o pipeline.
 `)
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().UTC()); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().UTC()); err != nil || n != 0 {
+				t.Fatalf("n=%d err=%v", n, err)
+			}
+		})
+		t.Run("fetch_error_uses_cache_"+mode, func(t *testing.T) {
+			f, run := seed(t, "run-reconcile-gate-fetch-error-"+mode, mode)
+			// Fonte inválida/arquivo ausente: Fetch falha e cai só no cache.
+			if err := os.Remove(filepath.Join(f.root, "tasks", "001.md")); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().UTC()); err != nil || n != 1 {
+				t.Fatalf("n=%d err=%v", n, err)
+			}
+			operations, err := f.ops.List(0)
+			if err != nil || len(operations) != 1 || !isDeliveryReconcileOperation(&operations[0]) || operations[0].RunID != run.ID {
+				t.Fatalf("operations=%+v err=%v", operations, err)
+			}
+		})
+	}
+}
+
+func TestEnqueueDeliveryReconcileAutoNeverEnqueuesPeriodic(t *testing.T) {
+	for _, status := range []string{
+		pipeline.DeliveryStatusPRReview,
+		pipeline.DeliveryStatusAutoMergeEnabled,
+		pipeline.DeliveryStatusMerged,
+		pipeline.DeliveryStatusOpen,
+		pipeline.DeliveryStatusWaitingCI,
+	} {
+		t.Run(status, func(t *testing.T) {
+			f := newControlDeliveryFixture(t, "pr", "auto")
+			f.seedPollRun(t, "run-reconcile-auto-periodic-"+status, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+				run.Delivery.Status = status
+				if status == pipeline.DeliveryStatusMerged {
+					run.PRMerged = true
+				}
+			})
+			enqueued, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now())
+			if err != nil {
+				t.Fatalf("EnqueueDeliveryPolls: %v", err)
+			}
+			operations, err := f.ops.List(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enqueued != 1 || len(operations) != 1 {
+				t.Fatalf("enqueued=%d operations=%+v; esperado 1 reconcile", enqueued, operations)
+			}
+			if operations[0].Action != ActionDeliveryPoll || !isDeliveryReconcileOperation(&operations[0]) {
+				t.Fatalf("auto enfileirou operação não-reconcile: %+v", operations[0])
+			}
+		})
+	}
+}
+
+func TestEnqueueDeliveryReconcileAutoNoOrphanRecovery(t *testing.T) {
+	f := newControlDeliveryFixture(t, "pr", "auto")
+	run := f.seedPollRun(t, "run-reconcile-auto-orphan", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+		run.Delivery.Status = "remediating"
 	})
-	t.Run("fetch_error_uses_cache", func(t *testing.T) {
-		f, run := seed(t, "run-reconcile-gate-fetch-error")
-		// Fonte inválida/arquivo ausente: Fetch falha e cai só no cache.
-		if err := os.Remove(filepath.Join(f.root, "tasks", "001.md")); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().UTC()); err != nil || n != 1 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
-		operations, err := f.ops.List(0)
-		if err != nil || len(operations) != 1 || !isDeliveryReconcileOperation(&operations[0]) || operations[0].RunID != run.ID {
-			t.Fatalf("operations=%+v err=%v", operations, err)
-		}
+	if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 1 {
+		t.Fatalf("enqueued=%d err=%v", n, err)
+	}
+	loaded, err := pipeline.LoadRun(f.cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Delivery.Status != "remediating" {
+		t.Fatalf("auto não deveria recuperar órfão no tick: status=%q", loaded.Delivery.Status)
+	}
+
+	delegated := newControlDeliveryFixture(t, "pr", "delegated")
+	drun := delegated.seedPollRun(t, "run-reconcile-delegated-orphan", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+		run.Delivery.Status = "remediating"
 	})
+	if _, err := EnqueueDeliveryPolls(context.Background(), delegated.cfg, delegated.store, delegated.ops, time.Now()); err != nil {
+		t.Fatalf("EnqueueDeliveryPolls delegated: %v", err)
+	}
+	dloaded, err := pipeline.LoadRun(delegated.cfg, drun.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dloaded.Delivery.Status == "remediating" {
+		t.Fatalf("delegated deveria recuperar órfão no tick: status=%q", dloaded.Delivery.Status)
+	}
 }
 
 func TestEnqueueDeliveryReconcileDedupeAndRetry(t *testing.T) {
 	t.Run("interval_zero", func(t *testing.T) {
-		f := newControlDeliveryFixture(t, "pr", "delegated")
-		f.seedPollRun(t, "run-reconcile-interval-zero", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "conflict"
-		})
-		zero := config.Duration(0)
-		f.cfg.Delivery.PollInterval = &zero
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
+		for _, mode := range []string{"delegated", "auto"} {
+			f := newControlDeliveryFixture(t, "pr", mode)
+			f.seedPollRun(t, "run-reconcile-interval-zero-"+mode, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+				run.Delivery.Status = "conflict"
+			})
+			zero := config.Duration(0)
+			f.cfg.Delivery.PollInterval = &zero
+			if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 0 {
+				t.Fatalf("%s: n=%d err=%v", mode, n, err)
+			}
 		}
 	})
 	t.Run("dedupe_and_reenqueue", func(t *testing.T) {
-		f := newControlDeliveryFixture(t, "pr", "delegated")
-		run := f.seedPollRun(t, "run-reconcile-dedupe", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "conflict"
-		})
-		now := time.Now().UTC()
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || n != 1 {
-			t.Fatalf("primeiro tick: n=%d err=%v", n, err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(time.Minute)); err != nil || n != 0 {
-			t.Fatalf("segundo tick: n=%d err=%v", n, err)
-		}
-		op, err := f.ops.ClaimNext()
-		if err != nil || op == nil {
-			t.Fatalf("claim: %+v err=%v", op, err)
-		}
-		if err := f.ops.Finish(op.ID, StatusSucceeded, map[string]any{"status": "paused", "result": pipeline.DeliveryReconcileOpen}, ""); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(2*time.Minute)); err != nil || n != 1 {
-			t.Fatalf("após OPEN novo tick deveria enfileirar: n=%d err=%v", n, err)
-		}
-		operations, err := f.ops.List(0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var queued *Operation
-		for i := range operations {
-			if operations[i].Status == StatusQueued {
-				queued = &operations[i]
-			}
-		}
-		if queued == nil || queued.RunID != run.ID || !isDeliveryReconcileOperation(queued) {
-			t.Fatalf("operação enfileirada = %+v", operations)
-		}
-		claimed, err := f.ops.ClaimNext()
-		if err != nil || claimed == nil {
-			t.Fatalf("claim 2: %+v err=%v", claimed, err)
-		}
-		if err := f.ops.Finish(claimed.ID, StatusFailed, map[string]any{"result": pipeline.DeliveryPollError}, "falha transitória"); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(3*time.Minute)); err != nil || n != 1 {
-			t.Fatalf("após erro novo tick deveria enfileirar: n=%d err=%v", n, err)
+		for _, mode := range []string{"delegated", "auto"} {
+			t.Run(mode, func(t *testing.T) {
+				f := newControlDeliveryFixture(t, "pr", mode)
+				run := f.seedPollRun(t, "run-reconcile-dedupe-"+mode, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+					run.Delivery.Status = "conflict"
+				})
+				now := time.Now().UTC()
+				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || n != 1 {
+					t.Fatalf("primeiro tick: n=%d err=%v", n, err)
+				}
+				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(time.Minute)); err != nil || n != 0 {
+					t.Fatalf("segundo tick: n=%d err=%v", n, err)
+				}
+				op, err := f.ops.ClaimNext()
+				if err != nil || op == nil {
+					t.Fatalf("claim: %+v err=%v", op, err)
+				}
+				if err := f.ops.Finish(op.ID, StatusSucceeded, map[string]any{"status": "paused", "result": pipeline.DeliveryReconcileOpen}, ""); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(2*time.Minute)); err != nil || n != 1 {
+					t.Fatalf("após OPEN novo tick deveria enfileirar: n=%d err=%v", n, err)
+				}
+				operations, err := f.ops.List(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var queued *Operation
+				for i := range operations {
+					if operations[i].Status == StatusQueued {
+						queued = &operations[i]
+					}
+				}
+				if queued == nil || queued.RunID != run.ID || !isDeliveryReconcileOperation(queued) {
+					t.Fatalf("operação enfileirada = %+v", operations)
+				}
+				claimed, err := f.ops.ClaimNext()
+				if err != nil || claimed == nil {
+					t.Fatalf("claim 2: %+v err=%v", claimed, err)
+				}
+				if err := f.ops.Finish(claimed.ID, StatusFailed, map[string]any{"result": pipeline.DeliveryPollError}, "falha transitória"); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(3*time.Minute)); err != nil || n != 1 {
+					t.Fatalf("após erro novo tick deveria enfileirar: n=%d err=%v", n, err)
+				}
+			})
 		}
 	})
 	t.Run("completed_run_not_reenqueued", func(t *testing.T) {
-		f := newControlDeliveryFixture(t, "pr", "delegated")
-		run := f.seedPollRun(t, "run-reconcile-completed-race", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "conflict"
-		})
-		now := time.Now().UTC()
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || n != 1 {
-			t.Fatalf("enqueue: n=%d err=%v", n, err)
-		}
-		op, err := f.ops.ClaimNext()
-		if err != nil || op == nil {
-			t.Fatalf("claim: %+v err=%v", op, err)
-		}
-		completed, err := pipeline.LoadRun(f.cfg, run.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		completed.Status = "succeeded"
-		completed.PRMerged = true
-		completed.Delivery.Status = pipeline.DeliveryStatusMerged
-		completed.Delivery.NextPollAt = time.Time{}
-		if err := pipeline.SaveRun(f.cfg, completed); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.ops.Finish(op.ID, StatusSucceeded, nil, ""); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(time.Minute)); err != nil || n != 0 {
-			t.Fatalf("run concluída não deveria reenfileirar: n=%d err=%v", n, err)
-		}
-		loaded, err := pipeline.LoadRun(f.cfg, run.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if loaded.Status != "succeeded" || !loaded.PRMerged || loaded.Delivery.Status != pipeline.DeliveryStatusMerged || !loaded.Delivery.NextPollAt.IsZero() {
-			t.Fatalf("run.json regrediu: %+v %+v", loaded, loaded.Delivery)
-		}
-	})
-	t.Run("needs_input_and_pause_marker_between_ticks", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			mutate func(*testing.T, *controlDeliveryFixture, *pipeline.RunState)
-		}{
-			{name: "needs_input", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-				run.Status = "needs_input"
-			}},
-			{name: "pause_marker", mutate: func(t *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
-				if err := os.WriteFile(filepath.Join(f.cfg.RunsDir(), run.ID, pipeline.PauseMarker), []byte("pause\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := newControlDeliveryFixture(t, "pr", "delegated")
-				run := f.seedPollRun(t, "run-reconcile-race-"+tc.name, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+		for _, mode := range []string{"delegated", "auto"} {
+			t.Run(mode, func(t *testing.T) {
+				f := newControlDeliveryFixture(t, "pr", mode)
+				run := f.seedPollRun(t, "run-reconcile-completed-race-"+mode, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 					run.Delivery.Status = "conflict"
 				})
-				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 1 {
+				now := time.Now().UTC()
+				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || n != 1 {
 					t.Fatalf("enqueue: n=%d err=%v", n, err)
 				}
 				op, err := f.ops.ClaimNext()
 				if err != nil || op == nil {
 					t.Fatalf("claim: %+v err=%v", op, err)
 				}
-				current, err := pipeline.LoadRun(f.cfg, run.ID)
+				completed, err := pipeline.LoadRun(f.cfg, run.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				tc.mutate(t, f, current)
-				if err := pipeline.SaveRun(f.cfg, current); err != nil {
+				completed.Status = "succeeded"
+				completed.PRMerged = true
+				completed.Delivery.Status = pipeline.DeliveryStatusMerged
+				completed.Delivery.NextPollAt = time.Time{}
+				if err := pipeline.SaveRun(f.cfg, completed); err != nil {
 					t.Fatal(err)
 				}
 				if err := f.ops.Finish(op.ID, StatusSucceeded, nil, ""); err != nil {
 					t.Fatal(err)
 				}
-				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().Add(time.Minute)); err != nil || n != 0 {
-					t.Fatalf("n=%d err=%v; esperado 0", n, err)
+				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now.Add(time.Minute)); err != nil || n != 0 {
+					t.Fatalf("run concluída não deveria reenfileirar: n=%d err=%v", n, err)
+				}
+				loaded, err := pipeline.LoadRun(f.cfg, run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if loaded.Status != "succeeded" || !loaded.PRMerged || loaded.Delivery.Status != pipeline.DeliveryStatusMerged || !loaded.Delivery.NextPollAt.IsZero() {
+					t.Fatalf("run.json regrediu: %+v %+v", loaded, loaded.Delivery)
 				}
 			})
+		}
+	})
+	t.Run("needs_input_and_pause_marker_between_ticks", func(t *testing.T) {
+		for _, mode := range []string{"delegated", "auto"} {
+			for _, tc := range []struct {
+				name   string
+				mutate func(*testing.T, *controlDeliveryFixture, *pipeline.RunState)
+			}{
+				{name: "needs_input", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+					run.Status = "needs_input"
+				}},
+				{name: "pause_marker", mutate: func(t *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+					if err := os.WriteFile(filepath.Join(f.cfg.RunsDir(), run.ID, pipeline.PauseMarker), []byte("pause\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}},
+			} {
+				t.Run(tc.name+"_"+mode, func(t *testing.T) {
+					f := newControlDeliveryFixture(t, "pr", mode)
+					run := f.seedPollRun(t, "run-reconcile-race-"+tc.name+"-"+mode, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+						run.Delivery.Status = "conflict"
+					})
+					if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 1 {
+						t.Fatalf("enqueue: n=%d err=%v", n, err)
+					}
+					op, err := f.ops.ClaimNext()
+					if err != nil || op == nil {
+						t.Fatalf("claim: %+v err=%v", op, err)
+					}
+					current, err := pipeline.LoadRun(f.cfg, run.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tc.mutate(t, f, current)
+					if err := pipeline.SaveRun(f.cfg, current); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.ops.Finish(op.ID, StatusSucceeded, nil, ""); err != nil {
+						t.Fatal(err)
+					}
+					if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now().Add(time.Minute)); err != nil || n != 0 {
+						t.Fatalf("n=%d err=%v; esperado 0", n, err)
+					}
+				})
+			}
 		}
 	})
 }

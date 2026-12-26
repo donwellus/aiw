@@ -50,6 +50,26 @@ func assertNoCompletionEvents(t *testing.T, cfgRoot, runID string) {
 	}
 }
 
+func TestNormalizeDeliveryReconcileMode(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"":            MergeModeManual,
+		"manual":      MergeModeManual,
+		" MANUAL ":    MergeModeManual,
+		"delegated":   MergeModeDelegated,
+		" DELEGATED ": MergeModeDelegated,
+		"auto":        MergeModeAuto,
+		" AUTO ":      MergeModeAuto,
+		"bogus":       "",
+		"other":       "",
+	}
+	for input, want := range cases {
+		if got := NormalizeDeliveryReconcileMode(input); got != want {
+			t.Fatalf("NormalizeDeliveryReconcileMode(%q) = %q, esperado %q", input, got, want)
+		}
+	}
+}
+
 func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
 	t.Parallel()
 	base := func() *RunState {
@@ -94,7 +114,21 @@ func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
 		{name: "none", mode: MergeModeManual, mutate: func(r *RunState) { r.DeliveryMode = DeliveryModeNone }},
 		{name: "sem_pr", mode: MergeModeManual, mutate: func(r *RunState) { r.PRURL = "" }},
 		{name: "sem_delivery", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery = nil }},
-		{name: "merge_auto", mode: ""},
+		{name: "auto_paused", mode: MergeModeAuto, mutate: func(r *RunState) { r.Delivery.Status = "paused" }, eligible: true},
+		{name: "auto_waiting_ci", mode: MergeModeAuto, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusWaitingCI }, eligible: true},
+		{name: "auto_conflict", mode: MergeModeAuto, mutate: func(r *RunState) { r.Delivery.Status = "conflict" }, eligible: true},
+		{name: "auto_merged_sem_prmerged", mode: MergeModeAuto, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusMerged }, eligible: true},
+		{name: "auto_merged_com_prmerged", mode: MergeModeAuto, mutate: func(r *RunState) {
+			r.PRMerged = true
+			r.Delivery.Status = DeliveryStatusMerged
+		}, eligible: true},
+		{name: "auto_remediating", mode: MergeModeAuto, mutate: func(r *RunState) { r.Delivery.Status = "remediating" }, eligible: true},
+		{name: "auto_needs_input", mode: MergeModeAuto, mutate: func(r *RunState) { r.Status = "needs_input" }},
+		{name: "auto_local", mode: MergeModeAuto, mutate: func(r *RunState) { r.DeliveryMode = DeliveryModeLocal }},
+		{name: "auto_sem_pr", mode: MergeModeAuto, mutate: func(r *RunState) { r.PRURL = "" }},
+		{name: "auto_sem_delivery", mode: MergeModeAuto, mutate: func(r *RunState) { r.Delivery = nil }},
+		{name: "merge_auto", mode: MergeModeAuto, eligible: true},
+		{name: "merge_vazio", mode: "", eligible: false},
 		{name: "merge_desconhecido", mode: "bogus"},
 	}
 	for _, tc := range cases {
@@ -128,6 +162,9 @@ func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
 		{name: "pr_review_manual", mode: MergeModeManual, status: DeliveryStatusPRReview},
 		{name: "manual_review_delegated", mode: MergeModeDelegated, status: DeliveryStatusManualReview},
 		{name: "merged_sem_prmerged", mode: MergeModeDelegated, status: DeliveryStatusMerged},
+		{name: "auto_paused", mode: MergeModeAuto, status: "paused"},
+		{name: "auto_waiting_ci", mode: MergeModeAuto, status: DeliveryStatusWaitingCI},
+		{name: "auto_conflict", mode: MergeModeAuto, status: "conflict"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,160 +317,201 @@ func TestReconcileMergedPRPendingDecision(t *testing.T) {
 	})
 }
 
-func TestReconcileMergedPROpenPreservesState(t *testing.T) {
+func TestReconcileMergedPRBogusModeRejected(t *testing.T) {
 	t.Parallel()
-	f := newReconcileFixture(t, "run-reconcile-open", MergeModeDelegated, "conflict")
-	next := time.Now().Add(5 * time.Minute).UTC()
-	f.run.Delivery.NextPollAt = next
-	if err := SaveRun(f.cfg, f.run); err != nil {
-		t.Fatal(err)
-	}
-	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE"}
+	f := newReconcileFixture(t, "run-reconcile-bogus", "bogus", "conflict")
+	f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 	path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
 	if err != nil {
 		t.Fatalf("ReconcileMergedPR: %v", err)
 	}
-	if result.Result != DeliveryReconcileOpen || result.Skipped || result.Merged {
+	if !result.Skipped || result.Result != DeliveryPollSkipped {
 		t.Fatalf("resultado = %+v", result)
 	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if f.stub.ChecksCalls != 0 {
+		t.Fatalf("Checks chamado %d vez(es)", f.stub.ChecksCalls)
 	}
+	after, _ := os.ReadFile(path)
 	if string(before) != string(after) {
-		t.Fatalf("run.json alterado em OPEN:\nantes=%s\ndepois=%s", before, after)
+		t.Fatalf("run.json alterado com merge bogus")
 	}
 	assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
-	if f.source.markDoneCount() != 0 || len(f.seam.mergeCalls()) != 0 {
-		t.Fatalf("OPEN não deveria escrever/mergear: markDone=%d merge=%d", f.source.markDoneCount(), len(f.seam.mergeCalls()))
+	if counts := eventCounts(t, f.cfg.Root, f.run.ID); counts[DeliveryReconcileEvent] != 0 {
+		t.Fatalf("delivery.reconcile emitido com bogus: %+v", counts)
 	}
-	if f.stub.ChecksCalls != 1 || f.stub.FreshnessCalls != 0 || f.stub.RerunCalls != 0 || f.stub.RefreshCalls != 0 {
-		t.Fatalf("provider calls: checks=%d freshness=%d rerun=%d refresh=%d",
-			f.stub.ChecksCalls, f.stub.FreshnessCalls, f.stub.RerunCalls, f.stub.RefreshCalls)
-	}
-	event := lastEvent(t, f.cfg.Root, f.run.ID, DeliveryReconcileEvent)
-	if event["result"] != DeliveryReconcileOpen || event["state"] != "OPEN" {
-		t.Fatalf("evento = %+v", event)
+}
+
+func TestReconcileMergedPROpenPreservesState(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{MergeModeDelegated, MergeModeAuto} {
+		t.Run(mode, func(t *testing.T) {
+			f := newReconcileFixture(t, "run-reconcile-open-"+mode, mode, "conflict")
+			next := time.Now().Add(5 * time.Minute).UTC()
+			f.run.Delivery.NextPollAt = next
+			if err := SaveRun(f.cfg, f.run); err != nil {
+				t.Fatal(err)
+			}
+			f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE"}
+			path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("ReconcileMergedPR: %v", err)
+			}
+			if result.Result != DeliveryReconcileOpen || result.Skipped || result.Merged {
+				t.Fatalf("resultado = %+v", result)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) != string(after) {
+				t.Fatalf("run.json alterado em OPEN:\nantes=%s\ndepois=%s", before, after)
+			}
+			assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
+			if f.source.markDoneCount() != 0 || len(f.seam.mergeCalls()) != 0 {
+				t.Fatalf("OPEN não deveria escrever/mergear: markDone=%d merge=%d", f.source.markDoneCount(), len(f.seam.mergeCalls()))
+			}
+			if f.stub.ChecksCalls != 1 || f.stub.FreshnessCalls != 0 || f.stub.RerunCalls != 0 || f.stub.RefreshCalls != 0 {
+				t.Fatalf("provider calls: checks=%d freshness=%d rerun=%d refresh=%d",
+					f.stub.ChecksCalls, f.stub.FreshnessCalls, f.stub.RerunCalls, f.stub.RefreshCalls)
+			}
+			event := lastEvent(t, f.cfg.Root, f.run.ID, DeliveryReconcileEvent)
+			if event["result"] != DeliveryReconcileOpen || event["state"] != "OPEN" {
+				t.Fatalf("evento = %+v", event)
+			}
+		})
 	}
 }
 
 func TestReconcileMergedPRClosedNoop(t *testing.T) {
 	t.Parallel()
-	f := newReconcileFixture(t, "run-reconcile-closed", MergeModeDelegated, "conflict")
-	child := &RunState{
-		ID:           "run-reconcile-closed-child",
-		Task:         f.run.Task,
-		Source:       f.run.Source,
-		Ref:          f.run.Ref,
-		Repo:         f.run.Repo,
-		Branch:       "aiw/child",
-		Status:       "paused",
-		Stage:        "deliver",
-		DeliveryMode: DeliveryModePR,
-		StackParent:  &StackParentState{TaskID: f.run.Task.ExternalID, RunID: f.run.ID},
-		PRURL:        "https://github.com/owner/repo/pull/43",
-		Delivery:     &DeliveryState{Provider: "github", Kind: "pull_request", Status: DeliveryStatusPRReview},
-		Gates:        map[string]string{"spec": "approved", "plan": "approved"},
-		Artifacts:    map[string]string{},
-		CreatedAt:    time.Now().UTC(),
-		UpdatedAt:    time.Now().UTC(),
-	}
-	if err := SaveRun(f.cfg, child); err != nil {
-		t.Fatal(err)
-	}
-	f.stub.Status = prStatus{State: "CLOSED", Mergeable: "UNKNOWN"}
-	parentPath := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
-	childPath := filepath.Join(f.cfg.RunsDir(), child.ID, "run.json")
-	parentBefore, err := os.ReadFile(parentPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	childBefore, err := os.ReadFile(childPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, mode := range []string{MergeModeDelegated, MergeModeAuto} {
+		t.Run(mode, func(t *testing.T) {
+			f := newReconcileFixture(t, "run-reconcile-closed-"+mode, mode, "conflict")
+			child := &RunState{
+				ID:           "run-reconcile-closed-child-" + mode,
+				Task:         f.run.Task,
+				Source:       f.run.Source,
+				Ref:          f.run.Ref,
+				Repo:         f.run.Repo,
+				Branch:       "aiw/child",
+				Status:       "paused",
+				Stage:        "deliver",
+				DeliveryMode: DeliveryModePR,
+				StackParent:  &StackParentState{TaskID: f.run.Task.ExternalID, RunID: f.run.ID},
+				PRURL:        "https://github.com/owner/repo/pull/43",
+				Delivery:     &DeliveryState{Provider: "github", Kind: "pull_request", Status: DeliveryStatusPRReview},
+				Gates:        map[string]string{"spec": "approved", "plan": "approved"},
+				Artifacts:    map[string]string{},
+				CreatedAt:    time.Now().UTC(),
+				UpdatedAt:    time.Now().UTC(),
+			}
+			if err := SaveRun(f.cfg, child); err != nil {
+				t.Fatal(err)
+			}
+			f.stub.Status = prStatus{State: "CLOSED", Mergeable: "UNKNOWN"}
+			parentPath := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
+			childPath := filepath.Join(f.cfg.RunsDir(), child.ID, "run.json")
+			parentBefore, err := os.ReadFile(parentPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			childBefore, err := os.ReadFile(childPath)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
-	if err != nil {
-		t.Fatalf("ReconcileMergedPR: %v", err)
-	}
-	if result.Result != DeliveryReconcileClosed || result.Skipped || result.Merged {
-		t.Fatalf("resultado = %+v", result)
-	}
-	parentAfter, _ := os.ReadFile(parentPath)
-	childAfter, _ := os.ReadFile(childPath)
-	if string(parentBefore) != string(parentAfter) {
-		t.Fatalf("run pai alterada em CLOSED")
-	}
-	if string(childBefore) != string(childAfter) {
-		t.Fatalf("run filha alterada em CLOSED")
-	}
-	assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
-	childCounts := eventCounts(t, f.cfg.Root, child.ID)
-	if childCounts["run.needs_input"] != 0 {
-		t.Fatalf("recordPRClosed não deveria ser chamado pela varredura: %+v", childCounts)
-	}
-	if f.source.markDoneCount() != 0 || len(f.seam.mergeCalls()) != 0 {
-		t.Fatalf("CLOSED não deveria escrever/mergear")
+			result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("ReconcileMergedPR: %v", err)
+			}
+			if result.Result != DeliveryReconcileClosed || result.Skipped || result.Merged {
+				t.Fatalf("resultado = %+v", result)
+			}
+			parentAfter, _ := os.ReadFile(parentPath)
+			childAfter, _ := os.ReadFile(childPath)
+			if string(parentBefore) != string(parentAfter) {
+				t.Fatalf("run pai alterada em CLOSED")
+			}
+			if string(childBefore) != string(childAfter) {
+				t.Fatalf("run filha alterada em CLOSED")
+			}
+			assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
+			childCounts := eventCounts(t, f.cfg.Root, child.ID)
+			if childCounts["run.needs_input"] != 0 {
+				t.Fatalf("recordPRClosed não deveria ser chamado pela varredura: %+v", childCounts)
+			}
+			if f.source.markDoneCount() != 0 || len(f.seam.mergeCalls()) != 0 {
+				t.Fatalf("CLOSED não deveria escrever/mergear")
+			}
+		})
 	}
 }
 
 func TestReconcileMergedPRTransientError(t *testing.T) {
 	t.Parallel()
-	f := newReconcileFixture(t, "run-reconcile-error", MergeModeDelegated, "conflict")
-	path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checks := 0
-	f.stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
-		checks++
-		if checks == 1 {
-			return prStatus{}, errors.New("falha temporária no host")
-		}
-		return prStatus{State: "MERGED", Mergeable: "UNKNOWN"}, nil
-	}
+	for _, mode := range []string{MergeModeDelegated, MergeModeAuto} {
+		t.Run(mode, func(t *testing.T) {
+			f := newReconcileFixture(t, "run-reconcile-error-"+mode, mode, "conflict")
+			path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks := 0
+			f.stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
+				checks++
+				if checks == 1 {
+					return prStatus{}, errors.New("falha temporária no host")
+				}
+				return prStatus{State: "MERGED", Mergeable: "UNKNOWN"}, nil
+			}
 
-	result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
-	if err == nil {
-		t.Fatal("esperava erro transitório")
-	}
-	if result == nil || result.Result != DeliveryPollError || result.Reason == "" {
-		t.Fatalf("resultado = %+v", result)
-	}
-	after, _ := os.ReadFile(path)
-	if string(before) != string(after) {
-		t.Fatalf("run.json alterado em erro transitório")
-	}
-	assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
-	event := lastEvent(t, f.cfg.Root, f.run.ID, DeliveryReconcileEvent)
-	if event["result"] != DeliveryPollError || event["state"] != "" {
-		t.Fatalf("evento = %+v", event)
-	}
-	if f.stub.ChecksCalls != 1 {
-		t.Fatalf("Checks = %d, esperado 1", f.stub.ChecksCalls)
-	}
+			result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+			if err == nil {
+				t.Fatal("esperava erro transitório")
+			}
+			if result == nil || result.Result != DeliveryPollError || result.Reason == "" {
+				t.Fatalf("resultado = %+v", result)
+			}
+			after, _ := os.ReadFile(path)
+			if string(before) != string(after) {
+				t.Fatalf("run.json alterado em erro transitório")
+			}
+			assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
+			event := lastEvent(t, f.cfg.Root, f.run.ID, DeliveryReconcileEvent)
+			if event["result"] != DeliveryPollError || event["state"] != "" {
+				t.Fatalf("evento = %+v", event)
+			}
+			if f.stub.ChecksCalls != 1 {
+				t.Fatalf("Checks = %d, esperado 1", f.stub.ChecksCalls)
+			}
 
-	result, err = f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
-	if err != nil {
-		t.Fatalf("segundo ciclo: %v", err)
-	}
-	if result.Result != DeliveryPollMerged || !result.Merged {
-		t.Fatalf("resultado = %+v", result)
-	}
-	loaded := f.reload(t)
-	if loaded.Status != "succeeded" {
-		t.Fatalf("status = %q", loaded.Status)
-	}
-	if f.stub.ChecksCalls != 2 {
-		t.Fatalf("Checks = %d, esperado 2", f.stub.ChecksCalls)
+			result, err = f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("segundo ciclo: %v", err)
+			}
+			if result.Result != DeliveryPollMerged || !result.Merged {
+				t.Fatalf("resultado = %+v", result)
+			}
+			loaded := f.reload(t)
+			if loaded.Status != "succeeded" {
+				t.Fatalf("status = %q", loaded.Status)
+			}
+			if f.stub.ChecksCalls != 2 {
+				t.Fatalf("Checks = %d, esperado 2", f.stub.ChecksCalls)
+			}
+		})
 	}
 }
 
@@ -499,32 +577,34 @@ func TestReconcileMergedPRGates(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newReconcileFixture(t, "run-reconcile-gate-"+tc.name, MergeModeDelegated, "conflict")
-			f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
-			tc.mutate(t, f)
-			path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
-			if err != nil {
-				t.Fatalf("ReconcileMergedPR: %v", err)
-			}
-			if !result.Skipped || result.Result != DeliveryPollSkipped {
-				t.Fatalf("resultado = %+v", result)
-			}
-			if f.stub.ChecksCalls != 0 {
-				t.Fatalf("Checks chamado %d vez(es)", f.stub.ChecksCalls)
-			}
-			after, _ := os.ReadFile(path)
-			if string(before) != string(after) {
-				t.Fatalf("run.json alterado com gate ativo")
-			}
-			assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
-			tc.check(t, f)
-		})
+		for _, mode := range []string{MergeModeDelegated, MergeModeAuto} {
+			t.Run(tc.name+"_"+mode, func(t *testing.T) {
+				f := newReconcileFixture(t, "run-reconcile-gate-"+tc.name+"-"+mode, mode, "conflict")
+				f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
+				tc.mutate(t, f)
+				path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+				if err != nil {
+					t.Fatalf("ReconcileMergedPR: %v", err)
+				}
+				if !result.Skipped || result.Result != DeliveryPollSkipped {
+					t.Fatalf("resultado = %+v", result)
+				}
+				if f.stub.ChecksCalls != 0 {
+					t.Fatalf("Checks chamado %d vez(es)", f.stub.ChecksCalls)
+				}
+				after, _ := os.ReadFile(path)
+				if string(before) != string(after) {
+					t.Fatalf("run.json alterado com gate ativo")
+				}
+				assertNoCompletionEvents(t, f.cfg.Root, f.run.ID)
+				tc.check(t, f)
+			})
+		}
 	}
 }
 
@@ -716,4 +796,36 @@ func TestReconcileMergedPRIdempotentAndRestart(t *testing.T) {
 	if success := lastEvent(t, recovery.cfg.Root, recovery.run.ID, "run.succeeded"); !strings.Contains(success["reason"].(string), "delivery_poll_recovery") {
 		t.Fatalf("reason = %v", success["reason"])
 	}
+
+	t.Run("auto_crash_recovery_queries_provider", func(t *testing.T) {
+		f := newReconcileFixture(t, "run-reconcile-auto-recovery", MergeModeAuto, DeliveryStatusMerged)
+		f.run.PRMerged = true
+		f.run.Delivery.MergedAt = time.Now().UTC()
+		if err := SaveRun(f.cfg, f.run); err != nil {
+			t.Fatal(err)
+		}
+		f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
+		result, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+		if err != nil {
+			t.Fatalf("ReconcileMergedPR recovery auto: %v", err)
+		}
+		if result.Result != DeliveryPollMerged || !result.Merged || f.stub.ChecksCalls != 1 {
+			t.Fatalf("resultado=%+v checks=%d", result, f.stub.ChecksCalls)
+		}
+		loaded := f.reload(t)
+		if loaded.Status != "succeeded" || f.source.markDoneCount() != 1 {
+			t.Fatalf("run não concluída: %+v markDone=%d", loaded, f.source.markDoneCount())
+		}
+		second, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID)
+		if err != nil {
+			t.Fatalf("segunda chamada: %v", err)
+		}
+		if !second.Skipped || f.stub.ChecksCalls != 1 {
+			t.Fatalf("segunda chamada deveria ser skipped: %+v calls=%d", second, f.stub.ChecksCalls)
+		}
+		recCounts := eventCounts(t, f.cfg.Root, f.run.ID)
+		if recCounts["delivery.merged"] != 0 || recCounts["pr.merged"] != 0 || recCounts["run.succeeded"] != 1 {
+			t.Fatalf("recuperação auto não deveria duplicar merge: %+v", recCounts)
+		}
+	})
 }

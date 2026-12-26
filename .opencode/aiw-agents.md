@@ -32,7 +32,7 @@ no handoff (`investigation.md`/`issue-draft.json`).
 Ao receber um pedido de fluxo de desenvolvimento, responda literalmente
 **"use o AIW-Coordinator"** e não tente executar a operação.
 
-## Runs `delivery.merge: manual|delegated`
+## Runs `delivery.merge: manual|delegated|auto`
 
 Runs manuais em `awaiting_review`/`waiting_ci`/`ready_to_merge`/`needs_decision` (e
 `manual_review` legado) e delegated em `pr_review`/`auto_merge_enabled` avançam
@@ -43,18 +43,19 @@ arma/rearma o auto-merge e conclui a run com write-back quando o host mergeia;
 `auto_merge_enabled` não é conclusão. `resume` força uma passagem imediata;
 `aiw_merge` no manual apenas reconcilia PR já `MERGED` (PR aberto retorna
 pendência/erro claro) e, como no delegated, pode responder busy se houver poll em
-voo. Runs `paused` com PR conhecido fora desses estados (ex.: `waiting_ci`,
-`conflict`, `remediating`, `merging`, `open`, vazio) são reconciliadas
-automaticamente no mesmo ciclo de `delivery.poll_interval` (inclusive no tick
-imediato de startup/restart), sem `aiw_resume`: a varredura consulta só o estado
-do PR e conclui apenas com `state == MERGED`, pelo caminho terminal existente,
-sem engine, remediação de CI, merge ou alteração do worktree. `OPEN`/`CLOSED`
-sem merge e erro transitório são no-op; `needs_input` não é reconciliada.
-`delivery_next_poll_at` em `situation`/`status` mostra a próxima passagem; a
-reconciliação não o grava. Pausa global, drain, `PAUSE` da run e `aiw:hold`
-bloqueiam passagem e reconciliação; `delivery.poll_interval: 0` e `--once`
-desligam ambas.
-Plan/Build apenas leem esse estado, sem operar o fluxo.
+voo. Em `auto` não há passagem periódica nem auto-merge de `OPEN`: runs `paused`
+com PR conhecido fora desses estados em `manual`/`delegated` (ex.: `waiting_ci`,
+`conflict`, `remediating`, `merging`, `open`, vazio) e qualquer run `paused` com
+PR conhecido em `auto` são reconciliadas automaticamente no mesmo ciclo de
+`delivery.poll_interval` (inclusive no tick imediato de startup/restart), sem
+`aiw_resume`: a varredura consulta só o estado do PR e conclui apenas com
+`state == MERGED`, pelo caminho terminal existente, sem engine, remediação de
+CI, merge ou alteração do worktree. `OPEN`/`CLOSED` sem merge e erro transitório
+são no-op; `needs_input` não é reconciliada. `delivery_next_poll_at` em
+`situation`/`status` mostra a próxima passagem; a reconciliação não o grava (em
+`auto` não há passagem periódica). Pausa global, drain, `PAUSE` da run e
+`aiw:hold` bloqueiam passagem e reconciliação; `delivery.poll_interval: 0` e
+`--once` desligam ambas. Plan/Build apenas leem esse estado, sem operar o fluxo.
 
 ## Handoff
 

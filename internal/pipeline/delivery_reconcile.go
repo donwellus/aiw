@@ -19,11 +19,30 @@ const (
 	DeliveryReconcileEvent  = "delivery.reconcile"
 )
 
+// NormalizeDeliveryReconcileMode normaliza delivery.merge para a varredura
+// leve de reconciliação de PR mergeado. Vazio usa o default manual; auto é
+// aceito; valores desconhecidos não são elegíveis.
+func NormalizeDeliveryReconcileMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", MergeModeManual:
+		return MergeModeManual
+	case MergeModeDelegated:
+		return MergeModeDelegated
+	case MergeModeAuto:
+		return MergeModeAuto
+	default:
+		return ""
+	}
+}
+
 // DeliveryReconcileEligible valida se uma run pausada com PR conhecido deve ser
-// reconciliada pela varredura de PR mergeado. Ficam fora da varredura runs não
-// pausadas (incluindo needs_input), entrega que não seja PR e os estados já
-// cobertos pela passagem periódica existente. Os gates (pausa global, drain,
-// PAUSE e hold) ficam a cargo do chamador.
+// reconciliada pela varredura de PR mergeado. Recebe o modo já normalizado
+// (manual, delegated ou auto). Ficam fora da varredura runs não pausadas
+// (incluindo needs_input), entrega que não seja PR e, em manual/delegated, os
+// estados já cobertos pela passagem periódica existente. Em auto não há
+// passagem periódica, então toda run pausada com PR conhecido é elegível,
+// independentemente de delivery.status. Os gates (pausa global, drain, PAUSE e
+// hold) ficam a cargo do chamador.
 func DeliveryReconcileEligible(run *RunState, mergeMode string) (bool, string) {
 	if run == nil {
 		return false, "run ausente"
@@ -31,7 +50,7 @@ func DeliveryReconcileEligible(run *RunState, mergeMode string) (bool, string) {
 	if run.Status != "paused" {
 		return false, "run não está pausada (status " + run.Status + ")"
 	}
-	if mergeMode != MergeModeManual && mergeMode != MergeModeDelegated {
+	if mergeMode != MergeModeManual && mergeMode != MergeModeDelegated && mergeMode != MergeModeAuto {
 		return false, "delivery.merge " + mergeMode + " não permite reconciliação"
 	}
 	if !deliveryPollPRMode(run) {
@@ -43,8 +62,10 @@ func DeliveryReconcileEligible(run *RunState, mergeMode string) (bool, string) {
 	if run.Delivery == nil {
 		return false, "run sem estado de delivery"
 	}
-	if eligible, _ := DeliveryPollEligible(run, mergeMode); eligible {
-		return false, "estado já coberto pela passagem periódica"
+	if mergeMode != MergeModeAuto {
+		if eligible, _ := DeliveryPollEligible(run, mergeMode); eligible {
+			return false, "estado já coberto pela passagem periódica"
+		}
 	}
 	return true, ""
 }
@@ -66,7 +87,7 @@ func (p *Pipeline) ReconcileMergedPR(ctx context.Context, runID string) (*Delive
 		RunStatus:      run.Status,
 		DeliveryStatus: deliveryStatusOf(run),
 	}
-	mode := NormalizeDeliveryPollMode(p.Cfg.Delivery.Merge)
+	mode := NormalizeDeliveryReconcileMode(p.Cfg.Delivery.Merge)
 	if eligible, reason := DeliveryReconcileEligible(run, mode); !eligible {
 		return skippedDeliveryPoll(result, reason), nil
 	}

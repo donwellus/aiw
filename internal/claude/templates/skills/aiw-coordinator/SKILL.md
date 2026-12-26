@@ -287,16 +287,25 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `auto_merge_enabled` NÃO é conclusão; a conclusão vem da passagem que vê
   `delivery.Status=merged`. `resume`/`mcp__aiw__merge` manuais são force-pass; se
   houver poll em voo, a tool pode responder busy — aguarde a operação atual.
+- Em `delivery.merge: auto`, o worker é síncrono; se a run pausar em `deliver`
+  com PR conhecido (ex.: timeout de CI), o daemon reconcilia automaticamente um
+  PR já `MERGED` no ciclo de `delivery.poll_interval` (tick imediato de
+  startup/restart + periódico), sem `aiw_resume`, sem passagem periódica de
+  review/CI e sem auto-merge de PR `OPEN`.
 - `delivery_next_poll_at` em `mcp__aiw__situation`/`mcp__aiw__status` mostra a
-  próxima passagem em `manual` e `delegated`; `hold`/`PAUSE` da run a bloqueiam.
-- Runs `paused` com PR conhecido fora dos estados da passagem periódica (ex.:
-  `waiting_ci`, `conflict`, `remediating`, `merging`, `open`, vazio) são
+  próxima passagem em `manual` e `delegated` (hint só da passagem periódica; em
+  `auto` não há passagem periódica); `hold`/`PAUSE` da run bloqueiam a passagem
+  e a reconciliação de PR mergeado.
+- Runs `paused` com PR conhecido (em `manual`/`delegated`, fora dos estados da
+  passagem periódica, ex.: `waiting_ci`, `conflict`, `remediating`, `merging`,
+  `open`, vazio; em `auto`, qualquer run pausada com PR conhecido) são
   reconciliadas automaticamente pelo daemon no ciclo de `delivery.poll_interval`
   (tick imediato de startup/restart + periódico), sem `aiw_resume`: consulta
   somente o estado do PR e conclui apenas com `state == MERGED` pelo caminho
   terminal existente (write-back e task `succeeded`), sem engine, CI, merge ou
-  alteração do worktree. `OPEN`/`CLOSED` sem merge e erro transitório são no-op;
-  `needs_input` não é reconciliada. A varredura não grava
+  alteração do worktree. Em `auto` a reconciliação é a única ação do loop (sem
+  passagem periódica nem auto-merge de `OPEN`). `OPEN`/`CLOSED` sem merge e erro
+  transitório são no-op; `needs_input` não é reconciliada. A varredura não grava
   `delivery_next_poll_at`; pausa global, drain, `PAUSE` da run e `aiw:hold` a
   bloqueiam, e `delivery.poll_interval: 0`/`--once` a desligam. Após a
   conclusão, `situation`/`status` mostram `status=succeeded`,

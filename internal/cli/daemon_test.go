@@ -208,6 +208,48 @@ func TestDeliveryPollLoopTickReconciles(t *testing.T) {
 			t.Fatalf("operations=%+v err=%v", operations, err)
 		}
 	})
+	t.Run("merge_auto_reconciles", func(t *testing.T) {
+		cfg, store, ops, run := newDaemonDeliveryFixture(t, "run-daemon-reconcile-auto")
+		cfg.Delivery.Merge = pipeline.MergeModeAuto
+		now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
+		n, err := deliveryPollTick(context.Background(), cfg, store, ops, false, now)
+		if err != nil || n != 1 {
+			t.Fatalf("tick auto: n=%d err=%v", n, err)
+		}
+		operations, err := ops.List(0)
+		if err != nil || len(operations) != 1 {
+			t.Fatalf("operations=%+v err=%v", operations, err)
+		}
+		if operations[0].Action != control.ActionDeliveryPoll || operations[0].Args["reconcile"] != "merged_pr" {
+			t.Fatalf("operação = %+v", operations[0])
+		}
+		loaded, err := pipeline.LoadRun(cfg, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !loaded.Delivery.NextPollAt.IsZero() {
+			t.Fatalf("reconciliação em auto não deveria gravar next_poll_at: %v", loaded.Delivery.NextPollAt)
+		}
+		if n, err := deliveryPollTick(context.Background(), cfg, store, ops, true, now.Add(time.Minute)); err != nil || n != 0 {
+			t.Fatalf("drain ativo auto: n=%d err=%v", n, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if n, err := deliveryPollTick(ctx, cfg, store, ops, false, now.Add(2*time.Minute)); err != nil || n != 0 {
+			t.Fatalf("ctx cancelado auto: n=%d err=%v", n, err)
+		}
+		if deliveryPollLoopEnabled(true, cfg.Delivery.PollIntervalValue()) {
+			t.Fatal("--once não deveria habilitar o loop em auto")
+		}
+		zero := config.Duration(0)
+		cfg.Delivery.PollInterval = &zero
+		if deliveryPollLoopEnabled(false, cfg.Delivery.PollIntervalValue()) {
+			t.Fatal("poll_interval: 0 não deveria habilitar o loop em auto")
+		}
+		if n, err := deliveryPollTick(context.Background(), cfg, store, ops, false, now.Add(3*time.Minute)); err != nil || n != 0 {
+			t.Fatalf("poll_interval zero em auto: n=%d err=%v", n, err)
+		}
+	})
 	t.Run("periodic_ticks", func(t *testing.T) {
 		cfg, store, ops, _ := newDaemonDeliveryFixture(t, "run-daemon-reconcile-periodic")
 		ctx, cancel := context.WithCancel(context.Background())
