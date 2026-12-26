@@ -269,8 +269,6 @@ func (p *Pipeline) retryPRJSONOnce(ctx context.Context, run *RunState, trace tel
 	p.save(run, p.runDir(run))
 
 	data := p.promptData(run)
-	data.Diff = p.readWork(run, "diff.patch")
-	data.TestLog = p.readWork(run, "test.log")
 	prompt, renderErr := p.renderPrompt(run, "pr", data)
 	if renderErr != nil {
 		return true, false, true, nil

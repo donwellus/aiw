@@ -31,6 +31,11 @@ Contexto da mudança:
 - Resumo da implementação: {{.ImplementPath}}
 - Artefato a gravar: {{.PRPath}}
 
+Use o resumo da implementação e a revisão como contexto principal para o
+título e o corpo; consulte o diff e o log de testes pelos caminhos acima
+apenas quando necessário. O conteúdo integral desses arquivos não é
+incluído neste prompt.
+
 ## Convenção do repositório
 
 1. Leia `AGENTS.md`, `CLAUDE.md` e `CONTRIBUTING.md` na raiz do repositório
@@ -65,11 +70,5 @@ title: <título em uma única linha>
 - Não é necessário incluir o vínculo com a tarefa nem a linha `Run:`; o
   pipeline acrescenta ou deduplica as linhas canônicas. Se decidir incluir,
   use no máximo uma linha de vínculo e uma linha `Run:`.
-
-Diff atual:
-{{.Diff}}
-
-Log de testes:
-{{.TestLog}}
 
 Responda em português.

@@ -104,8 +104,6 @@ func (p *Pipeline) resolvePRMetadata(ctx context.Context, run *RunState, trace t
 	}
 
 	data := p.promptData(run)
-	data.Diff = p.readWork(run, "diff.patch")
-	data.TestLog = p.readWork(run, "test.log")
 	prompt, err := p.renderPrompt(run, "pr", data)
 	if err != nil {
 		p.prMetaFallback(run, path, "render_error", err.Error())
