@@ -33,14 +33,20 @@ func RenderText(w io.Writer, report *Report) error {
 			if stage.DurationMS > 0 {
 				duration = fmt.Sprintf("%dms", stage.DurationMS)
 			}
-			fmt.Fprintf(&b, "- %s: status=%s duração=%s engine=%s model=%s tokens=%d/%d custo=US$ %.4f erro=%s\n",
+			usage := fmt.Sprintf("tokens=%d/%d", stage.InputTokens, stage.OutputTokens)
+			if stage.CacheReadInputTokens != 0 || stage.CacheCreationInputTokens != 0 || stage.ReasoningTokens != 0 {
+				usage += fmt.Sprintf(" cache=%d/%d reasoning=%d", stage.CacheReadInputTokens, stage.CacheCreationInputTokens, stage.ReasoningTokens)
+			}
+			if stage.PromptBytes != 0 {
+				usage += fmt.Sprintf(" prompt_bytes=%d", stage.PromptBytes)
+			}
+			fmt.Fprintf(&b, "- %s: status=%s duração=%s engine=%s model=%s %s custo=US$ %.4f erro=%s\n",
 				stage.Name,
 				orDash(stage.Status),
 				duration,
 				orDash(stage.Engine),
 				orDash(stage.Model),
-				stage.InputTokens,
-				stage.OutputTokens,
+				usage,
 				stage.CostUSD,
 				orDash(stage.Error),
 			)
@@ -201,8 +207,22 @@ func renderSummaryText(b *strings.Builder, summary Summary) {
 		)
 	}
 	fmt.Fprintf(b, "pr: %s\n", orDash(summary.PRURL))
-	fmt.Fprintf(b, "uso: US$ %.4f (%d in / %d out tokens)\n",
-		summary.Usage.CostUSD, summary.Usage.InputTokens, summary.Usage.OutputTokens)
+	usageLine := fmt.Sprintf("uso: US$ %.4f (%d in / %d out tokens", summary.Usage.CostUSD, summary.Usage.InputTokens, summary.Usage.OutputTokens)
+	if summary.Usage.CacheReadInputTokens != 0 || summary.Usage.CacheCreationInputTokens != 0 || summary.Usage.ReasoningTokens != 0 {
+		usageLine += fmt.Sprintf("; cache read %d / write %d; reasoning %d", summary.Usage.CacheReadInputTokens, summary.Usage.CacheCreationInputTokens, summary.Usage.ReasoningTokens)
+	}
+	usageLine += ")"
+	fmt.Fprintf(b, "%s\n", usageLine)
+	if summary.Usage.PromptBytes != 0 || summary.Usage.InlineDiffBytes != 0 || summary.Usage.InlineTestLogBytes != 0 || summary.Usage.InlineCILogBytes != 0 || summary.Usage.InlineFeedbackBytes != 0 {
+		fmt.Fprintf(b, "prompt: %d bytes (~%d tokens estimados); inline: diff=%d test_log=%d ci_log=%d feedback=%d\n",
+			summary.Usage.PromptBytes,
+			summary.Usage.PromptTokensEstimate,
+			summary.Usage.InlineDiffBytes,
+			summary.Usage.InlineTestLogBytes,
+			summary.Usage.InlineCILogBytes,
+			summary.Usage.InlineFeedbackBytes,
+		)
+	}
 	fmt.Fprintf(b, "erro: %s\n", orDash(summary.Error))
 	nextAction := summary.NextStep.Action
 	if strings.TrimSpace(nextAction) == "" {

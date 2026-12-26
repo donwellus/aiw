@@ -300,6 +300,15 @@ func (s *lfSpan) Generation(g Generation) {
 	if g.Usage.CostUSD != 0 {
 		attrs = append(attrs, attribute.Float64("gen_ai.usage.cost", g.Usage.CostUSD))
 	}
+	if g.Usage.CacheReadInputTokens != 0 {
+		attrs = append(attrs, attribute.Int("gen_ai.usage.cache_read.input_tokens", g.Usage.CacheReadInputTokens))
+	}
+	if g.Usage.CacheCreationInputTokens != 0 {
+		attrs = append(attrs, attribute.Int("gen_ai.usage.cache_creation.input_tokens", g.Usage.CacheCreationInputTokens))
+	}
+	if g.Usage.ReasoningTokens != 0 {
+		attrs = append(attrs, attribute.Int("gen_ai.usage.reasoning_tokens", g.Usage.ReasoningTokens))
+	}
 	level := g.Level
 	if level == "" {
 		level = "DEFAULT"

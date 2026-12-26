@@ -3493,10 +3493,12 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		level = "ERROR"
 	}
 	generationMetadata := map[string]any{
-		"engine":      engineName,
-		"command":     res.Command,
-		"duration_ms": res.Duration.Milliseconds(),
-		"profile":     exec.Profile,
+		"engine":                 engineName,
+		"command":                res.Command,
+		"duration_ms":            res.Duration.Milliseconds(),
+		"profile":                exec.Profile,
+		"prompt_bytes":           len(prompt),
+		"prompt_tokens_estimate": estimatePromptTokens(len(prompt)),
 	}
 	if exec.Agent != "" {
 		generationMetadata["agent"] = exec.Agent
@@ -3516,9 +3518,12 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 		Input:  prompt,
 		Output: res.Output,
 		Usage: telemetry.Usage{
-			InputTokens:  res.Usage.InputTokens,
-			OutputTokens: res.Usage.OutputTokens,
-			CostUSD:      res.Usage.CostUSD,
+			InputTokens:              res.Usage.InputTokens,
+			OutputTokens:             res.Usage.OutputTokens,
+			CostUSD:                  res.Usage.CostUSD,
+			CacheCreationInputTokens: res.Usage.CacheCreationInputTokens,
+			CacheReadInputTokens:     res.Usage.CacheReadInputTokens,
+			ReasoningTokens:          res.Usage.ReasoningTokens,
 		},
 		Metadata: generationMetadata,
 		Level:    level,
@@ -3547,15 +3552,20 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	}
 	p.save(run, p.runDir(run))
 	meta := map[string]any{
-		"stage":         billingStage,
-		"step":          displayName,
-		"engine":        engineName,
-		"model":         effectiveModel,
-		"cost_usd":      res.Usage.CostUSD,
-		"input_tokens":  res.Usage.InputTokens,
-		"output_tokens": res.Usage.OutputTokens,
-		"duration_ms":   res.Duration.Milliseconds(),
-		"profile":       exec.Profile,
+		"stage":                       billingStage,
+		"step":                        displayName,
+		"engine":                      engineName,
+		"model":                       effectiveModel,
+		"cost_usd":                    res.Usage.CostUSD,
+		"input_tokens":                res.Usage.InputTokens,
+		"output_tokens":               res.Usage.OutputTokens,
+		"cache_creation_input_tokens": res.Usage.CacheCreationInputTokens,
+		"cache_read_input_tokens":     res.Usage.CacheReadInputTokens,
+		"reasoning_tokens":            res.Usage.ReasoningTokens,
+		"prompt_bytes":                len(prompt),
+		"prompt_tokens_estimate":      estimatePromptTokens(len(prompt)),
+		"duration_ms":                 res.Duration.Milliseconds(),
+		"profile":                     exec.Profile,
 	}
 	if exec.Agent != "" {
 		meta["agent"] = exec.Agent
@@ -3718,19 +3728,12 @@ func (p *Pipeline) humanFeedback(run *RunState, stage string) string {
 }
 
 // renderPrompt seleciona o prompt do conjunto do pipeline, audita a seleção em
-// prompt.selected e renderiza com a semântica histórica (missingkey=zero).
+// prompt.selected (com a composição do prompt renderizado) e renderiza com a
+// semântica histórica (missingkey=zero).
 func (p *Pipeline) renderPrompt(run *RunState, name string, data prompts.Data) (string, error) {
 	sel, ok := p.Prompts().Selected(name)
 	if !ok {
 		return "", fmt.Errorf("prompt %s não encontrado", name)
-	}
-	if run != nil {
-		appendEvent(p.runDir(run), "prompt.selected", map[string]any{
-			"prompt": name,
-			"source": string(sel.Source),
-			"path":   sel.Path,
-			"sha256": sel.SHA256,
-		})
 	}
 	tmpl, err := template.New(name).Option("missingkey=zero").Parse(sel.Body)
 	if err != nil {
@@ -3740,7 +3743,49 @@ func (p *Pipeline) renderPrompt(run *RunState, name string, data prompts.Data) (
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", err
 	}
-	return buf.String(), nil
+	rendered := buf.String()
+	if run != nil {
+		meta := map[string]any{
+			"prompt": name,
+			"source": string(sel.Source),
+			"path":   sel.Path,
+			"sha256": sel.SHA256,
+		}
+		addPromptComposition(meta, data, rendered)
+		appendEvent(p.runDir(run), "prompt.selected", meta)
+	}
+	return rendered, nil
+}
+
+// estimatePromptTokens estima tokens do prompt a partir do tamanho em bytes.
+// É uma heurística grosseira (~4 bytes por token) para comparação relativa
+// entre chamadas; o uso real vem do engine.
+func estimatePromptTokens(promptBytes int) int {
+	if promptBytes <= 0 {
+		return 0
+	}
+	return (promptBytes + 3) / 4
+}
+
+// addPromptComposition registra o tamanho do prompt renderizado e os blocos
+// inline que mais pesam no contexto (diff, logs, feedback, spec/plano
+// embutidos). Campos zerados são omitidos para manter o evento compacto.
+func addPromptComposition(meta map[string]any, data prompts.Data, rendered string) {
+	meta["prompt_bytes"] = len(rendered)
+	meta["prompt_tokens_estimate"] = estimatePromptTokens(len(rendered))
+	inline := map[string]int{
+		"inline_diff_bytes":     len(data.Diff) + len(data.ProportionalDiff) + len(data.ExternalDiff),
+		"inline_test_log_bytes": len(data.TestLog),
+		"inline_ci_log_bytes":   len(data.CIFailure),
+		"inline_feedback_bytes": len(data.ExternalFeedback) + len(data.Feedback) + len(data.Guidance) + len(data.HumanFeedback) + len(data.HumanDecisions) + len(data.ReviewDecisionFeedback),
+		"inline_spec_bytes":     len(data.ReviewDecisionSpec),
+		"inline_plan_bytes":     len(data.ReviewDecisionPlan),
+	}
+	for key, value := range inline {
+		if value > 0 {
+			meta[key] = value
+		}
+	}
 }
 
 func (p *Pipeline) snapshotDiff(run *RunState) (string, error) {

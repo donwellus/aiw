@@ -196,6 +196,32 @@ func TestClaudeRunPromptViaStdinAndAllowedTools(t *testing.T) {
 	}
 }
 
+func TestClaudeRunParsesCacheUsage(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := `#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"sess-cache","total_cost_usd":0.02,"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":30,"cache_read_input_tokens":70}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClaude("claude", config.EngineConfig{Driver: "claude", Bin: bin}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Run(context.Background(), Request{Stage: "intake", Prompt: "p", Workdir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Usage.CacheCreationInputTokens != 30 || res.Usage.CacheReadInputTokens != 70 {
+		t.Fatalf("cache usage inesperado: %+v", res.Usage)
+	}
+	if res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 || res.Usage.CostUSD != 0.02 {
+		t.Fatalf("usage base inesperado: %+v", res.Usage)
+	}
+}
+
 func TestClaudeRunWithoutAllowedTools(t *testing.T) {
 	fake := newClaudeFake(t)
 	cfg := config.EngineConfig{Driver: "claude", Bin: fake.bin}

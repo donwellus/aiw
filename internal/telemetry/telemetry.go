@@ -13,6 +13,10 @@ type Usage struct {
 	InputTokens  int
 	OutputTokens int
 	CostUSD      float64
+	// Cache/reasoning são opcionais e ficam zero quando o engine não reporta.
+	CacheCreationInputTokens int
+	CacheReadInputTokens     int
+	ReasoningTokens          int
 }
 
 type TraceInfo struct {

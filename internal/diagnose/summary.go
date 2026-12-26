@@ -25,9 +25,12 @@ func buildSummary(run *pipeline.RunState, events []Event, opts Options) Summary 
 		Gates:  buildGates(run),
 		PRURL:  run.PRURL,
 		Usage: UsageSummary{
-			CostUSD:      run.Usage.CostUSD,
-			InputTokens:  run.Usage.InputTokens,
-			OutputTokens: run.Usage.OutputTokens,
+			CostUSD:                  run.Usage.CostUSD,
+			InputTokens:              run.Usage.InputTokens,
+			OutputTokens:             run.Usage.OutputTokens,
+			CacheCreationInputTokens: run.Usage.CacheCreationInputTokens,
+			CacheReadInputTokens:     run.Usage.CacheReadInputTokens,
+			ReasoningTokens:          run.Usage.ReasoningTokens,
 		},
 		StageFilter: opts.Stage,
 	}
@@ -41,6 +44,18 @@ func buildSummary(run *pipeline.RunState, events []Event, opts Options) Summary 
 		}
 		if strings.TrimSpace(summary.PRURL) == "" {
 			summary.PRURL = run.Delivery.URL
+		}
+	}
+	for _, event := range events {
+		switch eventName(event) {
+		case "engine.call":
+			summary.Usage.PromptBytes += intValue(event["prompt_bytes"])
+			summary.Usage.PromptTokensEstimate += intValue(event["prompt_tokens_estimate"])
+		case "prompt.selected":
+			summary.Usage.InlineDiffBytes += intValue(event["inline_diff_bytes"])
+			summary.Usage.InlineTestLogBytes += intValue(event["inline_test_log_bytes"])
+			summary.Usage.InlineCILogBytes += intValue(event["inline_ci_log_bytes"])
+			summary.Usage.InlineFeedbackBytes += intValue(event["inline_feedback_bytes"])
 		}
 	}
 	summary.Error = sanitizeText(primaryError(run, opts.Stage), 4096)
@@ -230,6 +245,11 @@ func buildStages(run *pipeline.RunState, events []Event, opts Options) []StageDi
 			}
 			diag.InputTokens += intValue(event["input_tokens"])
 			diag.OutputTokens += intValue(event["output_tokens"])
+			diag.CacheCreationInputTokens += intValue(event["cache_creation_input_tokens"])
+			diag.CacheReadInputTokens += intValue(event["cache_read_input_tokens"])
+			diag.ReasoningTokens += intValue(event["reasoning_tokens"])
+			diag.PromptBytes += intValue(event["prompt_bytes"])
+			diag.PromptTokensEstimate += intValue(event["prompt_tokens_estimate"])
 			if engineName := strings.TrimSpace(stringValue(event["engine"])); engineName != "" {
 				lastEngine = engineName
 			}

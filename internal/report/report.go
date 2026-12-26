@@ -45,8 +45,12 @@ type Summary struct {
 	TaskCostUSD  float64        `json:"task_cost_usd" yaml:"task_cost_usd"`
 	InputTokens  int            `json:"input_tokens" yaml:"input_tokens"`
 	OutputTokens int            `json:"output_tokens" yaml:"output_tokens"`
-	ActiveClaims int            `json:"active_claims" yaml:"active_claims"`
-	StaleClaims  int            `json:"stale_claims" yaml:"stale_claims"`
+	// Cache/reasoning agregados das runs; zero quando o engine não reporta.
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty" yaml:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty" yaml:"cache_read_input_tokens,omitempty"`
+	ReasoningTokens          int `json:"reasoning_tokens,omitempty" yaml:"reasoning_tokens,omitempty"`
+	ActiveClaims             int `json:"active_claims" yaml:"active_claims"`
+	StaleClaims              int `json:"stale_claims" yaml:"stale_claims"`
 }
 
 type StatusCount struct {
@@ -55,38 +59,41 @@ type StatusCount struct {
 }
 
 type Task struct {
-	ID               string                         `json:"id" yaml:"id"`
-	Title            string                         `json:"title" yaml:"title"`
-	Source           string                         `json:"source" yaml:"source"`
-	Status           string                         `json:"status" yaml:"status"`
-	Stage            string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
-	Delivery         string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
-	DeliveryState    *pipeline.DeliveryStateView    `json:"delivery_state,omitempty" yaml:"delivery_state,omitempty"`
-	BaseSync         *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
-	ExternalSync     *pipeline.ExternalSyncState    `json:"external_sync,omitempty" yaml:"external_sync,omitempty"`
-	BranchSync       *pipeline.BranchSyncState      `json:"branch_sync,omitempty" yaml:"branch_sync,omitempty"`
-	BranchSyncAction string                         `json:"branch_sync_action,omitempty" yaml:"branch_sync_action,omitempty"`
-	BaseUpdate       *pipeline.BaseUpdateState      `json:"base_update,omitempty" yaml:"base_update,omitempty"`
-	BaseCommit       string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
-	BaseBranch       string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
-	StackParent      *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
-	Network          *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
-	Scope            *pipeline.ScopeState           `json:"scope,omitempty" yaml:"scope,omitempty"`
-	ScopeAmendments  []pipeline.ScopeAmendment      `json:"scope_amendments,omitempty" yaml:"scope_amendments,omitempty"`
-	RunID            string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
-	Location         string                         `json:"location,omitempty" yaml:"location,omitempty"`
-	DependsOn        []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
-	BlockedBy        []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
-	BlockedReason    string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
-	Author           string                         `json:"author,omitempty" yaml:"author,omitempty"`
-	ApprovalReason   string                         `json:"approval_reason,omitempty" yaml:"approval_reason,omitempty"`
-	CostUSD          float64                        `json:"cost_usd" yaml:"cost_usd"`
-	InputTokens      int                            `json:"input_tokens" yaml:"input_tokens"`
-	OutputTokens     int                            `json:"output_tokens" yaml:"output_tokens"`
-	UpdatedAt        time.Time                      `json:"updated_at" yaml:"updated_at"`
-	PRURL            string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
-	CILogs           map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
-	Error            string                         `json:"error,omitempty" yaml:"error,omitempty"`
+	ID                       string                         `json:"id" yaml:"id"`
+	Title                    string                         `json:"title" yaml:"title"`
+	Source                   string                         `json:"source" yaml:"source"`
+	Status                   string                         `json:"status" yaml:"status"`
+	Stage                    string                         `json:"stage,omitempty" yaml:"stage,omitempty"`
+	Delivery                 string                         `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	DeliveryState            *pipeline.DeliveryStateView    `json:"delivery_state,omitempty" yaml:"delivery_state,omitempty"`
+	BaseSync                 *pipeline.BaseSyncState        `json:"base_sync,omitempty" yaml:"base_sync,omitempty"`
+	ExternalSync             *pipeline.ExternalSyncState    `json:"external_sync,omitempty" yaml:"external_sync,omitempty"`
+	BranchSync               *pipeline.BranchSyncState      `json:"branch_sync,omitempty" yaml:"branch_sync,omitempty"`
+	BranchSyncAction         string                         `json:"branch_sync_action,omitempty" yaml:"branch_sync_action,omitempty"`
+	BaseUpdate               *pipeline.BaseUpdateState      `json:"base_update,omitempty" yaml:"base_update,omitempty"`
+	BaseCommit               string                         `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
+	BaseBranch               string                         `json:"base_branch,omitempty" yaml:"base_branch,omitempty"`
+	StackParent              *pipeline.StackParentState     `json:"stack_parent,omitempty" yaml:"stack_parent,omitempty"`
+	Network                  *pipeline.NetworkState         `json:"network,omitempty" yaml:"network,omitempty"`
+	Scope                    *pipeline.ScopeState           `json:"scope,omitempty" yaml:"scope,omitempty"`
+	ScopeAmendments          []pipeline.ScopeAmendment      `json:"scope_amendments,omitempty" yaml:"scope_amendments,omitempty"`
+	RunID                    string                         `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Location                 string                         `json:"location,omitempty" yaml:"location,omitempty"`
+	DependsOn                []string                       `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
+	BlockedBy                []string                       `json:"blocked_by,omitempty" yaml:"blocked_by,omitempty"`
+	BlockedReason            string                         `json:"blocked_reason,omitempty" yaml:"blocked_reason,omitempty"`
+	Author                   string                         `json:"author,omitempty" yaml:"author,omitempty"`
+	ApprovalReason           string                         `json:"approval_reason,omitempty" yaml:"approval_reason,omitempty"`
+	CostUSD                  float64                        `json:"cost_usd" yaml:"cost_usd"`
+	InputTokens              int                            `json:"input_tokens" yaml:"input_tokens"`
+	OutputTokens             int                            `json:"output_tokens" yaml:"output_tokens"`
+	CacheCreationInputTokens int                            `json:"cache_creation_input_tokens,omitempty" yaml:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int                            `json:"cache_read_input_tokens,omitempty" yaml:"cache_read_input_tokens,omitempty"`
+	ReasoningTokens          int                            `json:"reasoning_tokens,omitempty" yaml:"reasoning_tokens,omitempty"`
+	UpdatedAt                time.Time                      `json:"updated_at" yaml:"updated_at"`
+	PRURL                    string                         `json:"pr_url,omitempty" yaml:"pr_url,omitempty"`
+	CILogs                   map[string]pipeline.CILogState `json:"ci_logs,omitempty" yaml:"ci_logs,omitempty"`
+	Error                    string                         `json:"error,omitempty" yaml:"error,omitempty"`
 	// DeliveryNextPollAt é o hint de quando o daemon pretende executar a
 	// próxima passagem periódica de delivery (delivery.merge: manual ou
 	// delegated).
@@ -171,6 +178,9 @@ func Build(cfg *config.Config, store *state.Store, opts Options) (*Report, error
 		report.Summary.CostUSD += run.Usage.CostUSD
 		report.Summary.InputTokens += run.Usage.InputTokens
 		report.Summary.OutputTokens += run.Usage.OutputTokens
+		report.Summary.CacheCreationInputTokens += run.Usage.CacheCreationInputTokens
+		report.Summary.CacheReadInputTokens += run.Usage.CacheReadInputTokens
+		report.Summary.ReasoningTokens += run.Usage.ReasoningTokens
 		runsByID[run.ID] = run
 		key := keys.Key(firstNonEmpty(run.Task.Source, run.Source), run.Task.ExternalID, run.Task.ClaimKey)
 		if current, ok := latestByKey[key]; !ok || runTime(run).After(runTime(current)) {
@@ -388,6 +398,9 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.CostUSD = run.Usage.CostUSD
 	row.InputTokens = run.Usage.InputTokens
 	row.OutputTokens = run.Usage.OutputTokens
+	row.CacheCreationInputTokens = run.Usage.CacheCreationInputTokens
+	row.CacheReadInputTokens = run.Usage.CacheReadInputTokens
+	row.ReasoningTokens = run.Usage.ReasoningTokens
 	row.PRURL = run.PRURL
 	if run.CIFix != nil {
 		row.CILogs = run.CIFix.CILogs

@@ -103,6 +103,47 @@ func TestEngineCallRecordsEffectiveModel(t *testing.T) {
 	}
 }
 
+func TestEngineCallRecordsPromptMetricsAndCacheUsage(t *testing.T) {
+	root := t.TempDir()
+	worktree := t.TempDir()
+	bin := writeFakeOpencode(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0.001,"tokens":{"input":120,"output":30,"reasoning":9,"cache":{"read":70,"write":30}}}}`)
+	p := newCallEnginePipeline(t, root, bin, nil, "provider/model")
+	run := newCallEngineRun(t, root, worktree)
+	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.engine-call"})
+
+	prompt := "prompt-metricas-1234567890"
+	if _, err := p.callEngineNamed(context.Background(), run, trace, "implement", "implement", "opencode", "", prompt, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := LoadRun(p.Cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Usage.CacheReadInputTokens != 70 || loaded.Usage.CacheCreationInputTokens != 30 || loaded.Usage.ReasoningTokens != 9 {
+		t.Fatalf("usage acumulado de cache inesperado: %+v", loaded.Usage)
+	}
+
+	wantPromptTokens := (len(prompt) + 3) / 4
+	events := readEvents(t, p.Cfg, run.ID)
+	for _, event := range events {
+		if event["name"] != "engine.call" || event["step"] != "implement" {
+			continue
+		}
+		if int(event["prompt_bytes"].(float64)) != len(prompt) {
+			t.Fatalf("prompt_bytes = %v, esperado %d", event["prompt_bytes"], len(prompt))
+		}
+		if int(event["prompt_tokens_estimate"].(float64)) != wantPromptTokens {
+			t.Fatalf("prompt_tokens_estimate = %v, esperado %d", event["prompt_tokens_estimate"], wantPromptTokens)
+		}
+		if int(event["cache_read_input_tokens"].(float64)) != 70 || int(event["cache_creation_input_tokens"].(float64)) != 30 || int(event["reasoning_tokens"].(float64)) != 9 {
+			t.Fatalf("evento sem cache/reasoning esperados: %+v", event)
+		}
+		return
+	}
+	t.Fatalf("evento engine.call ausente: %+v", events)
+}
+
 func TestEngineCallRecordsConfiguredModel(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

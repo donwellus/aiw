@@ -89,9 +89,16 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		cost = estimatePricingCost(o.cfg.Pricing, effectiveModel, acc.inputTokens, acc.outputTokens)
 	}
 	result := Result{
-		Output:        acc.text(),
-		SessionID:     acc.sessionID,
-		Usage:         Usage{InputTokens: acc.inputTokens, OutputTokens: acc.outputTokens, CostUSD: cost},
+		Output:    acc.text(),
+		SessionID: acc.sessionID,
+		Usage: Usage{
+			InputTokens:              acc.inputTokens,
+			OutputTokens:             acc.outputTokens,
+			CostUSD:                  cost,
+			CacheCreationInputTokens: acc.cacheCreationTokens,
+			CacheReadInputTokens:     acc.cacheReadTokens,
+			ReasoningTokens:          acc.reasoningTokens,
+		},
 		Model:         effectiveModel,
 		ModelVariant:  modelVariant,
 		Raw:           stdout.Bytes(),
@@ -124,14 +131,17 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 }
 
 type opencodeAcc struct {
-	sessionID    string
-	cost         float64
-	inputTokens  int
-	outputTokens int
-	modelID      string
-	providerID   string
-	variant      string
-	texts        []string
+	sessionID           string
+	cost                float64
+	inputTokens         int
+	outputTokens        int
+	cacheCreationTokens int
+	cacheReadTokens     int
+	reasoningTokens     int
+	modelID             string
+	providerID          string
+	variant             string
+	texts               []string
 }
 
 func (a *opencodeAcc) text() string {
@@ -180,11 +190,19 @@ func collectOpencodeUsage(value any, acc *opencodeAcc) {
 		if m, ok := source["tokens"].(map[string]any); ok {
 			acc.inputTokens += tokenField(m, "input", "input_tokens", "prompt")
 			acc.outputTokens += tokenField(m, "output", "output_tokens", "completion")
+			acc.reasoningTokens += tokenField(m, "reasoning", "reasoning_tokens")
+			read, write := cacheTokenFields(m)
+			acc.cacheReadTokens += read
+			acc.cacheCreationTokens += write
 			return
 		}
 		if m, ok := source["usage"].(map[string]any); ok {
 			acc.inputTokens += tokenField(m, "input", "input_tokens", "prompt_tokens")
 			acc.outputTokens += tokenField(m, "output", "output_tokens", "completion_tokens")
+			acc.reasoningTokens += tokenField(m, "reasoning", "reasoning_tokens")
+			read, write := cacheTokenFields(m)
+			acc.cacheReadTokens += read
+			acc.cacheCreationTokens += write
 		}
 	case []any:
 		for _, item := range typed {
@@ -264,6 +282,23 @@ func isTextPart(m map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// cacheTokenFields extrai tokens de cache do mapa de uso. Aceita o bloco
+// aninhado "cache" (read/write) usado pelo opencode e aliases planos usados
+// por outros provedores. Blocos aninhados têm precedência.
+func cacheTokenFields(m map[string]any) (read, write int) {
+	if cache, ok := m["cache"].(map[string]any); ok {
+		read = tokenField(cache, "read", "cache_read_input_tokens", "cache_read")
+		write = tokenField(cache, "write", "creation", "cache_creation_input_tokens", "cache_write")
+	}
+	if read == 0 {
+		read = tokenField(m, "cache_read_input_tokens", "cache_read", "cacheRead")
+	}
+	if write == 0 {
+		write = tokenField(m, "cache_creation_input_tokens", "cache_write", "cache_write_input_tokens", "cacheCreation")
+	}
+	return read, write
 }
 
 // tokenField devolve o primeiro alias presente e conversível em inteiro.

@@ -77,6 +77,9 @@ func renderTable(w io.Writer, report *Report, width int) error {
 	fmt.Fprintf(w, "  runs: %d\n", report.Summary.Runs)
 	fmt.Fprintf(w, "  custo: US$ %.4f (todas as runs); US$ %.4f (última por tarefa)\n", report.Summary.CostUSD, report.Summary.TaskCostUSD)
 	fmt.Fprintf(w, "  tokens: %d in / %d out\n", report.Summary.InputTokens, report.Summary.OutputTokens)
+	if report.Summary.CacheReadInputTokens != 0 || report.Summary.CacheCreationInputTokens != 0 || report.Summary.ReasoningTokens != 0 {
+		fmt.Fprintf(w, "  cache: %d read / %d write; reasoning: %d\n", report.Summary.CacheReadInputTokens, report.Summary.CacheCreationInputTokens, report.Summary.ReasoningTokens)
+	}
 	fmt.Fprintf(w, "  claims: %d ativos (%d vencidos)\n", report.Summary.ActiveClaims, report.Summary.StaleClaims)
 
 	fmt.Fprintln(w, "\nTAREFAS")
@@ -225,6 +228,9 @@ func renderMarkdown(w io.Writer, report *Report) error {
 	fmt.Fprintf(w, "| Custo acumulado | US$ %.4f |\n", report.Summary.CostUSD)
 	fmt.Fprintf(w, "| Custo da última run por tarefa | US$ %.4f |\n", report.Summary.TaskCostUSD)
 	fmt.Fprintf(w, "| Tokens | %d in / %d out |\n", report.Summary.InputTokens, report.Summary.OutputTokens)
+	if report.Summary.CacheReadInputTokens != 0 || report.Summary.CacheCreationInputTokens != 0 || report.Summary.ReasoningTokens != 0 {
+		fmt.Fprintf(w, "| Tokens em cache | %d read / %d write; reasoning %d |\n", report.Summary.CacheReadInputTokens, report.Summary.CacheCreationInputTokens, report.Summary.ReasoningTokens)
+	}
 	fmt.Fprintf(w, "| Claims | %d ativos, %d vencidos |\n", report.Summary.ActiveClaims, report.Summary.StaleClaims)
 
 	fmt.Fprintln(w, "\n## Tarefas")
@@ -357,7 +363,8 @@ tr:hover td { background: #f8fafc; }
 <tr><td>Custo acumulado</td><td>{{cost .Summary.CostUSD}}</td></tr>
 <tr><td>Custo da última run por tarefa</td><td>{{cost .Summary.TaskCostUSD}}</td></tr>
 <tr><td>Tokens</td><td>{{.Summary.InputTokens}} in / {{.Summary.OutputTokens}} out</td></tr>
-<tr><td>Claims</td><td>{{.Summary.ActiveClaims}} ativos, {{.Summary.StaleClaims}} vencidos</td></tr>
+{{if or .Summary.CacheReadInputTokens .Summary.CacheCreationInputTokens .Summary.ReasoningTokens}}<tr><td>Tokens em cache</td><td>{{.Summary.CacheReadInputTokens}} read / {{.Summary.CacheCreationInputTokens}} write; reasoning {{.Summary.ReasoningTokens}}</td></tr>
+{{end}}<tr><td>Claims</td><td>{{.Summary.ActiveClaims}} ativos, {{.Summary.StaleClaims}} vencidos</td></tr>
 </table>
 
 <h2>Tarefas</h2>

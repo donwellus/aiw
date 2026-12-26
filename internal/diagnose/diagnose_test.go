@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/donwellus/aiw/internal/config"
+	"github.com/donwellus/aiw/internal/engine"
 	"github.com/donwellus/aiw/internal/pipeline"
 	"github.com/donwellus/aiw/internal/source"
 )
@@ -1378,5 +1379,79 @@ func TestClaudeSessionIDPathTraversalRejected(t *testing.T) {
 			assertSnapshotEqual(t, outsideBefore, snapshotTree(t, outside))
 			assertSnapshotEqual(t, homeBefore, snapshotTree(t, home))
 		})
+	}
+}
+
+func TestDiagnoseAggregatesPromptMetricsAndCache(t *testing.T) {
+	root := t.TempDir()
+	worktree := t.TempDir()
+	cfg := testConfig(root)
+	run := testRun("run-metrics", worktree)
+	run.Usage = engine.Usage{
+		InputTokens:              100,
+		OutputTokens:             20,
+		CostUSD:                  0.1,
+		CacheCreationInputTokens: 30,
+		CacheReadInputTokens:     70,
+		ReasoningTokens:          9,
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	writeEventsFile(t, cfg, run.ID, []string{
+		eventLine(t, "engine.call", map[string]any{
+			"stage": "test", "step": "test", "engine": "opencode", "model": "provider/model",
+			"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.1,
+			"cache_creation_input_tokens": 30, "cache_read_input_tokens": 70, "reasoning_tokens": 9,
+			"prompt_bytes": 1000, "prompt_tokens_estimate": 250,
+		}),
+		eventLine(t, "prompt.selected", map[string]any{
+			"prompt": "review", "source": "embedded", "path": "embedded:review.md", "sha256": "abc",
+			"prompt_bytes": 1200, "prompt_tokens_estimate": 300,
+			"inline_diff_bytes": 400, "inline_test_log_bytes": 300, "inline_ci_log_bytes": 200, "inline_feedback_bytes": 100,
+		}),
+	})
+
+	report, err := Build(cfg, run.ID, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := report.Summary.Usage
+	if usage.CacheCreationInputTokens != 30 || usage.CacheReadInputTokens != 70 || usage.ReasoningTokens != 9 {
+		t.Fatalf("usage cache inesperado: %+v", usage)
+	}
+	if usage.PromptBytes != 1000 || usage.PromptTokensEstimate != 250 {
+		t.Fatalf("prompt metrics inesperadas: %+v", usage)
+	}
+	if usage.InlineDiffBytes != 400 || usage.InlineTestLogBytes != 300 || usage.InlineCILogBytes != 200 || usage.InlineFeedbackBytes != 100 {
+		t.Fatalf("inline metrics inesperadas: %+v", usage)
+	}
+	var testStage *StageDiagnostic
+	for i := range report.Stages {
+		if report.Stages[i].Name == "test" {
+			testStage = &report.Stages[i]
+			break
+		}
+	}
+	if testStage == nil {
+		t.Fatalf("estágio test ausente: %+v", report.Stages)
+	}
+	if testStage.CacheCreationInputTokens != 30 || testStage.CacheReadInputTokens != 70 || testStage.ReasoningTokens != 9 || testStage.PromptBytes != 1000 || testStage.PromptTokensEstimate != 250 {
+		t.Fatalf("stage metrics inesperadas: %+v", *testStage)
+	}
+
+	var text strings.Builder
+	if err := RenderText(&text, report); err != nil {
+		t.Fatal(err)
+	}
+	out := text.String()
+	for _, want := range []string{
+		"uso: US$ 0.1000 (100 in / 20 out tokens; cache read 70 / write 30; reasoning 9)",
+		"prompt: 1000 bytes (~250 tokens estimados); inline: diff=400 test_log=300 ci_log=200 feedback=100",
+		"tokens=100/20 cache=70/30 reasoning=9 prompt_bytes=1000",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("texto sem %q:\n%s", want, out)
+		}
 	}
 }
