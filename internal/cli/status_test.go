@@ -569,7 +569,7 @@ func TestShowActiveIncludesBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(state.TaskRecord{Source: "folder", ID: "102", Status: "blocked", DependsOn: []string{"101"}, Title: "Bloqueada"}); err != nil {
+	if err := store.Put(state.TaskRecord{Source: "folder", ID: "102", Status: "blocked", DependsOn: []string{"101"}, BlockedReason: "#101 ainda não concluída", Title: "Bloqueada"}); err != nil {
 		t.Fatal(err)
 	}
 	cmd := &cobra.Command{}
@@ -578,8 +578,76 @@ func TestShowActiveIncludesBlocked(t *testing.T) {
 	if err := showActive(cmd, cfg, store, 300); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "blocked") {
-		t.Fatalf("saída sem blocked:\n%s", out.String())
+	text := out.String()
+	if !strings.Contains(text, "blocked") {
+		t.Fatalf("saída sem blocked:\n%s", text)
+	}
+	if !strings.Contains(text, "DEPS") || !strings.Contains(text, "101") {
+		t.Fatalf("saída sem coluna DEPS/dependência:\n%s", text)
+	}
+	if strings.Contains(text, "ERRO") || strings.Contains(text, "#101 ainda não concluída") {
+		t.Fatalf("motivo de dependência exibido em ERRO:\n%s", text)
+	}
+}
+
+func TestStatusTableBlockedDependencyHasNoErrorColumn(t *testing.T) {
+	rows := statusRowsFromTasks([]state.TaskRecord{{
+		ID:            "102",
+		Source:        "folder",
+		Status:        "blocked",
+		Title:         "Bloqueada",
+		DependsOn:     []string{"248"},
+		BlockedReason: "#248 ainda não concluída",
+	}}, nil)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if rows[0].BlockedReason != "#248 ainda não concluída" {
+		t.Fatalf("BlockedReason = %q", rows[0].BlockedReason)
+	}
+	if rows[0].DependsOn != "248" {
+		t.Fatalf("DependsOn = %q", rows[0].DependsOn)
+	}
+	if got := statusErrorText(rows[0]); got != "" {
+		t.Fatalf("statusErrorText = %q, esperado vazio", got)
+	}
+	if statusHasError(rows) {
+		t.Fatal("statusHasError = true, esperado false")
+	}
+	var out strings.Builder
+	renderStatusTable(&out, rows, 300)
+	text := out.String()
+	if !strings.Contains(text, "DEPS") || !strings.Contains(text, "248") {
+		t.Fatalf("tabela sem DEPS/248:\n%s", text)
+	}
+	if strings.Contains(text, "ERRO") || strings.Contains(text, "#248 ainda não concluída") {
+		t.Fatalf("coluna ERRO/motivo de dependência exibido:\n%s", text)
+	}
+
+	withError := statusRowsFromTasks([]state.TaskRecord{{
+		ID:            "102",
+		Source:        "folder",
+		Status:        "blocked",
+		Title:         "Bloqueada",
+		DependsOn:     []string{"248"},
+		BlockedReason: "#248 ainda não concluída",
+		RunID:         "run-failed",
+	}}, map[string]*pipeline.RunState{
+		"run-failed": {ID: "run-failed", Status: "failed", Stage: "implement", Error: "falha simulada"},
+	})
+	if got := statusErrorText(withError[0]); got != "falha simulada" {
+		t.Fatalf("statusErrorText = %q, esperado erro real", got)
+	}
+	if !statusHasError(withError) {
+		t.Fatal("statusHasError = false, esperado true")
+	}
+	var errOut strings.Builder
+	renderStatusTable(&errOut, withError, 300)
+	errText := errOut.String()
+	for _, want := range []string{"ERRO", "falha simulada", "DEPS", "248"} {
+		if !strings.Contains(errText, want) {
+			t.Fatalf("tabela sem %q:\n%s", want, errText)
+		}
 	}
 }
 

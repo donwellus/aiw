@@ -37,14 +37,23 @@ func TestStatusRowsStackFieldsAndOptionalColumns(t *testing.T) {
 	if row.BaseBranch != "aiw/parent-A" || !strings.Contains(row.StackParent, "A") || !strings.Contains(row.StackParent, "run-parent") {
 		t.Fatalf("row = %+v", row)
 	}
-	if statusErrorText(row) != "aguardando aprovação do PR de #A (reviewDecision=REVIEW_REQUIRED)" {
-		t.Fatalf("motivo = %q", statusErrorText(row))
+	if row.BlockedReason != "aguardando aprovação do PR de #A (reviewDecision=REVIEW_REQUIRED)" {
+		t.Fatalf("BlockedReason preservado = %q", row.BlockedReason)
+	}
+	if got := statusErrorText(row); got != "" {
+		t.Fatalf("statusErrorText(blocked) = %q, esperado vazio", got)
 	}
 	var wide strings.Builder
 	renderStatusTable(&wide, rows, 220)
 	text := wide.String()
 	if !strings.Contains(text, "BASE") || !strings.Contains(text, "PAI") || !strings.Contains(text, "aiw/parent-A") {
 		t.Fatalf("tabela sem colunas BASE/PAI:\n%s", text)
+	}
+	if strings.Contains(text, "ERRO") || strings.Contains(text, "reviewDecision=REVIEW_REQUIRED") {
+		t.Fatalf("motivo de bloqueio apareceu em ERRO:\n%s", text)
+	}
+	if !strings.Contains(text, "DEPS") || !strings.Contains(text, "A") {
+		t.Fatalf("tabela sem coluna DEPS com dependência:\n%s", text)
 	}
 	var noStack strings.Builder
 	renderStatusTable(&noStack, []statusRow{{ID: "C", Status: "paused", Stage: "-", Title: "Sem pilha"}}, 220)
