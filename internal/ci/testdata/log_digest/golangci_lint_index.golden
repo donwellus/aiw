@@ -1,0 +1,21 @@
+{
+  "strategy": "index",
+  "original_bytes": 510,
+  "shown_bytes": 182,
+  "lines_total": 7,
+  "lines_shown": 2,
+  "truncated": true,
+  "text": "golangci-lint: 7 issues em 4 arquivos\ninternal/foo/foo.go (2 issues)\n  govet (1)\n    [L1] erro de formato na chamada\n  unused (1)\n    [L2] variavel nao usada\n... (5 issues omitidas)\n",
+  "failure_index": [
+    "[L1] erro de formato na chamada",
+    "[L2] variavel nao usada",
+    "[L3] linha muito longa excede o limite configurado pela equipe",
+    "[L4] tratamento de erro ignorado",
+    "[L5] outra violacao de estilo detectada pelo linter",
+    "[L6] retorno nao verificado da funcao auxiliar",
+    "[L7] comentario obrigatorio ausente no pacote"
+  ],
+  "omitted_ranges": [
+    "L3-L7"
+  ]
+}

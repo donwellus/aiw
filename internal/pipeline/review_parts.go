@@ -15,19 +15,18 @@ import (
 
 const reviewTestLogLimit = 30000
 
-// applyReviewTestLog preenche o log de testes no dado de revisão, truncando de
-// forma explícita (sem sufixo isolado) e expondo bytes exibidos/total.
-func applyReviewTestLog(data *prompts.Data, testLog string) {
-	data.TestLogTotalBytes = len(testLog)
-	if len(testLog) > reviewTestLogLimit {
-		data.TestLog = testLog[:reviewTestLogLimit]
-		data.TestLogTruncated = true
-		data.TestLogShownBytes = reviewTestLogLimit
-		return
-	}
-	data.TestLog = testLog
-	data.TestLogTruncated = false
-	data.TestLogShownBytes = len(testLog)
+// applyReviewTestLog preenche o log de testes no dado de revisão com o extrato
+// determinístico (linhas citadas, índice de falhas e métricas de bytes).
+func (p *Pipeline) applyReviewTestLog(run *RunState, data *prompts.Data, testLog string) {
+	logPath := p.workArtifact(run, "test.log")
+	d := p.digestPromptLog(run, "review.test_log", logPath, testLog, reviewTestLogLimit)
+	data.TestLog = d.Text
+	data.TestLogTotalBytes = d.OriginalBytes
+	data.TestLogShownBytes = d.ShownBytes
+	data.TestLogTruncated = d.Truncated || d.Strategy != "full"
+	data.TestLogStrategy = string(d.Strategy)
+	data.TestLogFailureIndex = append([]string(nil), d.FailureIndex...)
+	data.TestLogOmittedRanges = append([]string(nil), d.OmittedRanges...)
 }
 
 // removeReviewArtifact apaga o artefato alvo antes de uma chamada ao engine
@@ -73,7 +72,7 @@ func assembleReviewFinal(reviewBody, coverage string) string {
 
 func (p *Pipeline) reviewBaseData(run *RunState, testLog string, round, diffLen, limit int, decision reviewModeDecision, previousReview string) prompts.Data {
 	data := p.promptData(run)
-	applyReviewTestLog(&data, testLog)
+	p.applyReviewTestLog(run, &data, testLog)
 	data.ReviewRound = round
 	if round > 0 {
 		data.CorrectionPath = p.workArtifact(run, fmt.Sprintf("correction-round-%d.md", round))

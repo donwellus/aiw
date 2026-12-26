@@ -97,10 +97,12 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 	if !ok {
 		p.ensureLocalDelivery(run).Status = "tests_failed"
 		p.save(run, p.runDir(run))
+		logPath := p.promptLogPathForFailure(run, failure)
+		logBlock := p.digestLogBlock(run, "delivery.validation", logPath, log, 20000)
 		if failure == "lint" {
-			return nil, fmt.Errorf("%w: lint local falhou após integrar %s\n%s", ErrDeliveryPending, mainRef, truncateForPrompt(log, 20000))
+			return nil, fmt.Errorf("%w: lint local falhou após integrar %s\n%s", ErrDeliveryPending, mainRef, logBlock)
 		}
-		return nil, fmt.Errorf("%w: testes falharam após integrar %s\n%s", ErrDeliveryPending, mainRef, truncateForPrompt(log, 20000))
+		return nil, fmt.Errorf("%w: testes falharam após integrar %s\n%s", ErrDeliveryPending, mainRef, logBlock)
 	}
 	diff, err := p.snapshotDiff(run)
 	if err != nil {

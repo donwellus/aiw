@@ -464,7 +464,7 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			subject = retrySubject
 		}
 		ok, log, failureKind, err := p.runValidationWithRetry(ctx, run, trace, "external-correct", seq, func(kind, failedLog string) error {
-			feedback := pendingFeedback + "\n\n" + validationFailureFeedback(kind, failedLog)
+			feedback := pendingFeedback + "\n\n" + p.validationFailureFeedback(run, kind, failedLog)
 			return p.runExternalCorrection(ctx, run, trace, seq, feedback, budget)
 		})
 		if err != nil {
@@ -475,12 +475,14 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			return externalReviewOutcome{Handled: true}, err
 		}
 		if !ok {
+			logPath := p.promptLogPathForFailure(run, failureKind)
+			logBlock := p.digestLogBlock(run, "external_review.validation", logPath, log, 20000)
 			if failureKind == "lint" {
-				p.writeWork(run, "external-review-blocked.md", "# Review externo bloqueado\n\nO lint local falhou após a correção.\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+				p.writeWork(run, "external-review-blocked.md", "# Review externo bloqueado\n\nO lint local falhou após a correção.\n\n```\n"+logBlock+"\n```\n")
 				p.mirror(run)
 				return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: lint falhou após correção de review externo", ErrDeliveryPending)
 			}
-			p.writeWork(run, "external-review-blocked.md", "# Review externo bloqueado\n\nOs testes falharam após a correção.\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+			p.writeWork(run, "external-review-blocked.md", "# Review externo bloqueado\n\nOs testes falharam após a correção.\n\n```\n"+logBlock+"\n```\n")
 			p.mirror(run)
 			outcomeKind = "tests_failed"
 			p.transitionExternalRestAfterFailure(run, "testes falharam após correção de review")

@@ -427,23 +427,26 @@ func (p *Pipeline) runDecisionProportionalValidation(ctx context.Context, run *R
 		artifactName = "external-review-decision-round.md"
 	}
 	var (
-		ok  bool
-		log string
-		err error
+		ok      bool
+		log     string
+		failure string
+		err     error
 	)
 	if allowCorrectionRetry {
-		ok, log, _, err = p.runValidationWithRetry(ctx, run, trace, "deliver", dr.CorrectionAttempts, func(kind, failedLog string) error {
-			retryFeedback := feedback + "\n\n" + validationFailureFeedback(kind, failedLog)
+		ok, log, failure, err = p.runValidationWithRetry(ctx, run, trace, "deliver", dr.CorrectionAttempts, func(kind, failedLog string) error {
+			retryFeedback := feedback + "\n\n" + p.validationFailureFeedback(run, kind, failedLog)
 			return p.runExternalCorrectionRound(ctx, run, trace, dr.CorrectionAttempts, artifactName, retryFeedback, humanDecisions, budget)
 		})
 	} else {
-		ok, log, _, err = p.runValidation(ctx, run, trace)
+		ok, log, failure, err = p.runValidation(ctx, run, trace)
 	}
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return p.blockDecisionProportional(run, dr, "tests_failed", truncateForPrompt(log, 20000), nil, "")
+		logPath := p.promptLogPathForFailure(run, failure)
+		logBlock := p.digestLogBlock(run, "review_decision.validation", logPath, log, 20000)
+		return p.blockDecisionProportional(run, dr, "tests_failed", logBlock, nil, "")
 	}
 
 	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}

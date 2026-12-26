@@ -1,0 +1,11 @@
+{
+  "strategy": "full",
+  "original_bytes": 52,
+  "shown_bytes": 23,
+  "lines_total": 3,
+  "lines_shown": 3,
+  "truncated": false,
+  "text": "red progress\n100%\nstep\n",
+  "failure_index": [],
+  "omitted_ranges": []
+}

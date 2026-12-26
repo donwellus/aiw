@@ -1,0 +1,5 @@
+internal/foo/foo.go:10:5: erro de formato na chamada (govet)
+internal/foo/foo.go:12:1: variavel nao usada (unused)
+internal/foo/foo.go:14:1: erro de formato na chamada (govet)
+internal/foo/foo.go:16:1: variavel nao usada (unused)
+internal/foo/foo.go:18:1: erro de formato na chamada (govet)

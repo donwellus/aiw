@@ -1,0 +1,11 @@
+{
+  "strategy": "head_tail",
+  "original_bytes": 161,
+  "shown_bytes": 60,
+  "lines_total": 1,
+  "lines_shown": 1,
+  "truncated": true,
+  "text": "[L1] éééééééééééééé\n[L1] (132 bytes omitidos)\n",
+  "failure_index": [],
+  "omitted_ranges": []
+}
