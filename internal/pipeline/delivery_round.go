@@ -110,20 +110,6 @@ func keepState[T any](slot **T) func() {
 	}
 }
 
-// restoreStatusIfPaused devolve delivery.status ao valor anterior à ação que a
-// pausa interrompeu.
-func (p *Pipeline) restoreStatusIfPaused(run *RunState, previous string, err error) {
-	if !errors.Is(err, ErrPauseRequested) || run.Delivery == nil {
-		return
-	}
-	if previous != "" {
-		p.setDeliveryStatus(run, previous)
-		return
-	}
-	run.Delivery.Status = ""
-	p.save(run, p.runDir(run))
-}
-
 // restoreDeliveryStateIfPaused restaura o snapshot completo de delivery quando
 // a ação foi interrompida por pausa, sem deixar worktree_in_use preso.
 func (p *Pipeline) restoreDeliveryStateIfPaused(run *RunState, previous *DeliveryState, err error) {
@@ -149,18 +135,4 @@ func truncateReason(value string, max int) string {
 		return value[:max]
 	}
 	return strings.TrimSpace(value[:max-3]) + "..."
-}
-
-// restoreDeliveryStatusSilent desfaz uma transição transitória (remediating)
-// sem emitir delivery.status; usado no rollback de rodada interrompida por
-// pausa e no início de rodada que falhou antes do engine.
-func (p *Pipeline) restoreDeliveryStatusSilent(run *RunState, previous string) {
-	if run == nil || run.Delivery == nil {
-		return
-	}
-	if run.Delivery.Status == previous {
-		return
-	}
-	run.Delivery.Status = previous
-	p.save(run, p.runDir(run))
 }
