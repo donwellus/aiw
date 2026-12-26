@@ -215,13 +215,14 @@ func rulesetRequiredReviews(detail rulesetDetail) bool {
 	return false
 }
 
-// deliveryPollSummary descreve a passagem periódica de delivery configurada.
+// deliveryPollSummary descreve a passagem periódica de delivery configurada e
+// a reconciliação de PR mergeado também em auto.
 func deliveryPollSummary(cfg *config.Config) string {
 	poll := cfg.Delivery.PollIntervalValue()
 	if poll <= 0 {
-		return "delivery.poll_interval: 0 (desligado) para manual e delegated"
+		return "delivery.poll_interval: 0 (desligado) para manual e delegated; reconciliação também em auto"
 	}
-	return fmt.Sprintf("delivery.poll_interval: %s (manual e delegated)", poll)
+	return fmt.Sprintf("delivery.poll_interval: %s (manual e delegated; reconciliação também em auto)", poll)
 }
 
 // deliveryGuidedRoundsSummary descreve o saldo padrão de orientação humana.

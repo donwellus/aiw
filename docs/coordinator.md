@@ -810,9 +810,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
   poll (`awaiting_review`/`ready_to_merge`/`needs_decision`/`waiting_ci` ou `pr_review`) ou preparando resume automático no `auto`.
-  Runs pausadas fora desses estados seguem a reconciliação de PR mergeado do
-  ciclo de delivery, que conclui pelo caminho terminal apenas se o host já
-  tiver mergeado.
+  Runs pausadas com PR conhecido fora desses estados (e, em `auto`, qualquer
+  run pausada com PR conhecido) seguem a reconciliação de PR mergeado do ciclo
+  de delivery, que conclui pelo caminho terminal apenas se o host já tiver
+  mergeado.
   Conflitos de propagação param em `needs_input` com `base_sync=conflict` e sem
   push parcial; o daemon não reenfileira para o mesmo alvo.
 - **Gate e retry do sync de pilha**: o sweep compara `from_head` (head atual da
@@ -937,6 +938,12 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   responder busy e o coordinator deve aguardar a operação atual. Com item em
   `pending_decision`, a passagem não arma o auto-merge e `resume`/`aiw_merge`
   retornam pendência até a decisão humana via `review-decision`.
+- `delivery.merge: auto`: o worker é síncrono (espera CI/merge). Se a run
+  pausar em `deliver` com PR conhecido (ex.: timeout de CI), o daemon reconcilia
+  automaticamente um PR já `MERGED` no ciclo de `delivery.poll_interval` (tick
+  imediato de startup/restart + periódico), sem `aiw_resume`; nesse modo a
+  reconciliação é a única ação do loop de delivery (sem passagem periódica de
+  review/CI, sem auto-merge de PR `OPEN` e sem recuperação de órfãos no tick).
 - Atualização da branch quando a base avança (`delivery.base_update.default_branch`
   para base principal e `.stacked` para pai empilhado aberto; valores `wait`,
   `on_advance`, `when_approved`; ausência/`null`/`{}` mantém o legado):
@@ -967,7 +974,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   atrasada (detecção por ancestralidade). O comando MCP `sync_branch` mantém o
   contrato atual.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
-  passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
+  passagem em `manual` e `delegated` (é um hint só da passagem periódica; em
+  `auto` não há passagem periódica); `aiw:hold` e `PAUSE` da run impedem a
   passagem periódica e a reconciliação de PR mergeado.
 - `delivery_state` (`status`, `owner`, `round`, `review_origin`, `started_at`,
   `reason`, `worktree_in_use`, `worktree_reason`) aparece em `run_show`,
@@ -981,21 +989,24 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   permitem reclassificar. Em `ready_to_merge` (manual), feedback novo volta ao
   ciclo com nova rodada. Estado ativo órfão (sem operação/lease vivo) é
   recuperado para `awaiting_review`/`pr_review` sem tocar no worktree.
-- PR já mergeado em run `paused` com PR conhecido fora dos estados da passagem
-  periódica (ex.: `paused`, `conflict`, `open`, vazio, `merged` sem `PRMerged`
-  ou status de modo incompatível) é reconciliado automaticamente pelo
-  daemon no ciclo de `delivery.poll_interval` (incluindo o tick imediato de
-  startup/restart), sem `aiw_resume`: a varredura consulta apenas o estado do
-  PR e só conclui quando `state == MERGED` (caminho terminal
-  `recordPRMerged`/`finishDeliverySuccess`, com write-back e task
+- PR já mergeado em run `paused` com PR conhecido (em `manual`/`delegated`,
+  fora dos estados da passagem periódica, ex.: `paused`, `conflict`, `open`,
+  vazio, `merged` sem `PRMerged` ou status de modo incompatível; em `auto`,
+  qualquer run pausada com PR conhecido, independentemente de `delivery.status`)
+  é reconciliado automaticamente pelo daemon no ciclo de `delivery.poll_interval`
+  (incluindo o tick imediato de startup/restart), sem `aiw_resume`: a varredura
+  consulta apenas o estado do PR e só conclui quando `state == MERGED` (caminho
+  terminal `recordPRMerged`/`finishDeliverySuccess`, com write-back e task
   `succeeded`), sem engine, remediação de CI, merge ou alteração do worktree;
-  a varredura não grava `delivery_next_poll_at`. `OPEN`/`CLOSED` sem merge e
-  erro transitório são no-op observável para o próximo ciclo; `needs_input`
-  não é reconciliada. Pausa global, drain, `PAUSE` da run e `aiw:hold`
-  bloqueiam a varredura, e `delivery.poll_interval: 0`/`--once` a desligam
-  junto com a passagem periódica. Após a conclusão, `aiw_situation`/`aiw_status`
-  mostram `status=succeeded`, `delivery` `merged` e `delivery_next_poll_at`
-  limpo, sem consultar o GitHub na leitura.
+  a varredura não grava `delivery_next_poll_at`. Em `auto` não há passagem
+  periódica nem auto-merge de `OPEN`; a reconciliação é a única ação do loop.
+  `OPEN`/`CLOSED` sem merge e erro transitório são no-op observável para o
+  próximo ciclo; `needs_input` não é reconciliada. Pausa global, drain,
+  `PAUSE` da run e `aiw:hold` bloqueiam a varredura, e
+  `delivery.poll_interval: 0`/`--once` a desligam junto com a passagem
+  periódica. Após a conclusão, `aiw_situation`/`aiw_status` mostram
+  `status=succeeded`, `delivery` `merged` e `delivery_next_poll_at` limpo, sem
+  consultar o GitHub na leitura.
 - Absorção de commits externos na branch do PR: `run_show`/`situation` expõem
   `external_sync` (`status`, `strategy`, `old_head`, `new_head`, `remote_head`,
   `reason_code`, `reason`, `decision`, `analysis_mode`, `summary`, `commits`

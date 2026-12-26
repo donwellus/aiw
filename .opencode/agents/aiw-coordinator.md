@@ -413,10 +413,12 @@ Regras:
   git e `none` não entrega. Folder não é regra de entrega; o tracker não
   bloqueia PR.
 - PRs empilhados em `dependencies.start_after` (dependências) ficam travados: `delivery.merge` não executa `gh pr merge`/auto-merge enquanto houver `stack_parent`, `stack_retarget_base` ou `stack_sync_pending`; após o merge do pai e o sync, a run volta ao poll (ou resume automático no `auto`).
-- `delivery.merge` define o merge do PR: `auto` mergeia no daemon; `manual` abre
-  PR para review no host, avança sozinho em feedback/CI e `aiw_merge` só
-  reconcilia PR já `MERGED`; `delegated` mantém a task em
-  `pr_review`/`auto_merge_enabled` e avança sozinho.
+- `delivery.merge` define o merge do PR: `auto` mergeia no daemon (e, se a run
+  pausar com PR conhecido, reconcilia automaticamente um PR já `MERGED` no
+  ciclo de `delivery.poll_interval`, sem passagem periódica nem auto-merge de
+  `OPEN`); `manual` abre PR para review no host, avança sozinho em
+  feedback/CI e `aiw_merge` só reconcilia PR já `MERGED`; `delegated` mantém a
+  task em `pr_review`/`auto_merge_enabled` e avança sozinho.
 - Em `manual` e `delegated`, o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga) e conclui a run com
   write-back quando o host mergeia. No `manual` a passagem processa feedback
@@ -430,21 +432,25 @@ Regras:
   voo, a tool MCP pode responder busy: aguarde a operação atual em vez de
   insistir (a CLI síncrona não participa do lease de controle).
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
-  passagem em `manual` e `delegated`. `hold`/`PAUSE` da run impedem a passagem
-  periódica até serem removidos (hold) ou até `aiw_resume` (PAUSE).
-- Runs `paused` com PR conhecido fora dos estados da passagem periódica (ex.:
-  `waiting_ci`, `conflict`, `remediating`, `merging`, `open`, vazio) são
+  passagem em `manual` e `delegated` (hint só da passagem periódica; em `auto`
+  não há passagem periódica). `hold`/`PAUSE` da run impedem a passagem
+  periódica e a reconciliação de PR mergeado até serem removidos (hold) ou até
+  `aiw_resume` (PAUSE).
+- Runs `paused` com PR conhecido (em `manual`/`delegated`, fora dos estados da
+  passagem periódica, ex.: `waiting_ci`, `conflict`, `remediating`, `merging`,
+  `open`, vazio; em `auto`, qualquer run pausada com PR conhecido) são
   reconciliadas automaticamente pelo daemon no ciclo de `delivery.poll_interval`
   (tick imediato de startup/restart + periódico), sem `aiw_resume`: consulta
   somente o estado do PR e conclui apenas com `state == MERGED` pelo caminho
   terminal existente (`recordPRMerged`/`finishDeliverySuccess`, write-back e
-  task `succeeded`), sem engine, CI, merge ou alteração do worktree. `OPEN`/
-  `CLOSED` sem merge e erro transitório são no-op; `needs_input` não é
-  reconciliada. A varredura não grava `delivery_next_poll_at`; pausa global,
-  drain, `PAUSE` da run e `aiw:hold` a bloqueiam, e
-  `delivery.poll_interval: 0`/`--once` a desligam. Após a conclusão,
-  `aiw_situation`/`aiw_status` mostram `status=succeeded`, `delivery=merged` e
-  `delivery_next_poll_at` limpo.
+  task `succeeded`), sem engine, CI, merge ou alteração do worktree. Em `auto`
+  a reconciliação é a única ação do loop (sem passagem periódica nem auto-merge
+  de `OPEN`). `OPEN`/`CLOSED` sem merge e erro transitório são no-op;
+  `needs_input` não é reconciliada. A varredura não grava
+  `delivery_next_poll_at`; pausa global, drain, `PAUSE` da run e `aiw:hold` a
+  bloqueiam, e `delivery.poll_interval: 0`/`--once` a desligam. Após a
+  conclusão, `aiw_situation`/`aiw_status` mostram `status=succeeded`,
+  `delivery=merged` e `delivery_next_poll_at` limpo.
 - `delivery.pr_meta` (`fixed|agent`, default `fixed`) e
   `delivery.branch_prefix` (`aiw|type`, default `aiw`) são editáveis pelo fluxo
   `aiw_config_preview` → confirmação → `aiw_config_apply`. Com `pr_meta: agent`,

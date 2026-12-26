@@ -97,21 +97,35 @@ func TestEnqueueDeliveryPollsMatrix(t *testing.T) {
 		{name: "manual_review_delegated", eligible: true, reconcile: true, mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 		}},
-		{name: "manual_review_auto", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+		{name: "manual_review_auto", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
 			f.cfg.Delivery.Merge = "auto"
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
+		}},
+		{name: "merged_recovery_auto", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "auto"
+			run.PRMerged = true
+			run.Delivery.Status = pipeline.DeliveryStatusMerged
 		}},
 		{name: "manual_review_bogus", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
 			f.cfg.Delivery.Merge = "bogus"
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 		}},
+		{name: "merge_bogus", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "bogus" }},
 		{name: "local_manual_review_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
 			f.cfg.Delivery.Merge = "manual"
 			run.DeliveryMode = pipeline.DeliveryModeLocal
 			run.Delivery.Status = pipeline.DeliveryStatusManualReview
 		}},
 		{name: "merge_manual", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "manual" }},
-		{name: "merge_auto", mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "auto" }},
+		{name: "merge_auto", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, _ *pipeline.RunState) { f.cfg.Delivery.Merge = "auto" }},
+		{name: "merge_auto_paused", eligible: true, reconcile: true, mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "auto"
+			run.Delivery.Status = "paused"
+		}},
+		{name: "merge_auto_needs_input", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
+			f.cfg.Delivery.Merge = "auto"
+			run.Status = "needs_input"
+		}},
 		{name: "needs_input", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) { run.Status = "needs_input" }},
 		{name: "needs_input_manual", mutate: func(_ *testing.T, f *controlDeliveryFixture, run *pipeline.RunState) {
 			f.cfg.Delivery.Merge = "manual"

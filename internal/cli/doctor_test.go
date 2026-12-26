@@ -250,8 +250,8 @@ func TestDoctorDeliveryPollInterval(t *testing.T) {
 	if !strings.Contains(out, "delivery.poll_interval: 5m0s") {
 		t.Fatalf("doctor sem delivery.poll_interval default:\n%s", out)
 	}
-	if !strings.Contains(out, "delivery.poll_interval: 5m0s (manual e delegated)") {
-		t.Fatalf("doctor sem menção a manual/delegated:\n%s", out)
+	if !strings.Contains(out, "delivery.poll_interval: 5m0s (manual e delegated; reconciliação também em auto)") {
+		t.Fatalf("doctor sem menção a manual/delegated/auto:\n%s", out)
 	}
 
 	disabled := strings.Replace(doctorCodebaseConfig, "delivery:\n  mode: local\n", "delivery:\n  mode: local\n  poll_interval: 0\n", 1)
@@ -264,7 +264,7 @@ func TestDoctorDeliveryPollInterval(t *testing.T) {
 	if !strings.Contains(out, "delivery.poll_interval: 0 (desligado)") {
 		t.Fatalf("doctor sem linha de poll desligado:\n%s", out)
 	}
-	if !strings.Contains(out, "delivery.poll_interval: 0 (desligado) para manual e delegated") {
-		t.Fatalf("doctor desligado sem menção a manual/delegated:\n%s", out)
+	if !strings.Contains(out, "delivery.poll_interval: 0 (desligado) para manual e delegated; reconciliação também em auto") {
+		t.Fatalf("doctor desligado sem menção a manual/delegated/auto:\n%s", out)
 	}
 }

@@ -40,10 +40,12 @@ func isDeliveryReconcileOperation(operation *Operation) bool {
 
 // EnqueueDeliveryPolls enfileira no máximo uma passagem de delivery por run
 // manual ou delegated elegível, incluindo a reconciliação leve de PR já
-// mergeado em runs pausadas fora dos estados da passagem periódica. O
-// next_poll_at é gravado somente no prepare da passagem periódica, sob o lease
-// da run e antes de a operação ficar visível ao executor; a reconciliação não
-// grava nem altera next_poll_at.
+// mergeado em runs pausadas fora dos estados da passagem periódica. Em auto
+// somente a reconciliação é enfileirada: não há passagem periódica, auto-merge
+// de PR OPEN nem recuperação de órfãos no tick. O next_poll_at é gravado
+// somente no prepare da passagem periódica, sob o lease da run e antes de a
+// operação ficar visível ao executor; a reconciliação não grava nem altera
+// next_poll_at.
 func EnqueueDeliveryPolls(
 	ctx context.Context,
 	cfg *config.Config,
@@ -62,14 +64,17 @@ func EnqueueDeliveryPolls(
 		return 0, nil
 	}
 	pollMode := pipeline.NormalizeDeliveryPollMode(cfg.Delivery.Merge)
-	if pollMode == "" {
+	reconcileMode := pipeline.NormalizeDeliveryReconcileMode(cfg.Delivery.Merge)
+	if pollMode == "" && reconcileMode == "" {
 		return 0, nil
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	if _, err := RecoverOrphanActiveDeliveryStates(ctx, cfg, store, ops, now); err != nil {
-		return 0, err
+	if pollMode != "" {
+		if _, err := RecoverOrphanActiveDeliveryStates(ctx, cfg, store, ops, now); err != nil {
+			return 0, err
+		}
 	}
 	next := now.Add(interval).UTC()
 
@@ -86,10 +91,13 @@ func EnqueueDeliveryPolls(
 		if err != nil {
 			continue
 		}
-		pollEligible, _ := pipeline.DeliveryPollEligible(run, pollMode)
+		pollEligible := false
+		if pollMode != "" {
+			pollEligible, _ = pipeline.DeliveryPollEligible(run, pollMode)
+		}
 		reconcileEligible := false
 		if !pollEligible {
-			reconcileEligible, _ = pipeline.DeliveryReconcileEligible(run, pollMode)
+			reconcileEligible, _ = pipeline.DeliveryReconcileEligible(run, reconcileMode)
 		}
 		if !pollEligible && !reconcileEligible {
 			continue
@@ -114,10 +122,12 @@ func EnqueueDeliveryPolls(
 				if pause.Active(cfg.DataDir()) || draining.Active(cfg.DataDir()) {
 					return errDeliveryPollNotEligible
 				}
-				if eligible, _ := pipeline.DeliveryPollEligible(current, pollMode); eligible {
-					return errDeliveryPollNotEligible
+				if pollMode != "" {
+					if eligible, _ := pipeline.DeliveryPollEligible(current, pollMode); eligible {
+						return errDeliveryPollNotEligible
+					}
 				}
-				if eligible, _ := pipeline.DeliveryReconcileEligible(current, pollMode); !eligible {
+				if eligible, _ := pipeline.DeliveryReconcileEligible(current, reconcileMode); !eligible {
 					return errDeliveryPollNotEligible
 				}
 				if deliveryPollPaused(cfg, current.ID) {
@@ -144,6 +154,9 @@ func EnqueueDeliveryPolls(
 			if ok {
 				enqueued++
 			}
+			continue
+		}
+		if pollMode == "" {
 			continue
 		}
 		_, ok, err := ops.EnqueueIfIdle(ActionDeliveryPoll, run.ID, nil, func() error {
