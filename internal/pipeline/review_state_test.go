@@ -22,6 +22,7 @@ func testContentTree(t *testing.T, run *RunState) string {
 }
 
 func TestReviewStateRoundTripAtomicMirrorAndClearMarker(t *testing.T) {
+	t.Parallel()
 	p, run, _ := newReviewFixture(t, "run-review-state-roundtrip", nil, ":\n")
 	ctx := context.Background()
 	tree := testContentTree(t, run)
@@ -85,6 +86,7 @@ func TestReviewStateRoundTripAtomicMirrorAndClearMarker(t *testing.T) {
 }
 
 func TestDecideReviewModeReasonsAndOrdering(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	newState := func(t *testing.T, p *Pipeline, run *RunState, tree string, round int) {
 		t.Helper()
@@ -175,6 +177,7 @@ func TestDecideReviewModeReasonsAndOrdering(t *testing.T) {
 }
 
 func TestSpecPlanHashesDetectChangesAndAbsence(t *testing.T) {
+	t.Parallel()
 	p, run, _ := newReviewFixture(t, "run-spec-plan-hashes", nil, ":\n")
 	spec1, plan1 := p.specPlanHashes(run)
 	spec2, plan2 := p.specPlanHashes(run)

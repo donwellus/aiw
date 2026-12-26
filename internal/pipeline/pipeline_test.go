@@ -118,6 +118,7 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestRunEndToEndWithFakeEngine(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	recorder := telemetry.NewRecorder()
 	p := New(cfg)
@@ -226,6 +227,7 @@ func TestPausedGateAndResume(t *testing.T) {
 }
 
 func TestSyncBaseIfNeededMergesMain(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
@@ -267,6 +269,7 @@ func TestSyncBaseIfNeededMergesMain(t *testing.T) {
 }
 
 func TestSyncBaseConflictStopsForHuman(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
@@ -315,6 +318,7 @@ func TestSyncBaseConflictStopsForHuman(t *testing.T) {
 }
 
 func TestManualLocalDeliveryReviewAndMerge(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Merge = "manual"
 	p := New(cfg)
@@ -365,6 +369,7 @@ func TestManualLocalDeliveryReviewAndMerge(t *testing.T) {
 }
 
 func TestLocalPushFailureKeepsTaskPending(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRejectingRemote(t, repo, "origin")
@@ -411,6 +416,7 @@ func TestLocalPushFailureKeepsTaskPending(t *testing.T) {
 }
 
 func TestLegacyPRPointerDoesNotForcePRWithAutoMode(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	enabled := true
 	cfg.Delivery.PR = &enabled
@@ -441,6 +447,7 @@ func TestLegacyPRPointerDoesNotForcePRWithAutoMode(t *testing.T) {
 }
 
 func TestIntakeNeedsInput(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Description += "\nneeds-input"
 	p := New(cfg)
@@ -476,6 +483,7 @@ func TestIntakeNeedsInput(t *testing.T) {
 }
 
 func TestResumeNeedsInputWithBaseSync(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Description += "\nneeds-input"
 	p := New(cfg)
@@ -508,6 +516,7 @@ func TestResumeNeedsInputWithBaseSync(t *testing.T) {
 }
 
 func TestIntakeRiskyLabelEscalatesToHuman(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Labels = append(task.Labels, "risk:high")
 	p := New(cfg)
@@ -541,6 +550,7 @@ func TestIntakeRiskyLabelEscalatesToHuman(t *testing.T) {
 }
 
 func TestRunDrainPausesAtStageBoundary(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	drain := make(chan struct{})
 	close(drain)
@@ -565,6 +575,7 @@ func TestRunDrainPausesAtStageBoundary(t *testing.T) {
 }
 
 func TestRunDrainFilePausesAtStageBoundary(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
 		t.Fatal(err)
@@ -590,6 +601,7 @@ func TestRunDrainFilePausesAtStageBoundary(t *testing.T) {
 }
 
 func TestDrainFileIgnoredWithoutOption(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
 		t.Fatal(err)
@@ -609,6 +621,7 @@ func TestDrainFileIgnoredWithoutOption(t *testing.T) {
 }
 
 func TestDrainFileReversibility(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	if err := draining.Write(cfg.DataDir(), draining.State{PID: 1, Reason: "stop"}); err != nil {
 		t.Fatal(err)
@@ -634,6 +647,7 @@ func TestDrainFileReversibility(t *testing.T) {
 }
 
 func TestValidatorEscalatesAfterMaxRounds(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Title += " validator-rejects"
 	cfg.Defaults.MaxGateRounds = 2
@@ -675,6 +689,7 @@ func TestValidatorEscalatesAfterMaxRounds(t *testing.T) {
 }
 
 func TestIntakeRiskyLabelWithAutoApprove(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Labels = append(task.Labels, "risk:high")
 	p := New(cfg)
@@ -690,6 +705,7 @@ func TestIntakeRiskyLabelWithAutoApprove(t *testing.T) {
 }
 
 func TestPRBodyLinkLine(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Sources: map[string]config.SourceConfig{
 		"github": {Driver: "github"},
 		"linear": {Driver: "linear"},
@@ -766,6 +782,7 @@ func TestPRBodyLinkLine(t *testing.T) {
 }
 
 func TestPRBodyGitHubRegression(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Sources: map[string]config.SourceConfig{
 		"github": {Driver: "github"},
 	}}
@@ -787,6 +804,7 @@ func TestPRBodyGitHubRegression(t *testing.T) {
 }
 
 func TestParseIntakeJoinsWrappedItemsAndSeparatesAssumptions(t *testing.T) {
+	t.Parallel()
 	text := `# Intake
 
 ## Decisões assumidas
@@ -823,6 +841,7 @@ RISK: LOW
 }
 
 func TestIntakeReadyDoesNotBlockOnNonBlockingQuestions(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Intake: config.IntakeConfig{MinDescriptionChars: 10}}
 	p := &Pipeline{Cfg: cfg}
 	run := &RunState{Task: source.Task{
@@ -844,6 +863,7 @@ func TestIntakeReadyDoesNotBlockOnNonBlockingQuestions(t *testing.T) {
 }
 
 func TestEvaluatePRStatus(t *testing.T) {
+	t.Parallel()
 	yes := true
 	cfg := &config.Config{Delivery: config.DeliveryConfig{
 		RequireCI:      &yes,
@@ -886,6 +906,7 @@ func TestEvaluatePRStatus(t *testing.T) {
 }
 
 func TestParseExternalVerdict(t *testing.T) {
+	t.Parallel()
 	verdict := parseExternalVerdict("DECISION: FIXED\nREPLY: corrigido em a.go\nDETAILS:\n- ajuste\n")
 	if verdict.Decision != "FIXED" || verdict.Reply != "corrigido em a.go" || !strings.Contains(verdict.Details, "ajuste") {
 		t.Fatalf("verdict = %+v", verdict)
@@ -899,6 +920,7 @@ func TestParseExternalVerdict(t *testing.T) {
 }
 
 func TestEvaluateExternalReview(t *testing.T) {
+	t.Parallel()
 	yes := true
 	base := config.DeliveryConfig{
 		RequireCI:      &yes,
@@ -937,6 +959,7 @@ func TestEvaluateExternalReview(t *testing.T) {
 }
 
 func TestPendingExternalFeedbackDeduplicates(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{}}
 	run := &RunState{ExternalReview: &ExternalReviewState{Processed: []string{"a"}}}
 	feedback := []source.PullRequestFeedback{
@@ -971,6 +994,7 @@ func (f *fakeReviewer) ReplyPullRequestFeedback(ctx context.Context, pr source.P
 }
 
 func TestExternalReviewNoAction(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	p := New(cfg)
 	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{AutoApprove: true})
@@ -1002,6 +1026,7 @@ func TestExternalReviewNoAction(t *testing.T) {
 }
 
 func TestExternalReviewConflictPauses(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	p := New(cfg)
 	res, err := p.Run(context.Background(), task, ref, filepath.Join(root, "demo"), Options{AutoApprove: true})
@@ -1052,6 +1077,7 @@ func TestExternalReviewConflictPauses(t *testing.T) {
 }
 
 func TestConflictDetectionAndVerdict(t *testing.T) {
+	t.Parallel()
 	if !prHasConflict(prStatus{Mergeable: "CONFLICTING"}) || !prHasConflict(prStatus{MergeStateStatus: "DIRTY"}) {
 		t.Fatal("conflito não detectado")
 	}
@@ -1071,6 +1097,7 @@ func TestConflictDetectionAndVerdict(t *testing.T) {
 }
 
 func TestRequirementsBlocksUnresolvedVisualReference(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	task.Description += "\n![Wireframe](missing-wireframe.png)\n"
 	p := New(cfg)
@@ -1098,6 +1125,7 @@ func TestRequirementsBlocksUnresolvedVisualReference(t *testing.T) {
 }
 
 func TestRequirementsFetchesLocalVisualReference(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	if err := os.WriteFile(filepath.Join(root, "tasks", "wireframe.png"), []byte("png"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1125,6 +1153,7 @@ func TestRequirementsFetchesLocalVisualReference(t *testing.T) {
 }
 
 func TestAutoMergeConfig(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"auto":                true,
 		" AUTO ":              true,

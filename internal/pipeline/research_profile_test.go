@@ -45,6 +45,7 @@ func researchTestConfig(t *testing.T, script string) *config.Config {
 }
 
 func TestResolveStageExecutionDefaultsAndOverrides(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{
 		Root: t.TempDir(),
 		Engines: map[string]config.EngineConfig{
@@ -161,6 +162,7 @@ esac
 }
 
 func TestPipelineResearchEvidenceAndMetadata(t *testing.T) {
+	t.Parallel()
 	captureDir := t.TempDir()
 	script := writeResearchOpencodeScript(t, captureDir)
 	cfg := researchTestConfig(t, script)

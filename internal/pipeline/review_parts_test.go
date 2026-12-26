@@ -81,6 +81,7 @@ func partReviewDiff() string {
 }
 
 func TestRunReviewByPartsPromptsArtifactsAndCoverage(t *testing.T) {
+	t.Parallel()
 	tail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if [ -f .aiw-run/review.md ]; then cp .aiw-run/review.md "$dir/review-md-during-$n.txt"; fi
 if [ "$n" -eq 1 ]; then printf 'BLOCKING: a/one.txt: corrigir um\n' > "$target"; fi
@@ -190,6 +191,7 @@ if [ "$n" -eq 3 ]; then printf 'APROVADO\n' > "$target"; fi
 }
 
 func TestRunReviewByPartsApproved(t *testing.T) {
+	t.Parallel()
 	tail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'APROVADO\n' > "$target"
 `
@@ -222,6 +224,7 @@ printf 'APROVADO\n' > "$target"
 }
 
 func TestRunReviewSinglePassInlineDiff(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		content    string
@@ -286,6 +289,7 @@ func TestRunReviewSinglePassInlineDiff(t *testing.T) {
 }
 
 func TestRunReviewEmptyDiffAccepted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		diff string
@@ -317,6 +321,7 @@ func TestRunReviewEmptyDiffAccepted(t *testing.T) {
 }
 
 func TestRunReviewAboveLimitWithoutSectionsFails(t *testing.T) {
+	t.Parallel()
 	limit := 10
 	p, run, _ := newReviewFixture(t, "run-review-no-sections", &limit, ":")
 	writeReviewWorkFile(t, run, "diff.patch", "conteudo acima do limite sem secoes\n")
@@ -329,6 +334,7 @@ func TestRunReviewAboveLimitWithoutSectionsFails(t *testing.T) {
 }
 
 func TestRunReviewTestLogTruncation(t *testing.T) {
+	t.Parallel()
 	tail := "target=$(printf '%s\\n' \"$1\" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)\nprintf 'APROVADO\\n' > \"$target\"\n"
 	diff := "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n"
 
@@ -380,6 +386,7 @@ func TestRunReviewTestLogTruncation(t *testing.T) {
 }
 
 func TestRunReviewPartFallbackAndErrors(t *testing.T) {
+	t.Parallel()
 	diff := reviewDiffSection("a/one.txt", "x")
 	limit := 100
 	if len(diff) <= limit {
@@ -416,6 +423,7 @@ func TestRunReviewPartFallbackAndErrors(t *testing.T) {
 }
 
 func TestRunReviewSinglePassFallbackAndErrors(t *testing.T) {
+	t.Parallel()
 	diff := "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n"
 
 	t.Run("fallback sobre review.md obsoleto", func(t *testing.T) {
@@ -445,6 +453,7 @@ func TestRunReviewSinglePassFallbackAndErrors(t *testing.T) {
 }
 
 func TestRunReviewRoundRecomputesDiff(t *testing.T) {
+	t.Parallel()
 	tail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if [ "$n" -eq 1 ]; then printf 'BLOCKING: a/one.txt: rodada 0\n' > "$target"; else printf 'APROVADO\n' > "$target"; fi
 `

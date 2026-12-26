@@ -58,6 +58,7 @@ func runBoundedProject(t *testing.T, mode, gates, description string, mutate fun
 }
 
 func TestParseIntakeScope(t *testing.T) {
+	t.Parallel()
 	text := `# Intake
 
 ## Resumo
@@ -114,6 +115,7 @@ SCOPE_REASON: ajuste em internal/pipeline/pipeline.go
 }
 
 func TestParseScopeEscalateTolerant(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{
 		"SCOPE_ESCALATE: mudou arquitetura",
 		"- **SCOPE_ESCALATE:** mudou arquitetura",
@@ -135,6 +137,7 @@ func TestParseScopeEscalateTolerant(t *testing.T) {
 }
 
 func TestParseValidatorDecisionScopeEscalate(t *testing.T) {
+	t.Parallel()
 	decision := parseValidatorDecision("DECISION: REJECTED\nBLOCKING: falta\nSCOPE_ESCALATE: complexidade\n")
 	if !decision.ScopeEscalate || decision.ScopeEscalateReason != "complexidade" {
 		t.Fatalf("decisão = %+v", decision)
@@ -157,6 +160,7 @@ func TestParseValidatorDecisionScopeEscalate(t *testing.T) {
 }
 
 func TestClassifyAndPersistScopePrecedence(t *testing.T) {
+	t.Parallel()
 	_, cfg, _, _ := setupProject(t, "    spec: false\n    plan: false\n")
 	cfg.Intake.ScopeMode = config.ScopeModeShortcut
 	p := New(cfg)
@@ -261,6 +265,7 @@ func TestClassifyAndPersistScopePrecedence(t *testing.T) {
 }
 
 func TestShortcutBoundedSkipsSpecEngineAndValidator(t *testing.T) {
+	t.Parallel()
 	gates := "    spec: auto\n    plan: auto\n"
 	desc := "scope-bounded Implemente algo simples para validar o pipeline."
 	res, run, events, _ := runBoundedProject(t, config.ScopeModeShortcut, gates, desc, nil)
@@ -319,6 +324,7 @@ func TestShortcutBoundedSkipsSpecEngineAndValidator(t *testing.T) {
 }
 
 func TestClassifyAndOffModes(t *testing.T) {
+	t.Parallel()
 	gates := "    spec: auto\n    plan: auto\n"
 	desc := "scope-bounded Implemente algo simples para validar o pipeline."
 
@@ -351,6 +357,7 @@ func TestClassifyAndOffModes(t *testing.T) {
 }
 
 func TestScopeFallbacksRunFullPath(t *testing.T) {
+	t.Parallel()
 	gates := "    spec: auto\n    plan: auto\n"
 	t.Run("scope ausente", func(t *testing.T) {
 		_, run, events, _ := runBoundedProject(t, config.ScopeModeShortcut, gates, "Implemente algo simples para validar o pipeline.", nil)
@@ -392,6 +399,7 @@ func TestScopeFallbacksRunFullPath(t *testing.T) {
 }
 
 func TestShortcutPreservesAttachmentBlocking(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Intake.ScopeMode = config.ScopeModeShortcut
 	task.Description = "scope-bounded Siga o wireframe da tela."
@@ -430,6 +438,7 @@ func TestShortcutPreservesAttachmentBlocking(t *testing.T) {
 }
 
 func TestShortcutEscalatesFromPlan(t *testing.T) {
+	t.Parallel()
 	t.Run("plano", func(t *testing.T) {
 		res, run, events, _ := runBoundedProject(t, config.ScopeModeShortcut, "    spec: auto\n    plan: auto\n", "scope-bounded Implemente algo simples para validar o pipeline.", func(c *config.Config, task *source.Task) {
 			c.Defaults.MaxGateRounds = 1
@@ -583,6 +592,7 @@ func TestResumeAfterEscalationPersistedRunsFullPath(t *testing.T) {
 }
 
 func TestLoadRunWithoutScopeKeepsLegacyPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "run.json")
 	raw := `{"id":"legacy","task":{"external_id":"1"},"source":"folder","status":"paused","stage":"requirements","stages":[],"gates":{},"artifacts":{}}`

@@ -36,6 +36,7 @@ func assertGroupedBlockers(t *testing.T, parts []reviewPartBlockers, want ...str
 }
 
 func TestParseReviewBlockerLocation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text       string
 		path       string
@@ -73,6 +74,7 @@ func TestParseReviewBlockerLocation(t *testing.T) {
 }
 
 func TestGroupReviewBlockersSameLocation(t *testing.T) {
+	t.Parallel()
 	const wide = "docs/guia.md:121-132: exemplo desatualizado"
 	const narrow = "docs/guia.md:121-126: falta citar o limite"
 	for _, tc := range []struct {
@@ -108,6 +110,7 @@ func TestGroupReviewBlockersSameLocation(t *testing.T) {
 }
 
 func TestGroupReviewBlockersOverlapChain(t *testing.T) {
+	t.Parallel()
 	texts := []string{"a.go:1-5: x", "a.go:9-12: y", "a.go:4-10: z"}
 	for _, order := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
 		first, second, third := texts[order[0]], texts[order[1]], texts[order[2]]
@@ -118,6 +121,7 @@ func TestGroupReviewBlockersOverlapChain(t *testing.T) {
 }
 
 func TestGroupReviewBlockersKeepsSeparate(t *testing.T) {
+	t.Parallel()
 	for _, pair := range [][2]string{
 		{"a.go:1-5: x", "a.go:20-25: y"},
 		{"a.go:1-5: x", "a.go:6-10: y"},
@@ -131,6 +135,7 @@ func TestGroupReviewBlockersKeepsSeparate(t *testing.T) {
 }
 
 func TestGroupReviewBlockersWithoutLocation(t *testing.T) {
+	t.Parallel()
 	for _, prefix := range unlocatedBlockerPrefixes {
 		assertGroupedBlockers(t,
 			[]reviewPartBlockers{partItems(1, prefix+"x"), partItems(2, prefix+"y")},
@@ -145,6 +150,7 @@ func TestGroupReviewBlockersWithoutLocation(t *testing.T) {
 }
 
 func TestGroupReviewBlockersIdenticalText(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"a.go:10: x", "falta teste"} {
 		assertGroupedBlockers(t,
 			[]reviewPartBlockers{partItems(1, text), partItems(2), partItems(3, text, text)},
@@ -153,6 +159,7 @@ func TestGroupReviewBlockersIdenticalText(t *testing.T) {
 }
 
 func TestGroupReviewBlockersSingleItem(t *testing.T) {
+	t.Parallel()
 	assertGroupedBlockers(t,
 		[]reviewPartBlockers{{Part: 1, Items: []string{"Blocking:   a.go:1: x"}}},
 		"Blocking:   a.go:1: x")
@@ -162,12 +169,14 @@ func TestGroupReviewBlockersSingleItem(t *testing.T) {
 }
 
 func TestGroupReviewBlockersSamePart(t *testing.T) {
+	t.Parallel()
 	assertGroupedBlockers(t,
 		[]reviewPartBlockers{partItems(2, "a.go:1-5: x", "a.go:3: y")},
 		"BLOCKING: a.go:1-5: [parte 2] 2 descrições, responda a todas: (1) a.go:1-5: x (2) a.go:3: y")
 }
 
 func TestGroupReviewBlockersMixedInput(t *testing.T) {
+	t.Parallel()
 	parts := []reviewPartBlockers{
 		partItems(1, "z.go:30: w", "falta teste", "a.go:10: x"),
 		partItems(2, "b.go:1: único", "a.go:8-12: y"),
@@ -227,6 +236,7 @@ func linesWithPrefix(text, prefix string) []string {
 }
 
 func TestRunReviewByPartsGroupsRepeatedBlockers(t *testing.T) {
+	t.Parallel()
 	limit := 260
 	p, run, _ := newReviewFixture(t, "run-review-blockers-parts", &limit, repeatedBlockerReviewerTail(""))
 	diff := partReviewDiff()
@@ -264,6 +274,7 @@ func TestRunReviewByPartsGroupsRepeatedBlockers(t *testing.T) {
 }
 
 func TestReviewLoopCountsGroupedBlockers(t *testing.T) {
+	t.Parallel()
 	correctTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a resposta em: //p' | head -n 1)
 printf 'FIXED: ajuste %s\n' "$(basename "$target")" > "$target"
 printf '%s\n' '` + strings.Repeat("n", 200) + `' > a/one.txt
@@ -303,6 +314,7 @@ printf '%s\n' '` + strings.Repeat("n", 200) + `' > c/three.txt
 }
 
 func TestReviewResumeGroupsRepeatedBlockersLikeBaseline(t *testing.T) {
+	t.Parallel()
 	baseline, _, baselineRun, _ := reviewResumeFixture(t, "run-review-blockers-baseline", 260, 0, repeatedBlockerReviewerTail(""), "")
 	writeThreePartWorktreeFiles(t, baselineRun)
 	if err := runReviewLoopOnce(t, baseline, baselineRun, baselineRun.stage("review")); !errors.Is(err, ErrPaused) {
@@ -337,6 +349,7 @@ func TestReviewResumeGroupsRepeatedBlockersLikeBaseline(t *testing.T) {
 }
 
 func TestRunReviewSinglePassKeepsRepeatedBlockers(t *testing.T) {
+	t.Parallel()
 	tail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'BLOCKING: README.md:1: primeiro\nBLOCKING: README.md:1: segundo\n' > "$target"
 `

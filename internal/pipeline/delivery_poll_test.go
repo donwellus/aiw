@@ -137,6 +137,7 @@ func deliveryPollEvents(t *testing.T, cfg *config.Config, runID string) []map[st
 }
 
 func TestDeliveryPollWaitingApproval(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-waiting")
 	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
 
@@ -161,6 +162,7 @@ func TestDeliveryPollWaitingApproval(t *testing.T) {
 }
 
 func TestDeliveryPollChecksPending(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-pending")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -181,6 +183,7 @@ func TestDeliveryPollChecksPending(t *testing.T) {
 }
 
 func TestDeliveryPollChecksFailed(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-failed")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -202,6 +205,7 @@ func TestDeliveryPollChecksFailed(t *testing.T) {
 }
 
 func TestDeliveryPollChanged(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-changed")
 	f.run.CIFix = &CIFixState{LastHead: "old", LastHeadSource: "observed"}
 	if err := SaveRun(f.cfg, f.run); err != nil {
@@ -223,6 +227,7 @@ func TestDeliveryPollChanged(t *testing.T) {
 }
 
 func TestDeliveryPollClosed(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-closed")
 	f.stub.Status = prStatus{State: "CLOSED", Mergeable: "UNKNOWN"}
 
@@ -244,6 +249,7 @@ func TestDeliveryPollClosed(t *testing.T) {
 }
 
 func TestDeliveryPollArmsAutoMerge(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-arms")
 	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
 	if err != nil {
@@ -279,6 +285,7 @@ func TestDeliveryPollArmsAutoMerge(t *testing.T) {
 }
 
 func TestDeliveryPollDoesNotRepeatAutoMerge(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-armed")
 	f.stub.Status.AutoMergeRequest = &prAutoMergeRequest{MergeMethod: "squash", EnabledAt: time.Now().UTC().Format(time.RFC3339)}
 
@@ -298,6 +305,7 @@ func TestDeliveryPollDoesNotRepeatAutoMerge(t *testing.T) {
 }
 
 func TestDeliveryPollRearmsAutoMerge(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-rearms")
 	f.run.Delivery.AutoMergeEnabled = true
 	f.run.Delivery.AutoMergeMethod = "squash"
@@ -314,6 +322,7 @@ func TestDeliveryPollRearmsAutoMerge(t *testing.T) {
 }
 
 func TestDeliveryPollMerged(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-merged")
 	f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 	f.run.Delivery.NextPollAt = time.Now().Add(5 * time.Minute).UTC()
@@ -349,6 +358,7 @@ func TestDeliveryPollMerged(t *testing.T) {
 }
 
 func TestDeliveryPollMergedRecovery(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-recovery")
 	f.run.PRMerged = true
 	f.run.Delivery.Status = DeliveryStatusMerged
@@ -384,6 +394,7 @@ func TestDeliveryPollMergedRecovery(t *testing.T) {
 }
 
 func TestDeliveryPollSkipped(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mutate func(*deliveryPollFixture)
@@ -420,6 +431,7 @@ func TestDeliveryPollSkipped(t *testing.T) {
 }
 
 func TestDeliveryPollPauseMarker(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-pause")
 	if err := os.WriteFile(filepath.Join(f.cfg.RunsDir(), f.run.ID, PauseMarker), []byte("pause\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -440,6 +452,7 @@ func TestDeliveryPollPauseMarker(t *testing.T) {
 }
 
 func TestDeliveryPollGlobalPauseDrainAndHold(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *deliveryPollFixture)
@@ -483,6 +496,7 @@ func TestDeliveryPollGlobalPauseDrainAndHold(t *testing.T) {
 }
 
 func TestDeliveryPollDoesNotSyncBase(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(cfg.Root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -557,6 +571,7 @@ func TestDeliveryPollDoesNotSyncBase(t *testing.T) {
 }
 
 func TestDeliveryPollEventFields(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-poll-event")
 	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
 	if _, err := f.pipeline.PollDelivery(context.Background(), f.run.ID); err != nil {
@@ -574,6 +589,7 @@ func TestDeliveryPollEventFields(t *testing.T) {
 }
 
 func TestNormalizeDeliveryPollMode(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -594,6 +610,7 @@ func TestNormalizeDeliveryPollMode(t *testing.T) {
 }
 
 func TestDeliveryPollEligibleManualDelegatedAuto(t *testing.T) {
+	t.Parallel()
 	base := func() *RunState {
 		return &RunState{
 			Status:       "paused",
@@ -750,6 +767,7 @@ func assertManualPending(t *testing.T, f *deliveryPollFixture, wantResult string
 }
 
 func TestDeliveryPollManualPendingResults(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		want   string
@@ -807,6 +825,7 @@ func TestDeliveryPollManualPendingResults(t *testing.T) {
 }
 
 func TestDeliveryPollManualReadyToMerge(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-ready")
 	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 
@@ -839,6 +858,7 @@ func TestDeliveryPollManualReadyToMerge(t *testing.T) {
 }
 
 func TestDeliveryPollManualMerged(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-merged")
 	f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 	f.run.Delivery.NextPollAt = time.Now().Add(5 * time.Minute).UTC()
@@ -877,6 +897,7 @@ func TestDeliveryPollManualMerged(t *testing.T) {
 }
 
 func TestDeliveryPollManualMergedRecovery(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-recovery")
 	f.run.PRMerged = true
 	f.run.Delivery.Status = DeliveryStatusMerged
@@ -912,6 +933,7 @@ func TestDeliveryPollManualMergedRecovery(t *testing.T) {
 }
 
 func TestDeliveryPollManualRestoresManualReview(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-restore")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -973,6 +995,7 @@ func TestDeliveryPollManualRestoresManualReview(t *testing.T) {
 }
 
 func TestRestoreManualReview(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(*RunState)
@@ -1003,6 +1026,7 @@ func TestRestoreManualReview(t *testing.T) {
 }
 
 func TestDeliveryPollManualExternalReview(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-review")
 	f.cfg.Delivery.ExternalReview = "require"
 	reviewer := &reviewTestSource{review: source.PullRequestReview{
@@ -1082,6 +1106,7 @@ func assertPromptSelected(t *testing.T, f *deliveryPollFixture, prompt, wantSour
 }
 
 func TestDeliveryPollExternalPromptSelection(t *testing.T) {
+	t.Parallel()
 	t.Run("custom", func(t *testing.T) {
 		f := newManualDeliveryPollFixture(t, "run-poll-external-custom")
 		f.cfg.Delivery.ExternalReview = "require"
@@ -1117,6 +1142,7 @@ func TestDeliveryPollExternalPromptSelection(t *testing.T) {
 }
 
 func TestDeliveryPollManualDoesNotSyncBase(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(cfg.Root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -1186,6 +1212,7 @@ func TestDeliveryPollManualDoesNotSyncBase(t *testing.T) {
 }
 
 func TestDeliveryPollManualPendingRemainsEligible(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-eligible")
 	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
 
@@ -1209,6 +1236,7 @@ func TestDeliveryPollManualPendingRemainsEligible(t *testing.T) {
 }
 
 func TestDeliveryPollManualEventFields(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-manual-event")
 	next := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
 	f.run.Delivery.NextPollAt = next
@@ -1238,6 +1266,7 @@ func TestDeliveryPollManualEventFields(t *testing.T) {
 }
 
 func TestDeliveryPollManualSkipped(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mutate func(*deliveryPollFixture)
@@ -1459,6 +1488,7 @@ func TestPollNeedsDecisionPendingRemovedRequiresHumanDecision(t *testing.T) {
 }
 
 func TestPollLegacyManualReviewPRClassifiedWithEvents(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-legacy-classify")
 	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
 	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
@@ -1484,6 +1514,7 @@ func TestPollLegacyManualReviewPRClassifiedWithEvents(t *testing.T) {
 }
 
 func TestPollEvaluatePRStatusBlockersPersistNeedsDecision(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		status prStatus
@@ -1560,6 +1591,7 @@ func TestPollEvaluatePRStatusBlockersPersistNeedsDecision(t *testing.T) {
 }
 
 func TestDelegatedNeedsDecisionPathsPersistAndHold(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		blocker  string
@@ -1653,6 +1685,7 @@ func TestDelegatedNeedsDecisionPathsPersistAndHold(t *testing.T) {
 }
 
 func TestPRNotApprovedBlockingStatesAreNeedsDecision(t *testing.T) {
+	t.Parallel()
 	modes := []string{MergeModeManual, MergeModeDelegated}
 	scenarios := []struct {
 		name    string
@@ -1742,6 +1775,7 @@ func TestPRNotApprovedBlockingStatesAreNeedsDecision(t *testing.T) {
 }
 
 func TestPollNeedsDecisionHoldsSyncAndConflict(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		reason string
@@ -1825,6 +1859,7 @@ func TestPollNeedsDecisionHoldsSyncAndConflict(t *testing.T) {
 }
 
 func TestPollNeedsDecisionReclassificationPersistsSameState(t *testing.T) {
+	t.Parallel()
 	t.Run("ci_para_conflito", func(t *testing.T) {
 		f := newManualDeliveryPollFixture(t, "run-reclass-ci-conflict")
 		f.cfg.Delivery.RequireCI = boolPtr(false)
@@ -1914,6 +1949,7 @@ func TestPollNeedsDecisionReclassificationPersistsSameState(t *testing.T) {
 }
 
 func TestPollNeedsDecisionTerminalStateBypassesHold(t *testing.T) {
+	t.Parallel()
 	t.Run("merged", func(t *testing.T) {
 		f := newManualDeliveryPollFixture(t, "run-hold-merged")
 		run := f.reload(t)
@@ -1960,6 +1996,7 @@ func TestPollNeedsDecisionTerminalStateBypassesHold(t *testing.T) {
 }
 
 func TestDelegatedNeedsDecisionResolvedReturnsToPRReview(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-delegated-needs-resolved")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -2062,6 +2099,7 @@ func TestPollLegacyManualReviewPendingDecisionPersistsOnBothPasses(t *testing.T)
 }
 
 func TestRestoreManualReviewDelegated(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(*RunState)

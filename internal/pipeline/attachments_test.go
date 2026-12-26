@@ -13,6 +13,7 @@ import (
 )
 
 func TestRequirementsAttachmentWaiver(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Root: t.TempDir()}
 	worktree := t.TempDir()
 	p := New(cfg)
@@ -70,6 +71,7 @@ type netTestOpener struct {
 func (o netTestOpener) Open(name string) (source.Source, error) { return o.src, o.err }
 
 func TestAttachmentsNetworkOpenIsTransient(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Root: t.TempDir()}
 	p := New(cfg)
 	p.Sources = netTestOpener{err: errors.New("error connecting to api.github.com")}
@@ -88,6 +90,7 @@ func TestAttachmentsNetworkOpenIsTransient(t *testing.T) {
 }
 
 func TestAttachmentsFetchNetworkIsTransient(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Root: t.TempDir()}
 	p := New(cfg)
 	p.Sources = netTestOpener{src: netTestSource{fetchErr: errors.New("dial tcp 1.2.3.4:443: i/o timeout")}}

@@ -17,6 +17,7 @@ import (
 )
 
 func TestSyncBaseIfNeededPostImplementation(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
@@ -82,6 +83,7 @@ func setupBareRemote(t *testing.T, repo string) string {
 }
 
 func TestDeliverSyncBasePushesAndNewCI(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	ctx := context.Background()
@@ -177,6 +179,7 @@ func TestDeliverSyncBasePushesAndNewCI(t *testing.T) {
 }
 
 func TestEnsureBaseInBranchNoPRSkipsRemote(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
@@ -195,6 +198,7 @@ func TestEnsureBaseInBranchNoPRSkipsRemote(t *testing.T) {
 }
 
 func TestEnsureBaseInBranchHydratesDeliveryURL(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{Status: prStatus{State: "MERGED"}}
 	p := newResumePipeline(t, root, stub)
@@ -223,6 +227,7 @@ func TestEnsureBaseInBranchHydratesDeliveryURL(t *testing.T) {
 }
 
 func TestEnsureBaseInBranchRejectsExternalIDWithoutURL(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	p := newResumePipeline(t, root, stub)
@@ -246,6 +251,7 @@ func TestEnsureBaseInBranchRejectsExternalIDWithoutURL(t *testing.T) {
 }
 
 func TestDeliverPRHydratesDeliveryURLWithoutPRURL(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "", "", "")
 	cfg.Delivery.Merge = "delegated"
 	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-delivery-url", DeliveryModePR)
@@ -283,6 +289,7 @@ func TestDeliverPRHydratesDeliveryURLWithoutPRURL(t *testing.T) {
 }
 
 func TestDeliverPRRejectsDeliveryExternalIDWithoutURL(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "", "", "")
 	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-delivery-external-id", DeliveryModePR)
 	run.PRURL = ""
@@ -315,6 +322,7 @@ func TestDeliverPRRejectsDeliveryExternalIDWithoutURL(t *testing.T) {
 }
 
 func TestResumeWorktreeMissingPRMerged(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	stub.Status = prStatus{State: "MERGED"}
@@ -366,6 +374,7 @@ func TestResumeWorktreeMissingPRMerged(t *testing.T) {
 }
 
 func TestResumeWorktreeMissingPROpenFails(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	stub.Status = prStatus{State: "OPEN"}
@@ -387,6 +396,7 @@ func TestResumeWorktreeMissingPROpenFails(t *testing.T) {
 }
 
 func TestResumeUpdateBranchRefreshConvergesWithoutLoop(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	head := "head-old"
 	refreshCalls := 0
@@ -506,6 +516,7 @@ func TestDeliverUpdateBranchWaitsForNewHead(t *testing.T) {
 }
 
 func TestApplyResumePolicyMergedSkipsRefresh(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	refreshCalls := 0
 	stub := &stubCIProvider{}
@@ -540,6 +551,7 @@ func TestApplyResumePolicyMergedSkipsRefresh(t *testing.T) {
 }
 
 func TestEnsureBaseInBranchMergedSkipsRefresh(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	stub.Status = prStatus{

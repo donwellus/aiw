@@ -395,6 +395,7 @@ func TestHoldLimitPublishesOnce(t *testing.T) {
 }
 
 func TestExternalQueueFilters(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{}}
 	run := &RunState{ExternalReview: &ExternalReviewState{
 		Processed:       []string{commentC1.ID},
@@ -586,6 +587,7 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 // delivery.merge: auto não liga BlockOnDecision, mas NO_ACTION com pendência de
 // decisão retorna ErrDeliveryPending e preserva PendingDecision.
 func TestHoldAutoModeNoActionKeepsPendingDecision(t *testing.T) {
+	t.Parallel()
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-hold-auto", "auto", 0, 3)
 	run.ExternalReview.PendingDecision = []string{"review:R1"}
 	run.ExternalReview.AnalysisSeq = 1

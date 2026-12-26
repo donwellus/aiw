@@ -14,6 +14,7 @@ import (
 )
 
 func TestCILogWaitBackoffFormula(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{
 		CIPollInterval: config.Duration(10 * time.Second),
 	}}}
@@ -247,6 +248,7 @@ func newTransientLogPollFixture(t *testing.T, runID string, manual bool) *delive
 }
 
 func TestDeliveryPollManualTransientLogKeepsStatusStable(t *testing.T) {
+	t.Parallel()
 	f := newTransientLogPollFixture(t, "run-poll-manual-transient-log", true)
 	provider := f.pipeline.CI.(*fakeCIProvider)
 
@@ -309,6 +311,7 @@ func forceNextAttemptNow(t *testing.T, f *deliveryPollFixture) {
 }
 
 func TestDeliveryPollManualTransientLogLimitPausesOnce(t *testing.T) {
+	t.Parallel()
 	f := newTransientLogPollFixture(t, "run-poll-manual-transient-limit", true)
 	f.cfg.Delivery.CIPollInterval = config.Duration(time.Millisecond)
 	provider := f.pipeline.CI.(*fakeCIProvider)
@@ -363,6 +366,7 @@ func TestDeliveryPollManualTransientLogLimitPausesOnce(t *testing.T) {
 }
 
 func TestDeliveryPollDelegatedTransientLogKeepsPRReview(t *testing.T) {
+	t.Parallel()
 	f := newTransientLogPollFixture(t, "run-poll-delegated-transient-log", false)
 	provider := f.pipeline.CI.(*fakeCIProvider)
 
@@ -397,6 +401,7 @@ func TestDeliveryPollDelegatedTransientLogKeepsPRReview(t *testing.T) {
 }
 
 func TestPRReviewPassRequestedResetsCILogWait(t *testing.T) {
+	t.Parallel()
 	const failureURL = "https://github.com/owner/repo/actions/runs/1/job/2"
 
 	env := newCIFixPushEnv(t, "run-ci-wait-reset-requested", []string{"verify"}, []string{"verify"})

@@ -79,6 +79,7 @@ func writeRunningMergeOperation(t *testing.T, cfg *config.Config, runID string) 
 }
 
 func TestBaseUpdatePrReviewPassIntegration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("on_advance aplica no resume da passagem", func(t *testing.T) {
 		f, stub, _ := setupBaseUpdatePRFixture(t, "on_advance", "true")
@@ -194,6 +195,7 @@ func TestBaseUpdatePrReviewPassIntegration(t *testing.T) {
 }
 
 func TestBaseUpdatePollDeliveryIntegration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("manual on_advance aplica no periódico", func(t *testing.T) {
 		f, stub, run := setupBaseUpdatePRFixture(t, "on_advance", "true")
@@ -338,6 +340,7 @@ func TestBaseUpdatePollDeliveryIntegration(t *testing.T) {
 }
 
 func TestBaseUpdateAwaitAndMergePRIntegration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("on_advance atualiza e envia antes de concluir o merge", func(t *testing.T) {
 		f, stub, run := setupBaseUpdatePRFixture(t, "on_advance", "true")
@@ -465,6 +468,7 @@ func TestBaseUpdateAwaitAndMergePRIntegration(t *testing.T) {
 }
 
 func TestBaseUpdateMergePRAutoAllowsOwnMergeOperation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, policy := range []string{config.BaseUpdatePolicyOnAdvance, config.BaseUpdatePolicyWhenApproved} {
 		t.Run(policy, func(t *testing.T) {
@@ -510,6 +514,7 @@ func TestBaseUpdateMergePRAutoAllowsOwnMergeOperation(t *testing.T) {
 }
 
 func TestBaseUpdateLegacyGatesIntegration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	for _, policy := range []string{config.BaseUpdatePolicyWait, config.BaseUpdatePolicyWhenApproved} {

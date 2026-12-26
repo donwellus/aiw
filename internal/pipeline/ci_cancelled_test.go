@@ -17,6 +17,7 @@ import (
 )
 
 func TestCheckActionableClassification(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		check      prCheck
@@ -59,6 +60,7 @@ func TestCheckActionableClassification(t *testing.T) {
 }
 
 func TestFailedCIFixChecksFiltersNonActionableKeepsOrder(t *testing.T) {
+	t.Parallel()
 	p := cifixPipeline("lint", "test*", "security")
 	status := prStatus{StatusChecks: []prCheck{
 		{Name: "test (macos-latest, go stable)", Status: "COMPLETED", Conclusion: "CANCELLED"},
@@ -82,6 +84,7 @@ func TestFailedCIFixChecksFiltersNonActionableKeepsOrder(t *testing.T) {
 }
 
 func TestEvaluatePRStatusAndRequiredCheckIgnoreCancelled(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{
 		RequireCI:      boolPtr(true),
 		RequiredChecks: []string{"verify"},
@@ -228,6 +231,7 @@ func blockerEvents(t *testing.T, root, runID string) []map[string]any {
 }
 
 func TestAwaitAndMergePRLintFailureAndCancelledTestFixesLint(t *testing.T) {
+	t.Parallel()
 	env := newCIFixPushEnv(t, "run-ci-lint-cancelled", []string{"lint", "test*"}, []string{"lint", "test (macos-latest, go stable)"})
 	const cancelledName = "test (macos-latest, go stable)"
 	env.stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
@@ -306,6 +310,7 @@ func TestAwaitAndMergePRLintFailureAndCancelledTestFixesLint(t *testing.T) {
 }
 
 func TestAwaitAndMergePRMultipleRealFailuresTransientFirstDoesNotStop(t *testing.T) {
+	t.Parallel()
 	env := newCIFixPushEnv(t, "run-ci-multi-real", []string{"lint", "security"}, []string{"lint", "security"})
 	lintCalls := 0
 	env.ci.fetch = func(req ci.LogRequest) (ci.LogResult, error) {
@@ -371,6 +376,7 @@ func TestAwaitAndMergePRMultipleRealFailuresTransientFirstDoesNotStop(t *testing
 }
 
 func TestRemediateCIFailuresSkipsTransientToNextCandidate(t *testing.T) {
+	t.Parallel()
 	env := newCIFixPushEnv(t, "run-ci-remediate-helper", []string{"lint", "security"}, []string{"lint", "security"})
 	transientLint := 0
 	env.ci.fetch = func(req ci.LogRequest) (ci.LogResult, error) {
@@ -416,6 +422,7 @@ func TestRemediateCIFailuresSkipsTransientToNextCandidate(t *testing.T) {
 }
 
 func TestAwaitAndMergePRCancelledOnlyPausesHuman(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	provider := &fakeCIProvider{}
@@ -469,6 +476,7 @@ func TestAwaitAndMergePRCancelledOnlyPausesHuman(t *testing.T) {
 }
 
 func TestAwaitAndMergePRMultipleCancelledListsAll(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	p := newPausablePipeline(t, root, &fakeCIProvider{})
@@ -500,6 +508,7 @@ func TestAwaitAndMergePRMultipleCancelledListsAll(t *testing.T) {
 }
 
 func TestAwaitAndMergePRCancelledWaitsForPendingRequired(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	p := newPausablePipeline(t, root, &fakeCIProvider{})
@@ -539,6 +548,7 @@ func TestAwaitAndMergePRCancelledWaitsForPendingRequired(t *testing.T) {
 }
 
 func TestPRReviewPassCancelledOnlyReturnsChecksFailed(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-pr-cancelled-only")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -575,6 +585,7 @@ func TestPRReviewPassCancelledOnlyReturnsChecksFailed(t *testing.T) {
 }
 
 func TestPollDeliveryManualCancelledOnlyReturnsChecksFailed(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-cancelled-only")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -608,6 +619,7 @@ func TestPollDeliveryManualCancelledOnlyReturnsChecksFailed(t *testing.T) {
 }
 
 func TestPRReviewPassMultipleCancelledListsAll(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-pr-multi-cancelled")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"alpha", "beta"}
@@ -642,6 +654,7 @@ func TestPRReviewPassMultipleCancelledListsAll(t *testing.T) {
 }
 
 func TestPRReviewPassCancelledWithPendingRequiredReturnsPending(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-pr-cancelled-pending")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"cancelled-check", "pending-check"}
@@ -679,6 +692,7 @@ func TestPRReviewPassCancelledWithPendingRequiredReturnsPending(t *testing.T) {
 }
 
 func TestPRReviewPassIteratesCandidatesOnTransient(t *testing.T) {
+	t.Parallel()
 	env := newCIFixPushEnv(t, "run-pr-iterates-transient", []string{"lint", "security"}, []string{"lint", "security"})
 	env.ci.fetch = func(req ci.LogRequest) (ci.LogResult, error) {
 		if req.CheckName == "lint" {
@@ -740,6 +754,7 @@ func TestPRReviewPassIteratesCandidatesOnTransient(t *testing.T) {
 }
 
 func TestPRReviewPassRealFailureTakesPrecedenceOverCancelled(t *testing.T) {
+	t.Parallel()
 	env := newCIFixPushEnv(t, "run-pr-real-precedence", []string{"lint"}, []string{"lint", "security"})
 	env.stub.Status = prStatus{
 		State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED",
@@ -786,6 +801,7 @@ func TestPRReviewPassRealFailureTakesPrecedenceOverCancelled(t *testing.T) {
 }
 
 func TestCancelledOutsideRequiredIsIgnored(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	p := newPausablePipeline(t, root, &fakeCIProvider{})
 	p.Cfg.Delivery.RequiredChecks = []string{"verify"}

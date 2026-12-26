@@ -6,6 +6,7 @@ import (
 )
 
 func TestResolveCorrectionOutcomesRefsRangeAndLastWins(t *testing.T) {
+	t.Parallel()
 	blocking := []string{
 		"BLOCKING: a.go:10: falta permissão",
 		"BLOCKING: b.go:20: ajustar teste",
@@ -37,6 +38,7 @@ func TestResolveCorrectionOutcomesRefsRangeAndLastWins(t *testing.T) {
 }
 
 func TestResolveCorrectionOutcomesAmbiguousDiscarded(t *testing.T) {
+	t.Parallel()
 	t.Run("texto normalizado ambíguo", func(t *testing.T) {
 		blocking := []string{
 			"BLOCKING: mesmo problema",
@@ -71,6 +73,7 @@ func TestResolveCorrectionOutcomesAmbiguousDiscarded(t *testing.T) {
 }
 
 func TestMapCorrectionOutcomesPrioritizesNormalizedTextOverLocation(t *testing.T) {
+	t.Parallel()
 	inputs := []string{"BLOCKING: a.go:10: A"}
 	current := []string{
 		"BLOCKING: a.go:10: A",
@@ -109,6 +112,7 @@ func TestMapCorrectionOutcomesPrioritizesNormalizedTextOverLocation(t *testing.T
 }
 
 func TestResolveCorrectionOutcomesCommandLabelsContinuation(t *testing.T) {
+	t.Parallel()
 	blocking := []string{"BLOCKING: a.go:10: falta permissão"}
 	for _, label := range []string{"COMANDO:", "COMANDO SUGERIDO:", "SUGGESTED_COMMAND:"} {
 		t.Run(label, func(t *testing.T) {

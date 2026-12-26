@@ -128,6 +128,7 @@ func newStackedPair(t *testing.T, merge, parentID, childID string) *stackedPair 
 }
 
 func TestRunStackedCreationFetchesParentAndOpensPRAgainstParent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg, ref, task, repo := newStackedProject(t, MergeModeManual)
 	parentBranch := "aiw/parent-branch"
@@ -196,6 +197,7 @@ func TestRunStackedCreationFetchesParentAndOpensPRAgainstParent(t *testing.T) {
 }
 
 func TestRunStackedCreationRestrictedRefspecFetchesParent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg, ref, task, repo := newStackedProject(t, MergeModeManual)
 	parentBranch := "aiw/parent-branch"
@@ -247,6 +249,7 @@ func TestRunStackedCreationRestrictedRefspecFetchesParent(t *testing.T) {
 }
 
 func TestRunStackedRequiresRemoteAndParentBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg, ref, task, repo := newStackedProject(t, MergeModeManual)
 	runTestGit(t, repo, "checkout", "-b", "aiw/parent-branch")
@@ -284,6 +287,7 @@ func TestRunStackedRequiresRemoteAndParentBranch(t *testing.T) {
 }
 
 func TestStackMergeLockPreventsMergeAllModes(t *testing.T) {
+	t.Parallel()
 	variants := []struct {
 		name  string
 		apply func(*RunState)
@@ -624,6 +628,7 @@ func TestStackedSyncBranchConflictNoPush(t *testing.T) {
 }
 
 func TestCompleteStackPropagationDeliveryTransitions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		merge        string
 		status       string
@@ -720,6 +725,7 @@ func TestCompleteStackPropagationDeliveryTransitions(t *testing.T) {
 }
 
 func TestParentMergedRetargetsChildAcrossPaths(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, merge := range []string{MergeModeManual, MergeModeDelegated} {
 		t.Run("PollDelivery/"+merge, func(t *testing.T) {
@@ -800,6 +806,7 @@ func (f *stackedPair) assertRetargeted(t *testing.T, skipped bool) {
 }
 
 func TestRetargetIdempotentWithoutPRAndRetryOnFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("host ja retargetou pula edit", func(t *testing.T) {
 		f := newStackedPair(t, MergeModeManual, "run-p1", "run-c1")
@@ -858,6 +865,7 @@ func TestRetargetIdempotentWithoutPRAndRetryOnFailure(t *testing.T) {
 }
 
 func TestRecordPRClosedNotifiesChildrenAcrossPaths(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, merge := range []string{MergeModeManual, MergeModeDelegated} {
 		t.Run("PollDelivery/"+merge, func(t *testing.T) {
@@ -952,6 +960,7 @@ func (f *stackedPair) assertChildClosed(t *testing.T) {
 }
 
 func TestStackedChildMismergeNeedsInputWithoutMarkDone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	setup := func(t *testing.T, merge string) (*Pipeline, *config.Config, *RunState, *pollWriteBackSource, *editBaseRecorder) {
 		t.Helper()
@@ -1061,6 +1070,7 @@ func assertMismerged(t *testing.T, cfg *config.Config, runID string, src *pollWr
 }
 
 func TestStackRetargetAndCloseSerializeWithRunLease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("retarget respeita lease e retry no sweep", func(t *testing.T) {
 		f := newStackedPair(t, MergeModeManual, "run-lock-p1", "run-lock-c1")
@@ -1128,6 +1138,7 @@ func stateOpenForTest(cfg *config.Config) (*state.Store, error) {
 }
 
 func TestRetargetReloadsRunBeforeSaving(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newStackedPair(t, MergeModeManual, "run-reload-p", "run-reload-c")
 	fixTime := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -1156,6 +1167,7 @@ func TestRetargetReloadsRunBeforeSaving(t *testing.T) {
 }
 
 func TestReconcileStackTaskRecordsTargetAndChild(t *testing.T) {
+	t.Parallel()
 	cfg, _, _, _ := newStackedProject(t, MergeModeManual)
 	store, err := state.Open(cfg.StateDir())
 	if err != nil {
@@ -1189,6 +1201,7 @@ func TestReconcileStackTaskRecordsTargetAndChild(t *testing.T) {
 }
 
 func TestStackedMandatoryRetargetAndCloseIgnoreBaseUpdatePolicy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, policy := range []string{config.BaseUpdatePolicyWait, config.BaseUpdatePolicyWhenApproved} {
 		t.Run("mergeado/"+policy, func(t *testing.T) {

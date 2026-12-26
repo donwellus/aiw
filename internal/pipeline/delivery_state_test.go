@@ -14,6 +14,7 @@ import (
 )
 
 func TestDeriveDeliveryStateViewOwnersAndLegacy(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status       string
 		wantStatus   string
@@ -81,6 +82,7 @@ func TestDeriveDeliveryStateViewOwnersAndLegacy(t *testing.T) {
 }
 
 func TestTransitionDeliveryStatePersistsAndNoOp(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Root: t.TempDir()}
 	run := &RunState{
 		ID:           "run-transition",
@@ -157,6 +159,7 @@ func TestTransitionDeliveryStatePersistsAndNoOp(t *testing.T) {
 }
 
 func TestTransitionDeliveryStateReviewOriginInternal(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Root: t.TempDir()}
 	run := &RunState{
 		ID:           "run-origin-internal",
@@ -248,6 +251,7 @@ func TestTransitionDeliveryStateReviewOriginInternal(t *testing.T) {
 }
 
 func TestRestoreDeliverySnapshotPreservesDecisionBlockerAndHold(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		blocker string
@@ -345,6 +349,7 @@ func TestRestoreDeliverySnapshotPreservesDecisionBlockerAndHold(t *testing.T) {
 }
 
 func TestDeliveryStateLegacyJSONLoads(t *testing.T) {
+	t.Parallel()
 	data := []byte(`{"id":"legacy","status":"paused","stage":"deliver","delivery_mode":"pr","pr_url":"https://github.com/o/r/pull/1","delivery":{"provider":"github","kind":"pull_request","status":"manual_review"}}`)
 	var run RunState
 	if err := json.Unmarshal(data, &run); err != nil {
@@ -717,6 +722,7 @@ func TestNeedsDecisionNoNoveltyNoOpAndLimitEvents(t *testing.T) {
 }
 
 func TestCINeedsDecisionHoldsPollAndGreenReclassifies(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-state-ci-decision")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
 	f.cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -1113,6 +1119,7 @@ func TestExternalReviewSeamQueryDuringCorrector(t *testing.T) {
 }
 
 func TestTransitionExternalRestAfterFailureByMergeMode(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		merge     string
 		want      string

@@ -119,6 +119,7 @@ printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
 }
 
 func TestCIFixTransientReturnsWaitingCIWithoutCodeChange(t *testing.T) {
+	t.Parallel()
 	f := newCICycleFixture(t, "run-ci-transient", MergeModeManual, "")
 	f.pipeline.CI = &fakeCIProvider{err: ci.ErrTransient}
 	headBefore := strings.TrimSpace(runTestGit(t, f.run.Worktree, "rev-parse", "HEAD"))
@@ -154,6 +155,7 @@ func TestCIFixTransientReturnsWaitingCIWithoutCodeChange(t *testing.T) {
 }
 
 func TestCIFixFallbackNeedsDecisionFromPoll(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		ciErr     error
@@ -248,6 +250,7 @@ func TestCIFixFallbackNeedsDecisionFromPoll(t *testing.T) {
 }
 
 func TestCIFixFallbackNeedsDecisionRestoresReviewRound(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		ciErr  error
@@ -297,6 +300,7 @@ func TestCIFixFallbackNeedsDecisionRestoresReviewRound(t *testing.T) {
 }
 
 func TestCIFixHumanDecisionRetakesRemediation(t *testing.T) {
+	t.Parallel()
 	script := `#!/bin/sh
 printf 'correção ci\n' >> ci-fix.txt
 printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
@@ -343,6 +347,7 @@ printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
 }
 
 func TestCIFixPauseDuringRemediationRestoresPreviousState(t *testing.T) {
+	t.Parallel()
 	script := `#!/bin/sh
 printf 'correção ci\n' >> ci-fix.txt
 printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
@@ -373,6 +378,7 @@ printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
 }
 
 func TestCIFixPreservesReviewRoundOnExit(t *testing.T) {
+	t.Parallel()
 	script := `#!/bin/sh
 printf 'correção ci\n' >> ci-fix.txt
 printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
@@ -420,6 +426,7 @@ printf 'DECISION: FIX_CODE\nCOMMIT: fix(ci): corrige check\n'
 }
 
 func TestCIFixNetworkTransientReturnsWaitingCIAndRetries(t *testing.T) {
+	t.Parallel()
 	script := `#!/bin/sh
 printf 'correção ci
 ' >> ci-fix.txt

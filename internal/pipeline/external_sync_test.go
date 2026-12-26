@@ -393,6 +393,7 @@ func TestExternalSyncDirtyDeferredPollAndMergePR(t *testing.T) {
 }
 
 func TestExternalSyncPreconditionsNoRemoteBranch(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	_ = root
 	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-ext-noop", DeliveryModePR)

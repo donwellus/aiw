@@ -57,6 +57,7 @@ func resumeToEnd(t *testing.T, p *Pipeline, runID string) *RunState {
 }
 
 func TestPauseInsideStage(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"intake", "requirements", "architect", "implement"} {
 		t.Run(stage, func(t *testing.T) {
 			_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
@@ -91,6 +92,7 @@ func TestPauseInsideStage(t *testing.T) {
 }
 
 func TestPauseBeforeValidator(t *testing.T) {
+	t.Parallel()
 	for stage, validator := range map[string]string{"requirements": "spec-validator", "architect": "plan-validator"} {
 		t.Run(stage, func(t *testing.T) {
 			_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
@@ -122,6 +124,7 @@ func failingOnce(t *testing.T, cfg *config.Config) {
 }
 
 func TestPauseDuringRedTests(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		call           string
@@ -160,6 +163,7 @@ func TestPauseDuringRedTests(t *testing.T) {
 }
 
 func TestPauseWaitingSlotRestoresTestRounds(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	failingOnce(t, cfg)
 	cfg.Engines["held"] = config.EngineConfig{Driver: "fake", MaxConcurrency: 1}
@@ -211,6 +215,7 @@ func assertReviewProgress(t *testing.T, run *RunState, want ReviewProgressState)
 }
 
 func TestReviewPauseBetweenParts(t *testing.T) {
+	t.Parallel()
 	eachPauseKind(t, func(t *testing.T, kind string) {
 		p, cfg, run, state := reviewResumeFixture(t, "run-pause-parts", 260, 2, approvePartReviewerTail(""), "")
 		for _, dir := range []string{"a", "b", "c", "d", "e"} {
@@ -244,6 +249,7 @@ func TestReviewPauseBetweenParts(t *testing.T) {
 }
 
 func TestReviewPauseBeforeCorrection(t *testing.T) {
+	t.Parallel()
 	eachPauseKind(t, func(t *testing.T, kind string) {
 		p, cfg, run, state := internalRetryFixture(t, "run-pause-correct", 1)
 		reviewPending(t, cfg, run)
@@ -271,6 +277,7 @@ func TestReviewPauseBeforeCorrection(t *testing.T) {
 }
 
 func TestReviewPauseBeforeTests(t *testing.T) {
+	t.Parallel()
 	eachPauseKind(t, func(t *testing.T, kind string) {
 		p, cfg, run, state := internalRetryFixture(t, "run-pause-tests", 1)
 		reviewPending(t, cfg, run)
@@ -290,6 +297,7 @@ func TestReviewPauseBeforeTests(t *testing.T) {
 }
 
 func TestReviewPauseDuringTests(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		red         bool
@@ -336,6 +344,7 @@ func TestReviewPauseDuringTests(t *testing.T) {
 }
 
 func TestReviewPauseDuringLastReview(t *testing.T) {
+	t.Parallel()
 	t.Run("aprovada", func(t *testing.T) {
 		p, cfg, run, _ := reviewResumeFixture(t, "run-pause-approved", 100000, 1, "printf 'APROVADO\\n' > .aiw-run/review.md\n", "")
 		reviewPending(t, cfg, run)

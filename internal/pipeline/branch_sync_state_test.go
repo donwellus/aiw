@@ -13,6 +13,7 @@ import (
 )
 
 func TestSyncBranchPersistsSyncingAndWaitingCI(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	f.run.Delivery.Status = DeliveryStatusAwaitingReview
@@ -41,6 +42,7 @@ func TestSyncBranchPersistsSyncingAndWaitingCI(t *testing.T) {
 }
 
 func TestSyncBranchAlreadyCurrentRestoresPreviousRestState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	f.run.Delivery.Status = DeliveryStatusReadyToMerge
@@ -79,6 +81,7 @@ func syncRunStateFile(t *testing.T, path string) *RunState {
 }
 
 func TestSyncBranchConflictAutoResolveStates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -143,6 +146,7 @@ func TestSyncBranchConflictAutoResolveStates(t *testing.T) {
 }
 
 func TestSyncBranchProtectedAndRebaseConflictsNeedDecision(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("arquivo protegido", func(t *testing.T) {
 		f := newBranchSyncFixture(t, func(repo string) {
@@ -251,6 +255,7 @@ func TestSyncBranchPersistsSyncingBeforeFetchMergeTestsPush(t *testing.T) {
 }
 
 func TestSyncBranchReadyToMergeRevalidatesApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	f.cfg.Delivery.Merge = MergeModeManual
@@ -316,6 +321,7 @@ func TestSyncBranchReadyToMergeRevalidatesApproval(t *testing.T) {
 }
 
 func TestSyncBranchTestsFailingGoesToNeedsDecision(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	f.run.Delivery.Status = DeliveryStatusAwaitingReview

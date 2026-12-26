@@ -17,6 +17,7 @@ import (
 )
 
 func TestResolvePRJSONFileValid(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		raw    string
@@ -107,6 +108,7 @@ func TestResolvePRJSONFileValid(t *testing.T) {
 }
 
 func TestResolvePRJSONFileInvalid(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		raw    string
@@ -183,6 +185,7 @@ func testPRJSONLabels(count int) string {
 }
 
 func TestValidateDeliveryTitleRejectsAIWPrefix(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"", "   ", "a\nb", "aiw: feat: x", "AIW: feat: x", "Aiw: feat: x"} {
 		if _, err := validateDeliveryTitle(raw); err == nil {
 			t.Fatalf("título %q deveria ser inválido", raw)

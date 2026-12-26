@@ -40,6 +40,7 @@ func readPromptEvents(t *testing.T, path string) []map[string]any {
 }
 
 func TestRenderImplementPromptIncludesPRJSONArtifact(t *testing.T) {
+	t.Parallel()
 	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	p := New(cfg)
 	run := &RunState{
@@ -64,6 +65,7 @@ func TestRenderImplementPromptIncludesPRJSONArtifact(t *testing.T) {
 }
 
 func TestRenderUsesCustomPrompt(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	dir := filepath.Join(root, ".aiw", "prompts")
 	const marker = "CUSTOM-PIPELINE-MARKER-91cd"
@@ -99,6 +101,7 @@ func TestRenderUsesCustomPrompt(t *testing.T) {
 }
 
 func TestCustomPRPromptIsSelected(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	dir := filepath.Join(root, ".aiw", "prompts")
 	const marker = "CUSTOM-PR-MARKER-0a1b"
@@ -129,6 +132,7 @@ func TestCustomPRPromptIsSelected(t *testing.T) {
 }
 
 func TestRenderEmitsPromptSelected(t *testing.T) {
+	t.Parallel()
 	t.Run("custom", func(t *testing.T) {
 		root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 		dir := filepath.Join(root, ".aiw", "prompts")

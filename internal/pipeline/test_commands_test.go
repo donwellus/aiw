@@ -14,6 +14,7 @@ import (
 )
 
 func TestRunTestsUsesCodebaseTestCommands(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{
 		Root:      t.TempDir(),
 		Codebase:  config.CodebaseConfig{TestCommands: []string{"printf ran > test-ran.txt"}},
@@ -60,6 +61,7 @@ func TestRunTestsUsesCodebaseTestCommands(t *testing.T) {
 }
 
 func TestPromptDataUsesCodebaseTestCommands(t *testing.T) {
+	t.Parallel()
 	commands := []string{"go test ./...", "go vet ./..."}
 	cfg := &config.Config{
 		Root:     t.TempDir(),

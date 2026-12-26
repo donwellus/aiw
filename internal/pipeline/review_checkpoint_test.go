@@ -9,6 +9,7 @@ import (
 )
 
 func TestReviewPartDigestStableAndSensitive(t *testing.T) {
+	t.Parallel()
 	raw := map[string]string{
 		"a/one.txt": strings.Repeat("x", 200) + "\n",
 		"a/two.txt": strings.Repeat("y", 120) + "\n",
@@ -46,6 +47,7 @@ func TestReviewPartDigestStableAndSensitive(t *testing.T) {
 }
 
 func TestReviewPartDigestRawDiffSectionsByPath(t *testing.T) {
+	t.Parallel()
 	sectionA1 := "diff --git a/a/one.txt b/a/one.txt\n--- a/a/one.txt\n+++ b/a/one.txt\n@@ -1 +1 @@\n-a\n+b\n"
 	sectionA2 := "diff --git a/a/one.txt b/a/one.txt\n--- a/a/one.txt\n+++ b/a/one.txt\n@@ -2 +2 @@\n-c\n+d\n"
 	sectionB := "diff --git a/b/two.txt b/b/two.txt\n--- a/b/two.txt\n+++ b/b/two.txt\n@@ -1 +1 @@\n-e\n+f\n"
@@ -66,6 +68,7 @@ func TestReviewPartDigestRawDiffSectionsByPath(t *testing.T) {
 }
 
 func TestReviewCheckpointStoreRoundTripPruneAndCorruption(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	run, _ := seedDeliveryRun(t, cfg, task, ref, "run-review-checkpoint-store", DeliveryModeLocal)
 	p := New(cfg)
@@ -131,6 +134,7 @@ func TestReviewCheckpointStoreRoundTripPruneAndCorruption(t *testing.T) {
 }
 
 func TestRunStateReviewProgressCompatibility(t *testing.T) {
+	t.Parallel()
 	run := &RunState{ID: "run-compat", Status: "paused"}
 	data, err := json.Marshal(run)
 	if err != nil {

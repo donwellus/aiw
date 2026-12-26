@@ -15,6 +15,7 @@ import (
 )
 
 func TestScopeAmendmentsSerializationAndLegacyCompatibility(t *testing.T) {
+	t.Parallel()
 	run := &RunState{
 		ID:        "run-serialize",
 		Task:      source.Task{Source: "folder", ExternalID: "task"},
@@ -63,6 +64,7 @@ func TestScopeAmendmentsSerializationAndLegacyCompatibility(t *testing.T) {
 }
 
 func TestReviewPromptRendersScopeAmendments(t *testing.T) {
+	t.Parallel()
 	p, run, _ := newReviewFixture(t, "run-review-amend-prompt", nil, ":\n")
 	promptWithout, err := p.renderPrompt(run, "review", p.promptData(run))
 	if err != nil {
@@ -110,6 +112,7 @@ func TestReviewPromptRendersScopeAmendments(t *testing.T) {
 }
 
 func TestReviewStateMarkerScopeAmendReason(t *testing.T) {
+	t.Parallel()
 	p, run, _ := newReviewFixture(t, "run-review-scope-marker", nil, ":\n")
 	writeReviewWorkFile(t, run, ReviewStateInvalidatedFile, `{"reason":"scope_amend"}`+"\n")
 	decision := p.decideReviewMode(context.Background(), run, 1, testContentTree(t, run))
@@ -181,6 +184,7 @@ func reviewStageIndex(run *RunState) int {
 }
 
 func TestScopeAmend205ReviewResumesAndAcceptsAuthorizedFile(t *testing.T) {
+	t.Parallel()
 	script := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if printf '%s\n' "$1" | grep -q 'Rodada 1: internal/worktree/snapshot_test.go'; then
   printf 'APROVADO\n' > "$target"
@@ -265,6 +269,7 @@ fi
 }
 
 func TestScopeAmend205WithoutOrWrongAuthorizationStillBlocks(t *testing.T) {
+	t.Parallel()
 	script := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if printf '%s\n' "$1" | grep -q 'Rodada 1: internal/worktree/snapshot_test.go'; then
   printf 'APROVADO\n' > "$target"

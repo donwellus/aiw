@@ -84,6 +84,7 @@ func codebaseWarningsEvents(t *testing.T, cfg *config.Config, runID string) []ma
 }
 
 func TestRunPersistsCodebaseState(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -124,6 +125,7 @@ func TestRunPersistsCodebaseState(t *testing.T) {
 }
 
 func TestRunRepoOverrideWinsOverCodebasePath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		override string
@@ -192,6 +194,7 @@ func TestRunRepoOverrideWinsOverCodebasePath(t *testing.T) {
 }
 
 func TestRunUsesCodebaseBase(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	runTestGit(t, repo, "checkout", "-b", "feature")
@@ -235,6 +238,7 @@ func TestRunUsesCodebaseBase(t *testing.T) {
 }
 
 func TestRunEmitsCodebaseWarning(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	task.RepoHint = "./other"
@@ -261,6 +265,7 @@ func TestRunEmitsCodebaseWarning(t *testing.T) {
 }
 
 func TestResumeDoesNotReemitCodebaseWarning(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	task.RepoHint = "./other"
 	cfg.Delivery.Merge = "auto"
@@ -290,6 +295,7 @@ func TestResumeDoesNotReemitCodebaseWarning(t *testing.T) {
 }
 
 func TestResumeBackfillsCodebaseState(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	now := time.Now().UTC()
@@ -339,6 +345,7 @@ func TestResumeBackfillsCodebaseState(t *testing.T) {
 }
 
 func TestLocalModeWithoutRemote(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Mode = DeliveryModeLocal
@@ -387,6 +394,7 @@ func TestLocalModeWithoutRemote(t *testing.T) {
 }
 
 func TestLocalModeWithNonGitHubRemotePushes(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")
@@ -442,6 +450,7 @@ func TestLocalModeWithNonGitHubRemotePushes(t *testing.T) {
 }
 
 func TestLocalPushFailureNonGitHubRemoteKeepsTaskPending(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addRejectingRemote(t, repo, "upstream")

@@ -61,6 +61,7 @@ func eventsNamed(events []map[string]any, name string) []map[string]any {
 }
 
 func TestCountAddedLines(t *testing.T) {
+	t.Parallel()
 	diff := `diff --git a/src/app.go b/src/app.go
 index 1111111..2222222 100644
 --- a/src/app.go
@@ -179,6 +180,7 @@ func newSizeCheckFixture(t *testing.T, limit int, runID string) (*Pipeline, *con
 }
 
 func TestCheckDeliverySizeBlocksAboveLimit(t *testing.T) {
+	t.Parallel()
 	p, cfg, run := newSizeCheckFixture(t, 3, "run-size-blocked")
 	diff := newFileDiff("src/a.go", "l1", "l2", "l3", "l4")
 
@@ -241,6 +243,7 @@ func TestCheckDeliverySizeBlocksAboveLimit(t *testing.T) {
 }
 
 func TestCheckDeliverySizeBelowEqualAndDisabled(t *testing.T) {
+	t.Parallel()
 	t.Run("igual ao limite", func(t *testing.T) {
 		p, cfg, run := newSizeCheckFixture(t, 4, "run-size-equal")
 		if err := p.checkDeliverySize(run, newFileDiff("src/a.go", "l1", "l2", "l3", "l4")); err != nil {
@@ -295,6 +298,7 @@ func TestCheckDeliverySizeBelowEqualAndDisabled(t *testing.T) {
 }
 
 func TestCheckDeliverySizeApprovedPersists(t *testing.T) {
+	t.Parallel()
 	p, cfg, run := newSizeCheckFixture(t, 3, "run-size-approved")
 	run.Gates["size"] = "approved"
 	if err := p.checkDeliverySize(run, newFileDiff("src/a.go", "l1", "l2", "l3", "l4")); err != nil {
@@ -315,6 +319,7 @@ func TestCheckDeliverySizeApprovedPersists(t *testing.T) {
 }
 
 func TestReviewBlocksSizeBeforeReview(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	limit := 2
 	cfg.Delivery.MaxAddedLines = &limit
@@ -416,6 +421,7 @@ func TestReviewBlocksSizeBeforeReview(t *testing.T) {
 }
 
 func TestDeliverRechecksSizeBeforePR(t *testing.T) {
+	t.Parallel()
 	t.Run("pr novo", func(t *testing.T) {
 		_, cfg, ref, task, _ := setupGitHubPRProject(t, "", "", "")
 		limit := 2

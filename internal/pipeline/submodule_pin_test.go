@@ -48,6 +48,7 @@ func newSubmoduleBranchFixture(t *testing.T) (*branchSyncFixture, string, string
 }
 
 func TestCreatePRBlocksPushThatRevertsSubmodulePin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	subRepo := newPipelineGitRepo(t, filepath.Join(t.TempDir(), "subrepo"))
@@ -109,6 +110,7 @@ func installSubmoduleConflictResolver(t *testing.T, f *branchSyncFixture, sha st
 }
 
 func TestConflictResolutionBlocksPushOfRevertedSubmodulePin(t *testing.T) {
+	t.Parallel()
 	f, subRepo, shaA := newSubmoduleBranchFixture(t)
 	shaB := commitPipelineFile(t, subRepo, "b.txt", "b\n", "B")
 	runGitTest(t, subRepo, "checkout", "-b", "c", shaA)
@@ -161,6 +163,7 @@ func TestConflictResolutionBlocksPushOfRevertedSubmodulePin(t *testing.T) {
 }
 
 func TestResolveMergeConflictPreservesBaseSubmodulePin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, subRepo, _ := newSubmoduleBranchFixture(t)
 	shaB := commitPipelineFile(t, subRepo, "b.txt", "b\n", "B")
@@ -202,6 +205,7 @@ func TestResolveMergeConflictPreservesBaseSubmodulePin(t *testing.T) {
 }
 
 func TestResolveMergeConflictAlignmentFailureResetsMerge(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, decision string) (*branchSyncFixture, string, string, string, string) {
 		t.Helper()
 		ctx := context.Background()
@@ -320,6 +324,7 @@ func TestResolveMergeConflictAlignmentFailureResetsMerge(t *testing.T) {
 }
 
 func TestBaseSyncConflictAlignmentFailureNoCommit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, _, _ := newSubmoduleBranchFixture(t)
 
@@ -384,6 +389,7 @@ func TestBaseSyncConflictAlignmentFailureNoCommit(t *testing.T) {
 }
 
 func TestBaseSyncAlignmentFailureRecordsBaseSyncFailed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, subRepo, _ := newSubmoduleBranchFixture(t)
 
@@ -492,6 +498,7 @@ func revertWorktreeSubmoduleTo(t *testing.T, wtPath, sha string) {
 }
 
 func TestCIFixBlocksPushThatRevertsSubmodulePin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
@@ -643,6 +650,7 @@ func TestExternalReviewBlocksPushThatRevertsSubmodulePin(t *testing.T) {
 }
 
 func TestEnsureBaseInBranchBlocksPushThatRevertsSubmodulePin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	_, shaA, shaB := createSubmodulePinHistory(t, f.cfg.Root)
@@ -791,6 +799,7 @@ func TestCIProviderRefreshBlocksPushWithoutUpdateBranchFallback(t *testing.T) {
 }
 
 func TestSyncBranchBlocksPushOfRevertedSubmodulePin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name     string
@@ -864,6 +873,7 @@ func TestSyncBranchBlocksPushOfRevertedSubmodulePin(t *testing.T) {
 }
 
 func TestLocalDeliveryBlocksPromotionThatRevertsSubmodulePin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")

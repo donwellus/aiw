@@ -53,6 +53,7 @@ func spanNames(trace *telemetry.RecordedTrace) []string {
 }
 
 func TestRunLintUsesCodebaseLintCommands(t *testing.T) {
+	t.Parallel()
 	cfg, p, run, recorder := newLintTestConfig(t, []string{"printf ran > lint-ran.txt"}, nil)
 	trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.lint"})
 
@@ -104,6 +105,7 @@ func TestRunLintUsesCodebaseLintCommands(t *testing.T) {
 }
 
 func TestRunLintEmptyIsNoop(t *testing.T) {
+	t.Parallel()
 	for _, commands := range [][]string{nil, {}} {
 		_, p, run, recorder := newLintTestConfig(t, commands, nil)
 		trace := p.Telemetry.Start(context.Background(), telemetry.TraceInfo{ID: run.ID, Name: "test.lint.empty"})
@@ -142,6 +144,7 @@ func TestRunLintEmptyIsNoop(t *testing.T) {
 }
 
 func TestRunLintRunsAllCommandsAndAggregatesFailure(t *testing.T) {
+	t.Parallel()
 	cfg, p, run, _ := newLintTestConfig(t, []string{
 		"printf falha; exit 3",
 		"printf ran > second.txt",
@@ -170,6 +173,7 @@ func TestRunLintRunsAllCommandsAndAggregatesFailure(t *testing.T) {
 }
 
 func TestRunLintStacksAreTreatedEqually(t *testing.T) {
+	t.Parallel()
 	commands := []string{
 		"printf go > go.marker",
 		"printf js > js.marker",
@@ -198,6 +202,7 @@ func TestRunLintStacksAreTreatedEqually(t *testing.T) {
 }
 
 func TestRunValidationRunsLintBeforeTestsAndShortCircuitsOnLintFailure(t *testing.T) {
+	t.Parallel()
 	t.Run("lint falho impede teste", func(t *testing.T) {
 		cfg, p, run, recorder := newLintTestConfig(t,
 			[]string{"printf LINT_FAIL; exit 1"},
@@ -249,6 +254,7 @@ func TestRunValidationRunsLintBeforeTestsAndShortCircuitsOnLintFailure(t *testin
 }
 
 func TestEnsureTestsRetriesLintFailureWithImplement(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	state := t.TempDir()
 	lintCommand := writeRetryScript(t, state, "lint-once.sh", `#!/bin/sh
@@ -323,6 +329,7 @@ echo "implementacao $n"
 }
 
 func TestReviewLoopRetriesLintFailure(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := internalRetryFixture(t, "run-review-lint-retry", 1)
 	lintCommand := writeRetryScript(t, state, "lint-once.sh", `#!/bin/sh
 dir='`+state+`'
@@ -377,6 +384,7 @@ exit 0
 }
 
 func TestReviewLoopLintFailureExhausted(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := internalRetryFixture(t, "run-review-lint-exhausted", 2)
 	lintCommand := writeRetryScript(t, state, "lint-always-fail.sh", `#!/bin/sh
 dir='`+state+`'
@@ -813,6 +821,7 @@ exit 0
 }
 
 func TestSyncBranchLintFailsBeforePush(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	if err := f.wt.Push(ctx); err != nil {
@@ -850,6 +859,7 @@ func TestSyncBranchLintFailsBeforePush(t *testing.T) {
 }
 
 func TestSyncBranchRebaseLintFailsBeforePush(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	writeBranchSyncFile(t, filepath.Join(f.wt.Path, "feature.txt"), "feature\n")
@@ -910,6 +920,7 @@ func TestSyncBranchRebaseLintFailsBeforePush(t *testing.T) {
 }
 
 func TestResolveMergeConflictLintFailsBeforePush(t *testing.T) {
+	t.Parallel()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
 	})
@@ -938,6 +949,7 @@ func TestResolveMergeConflictLintFailsBeforePush(t *testing.T) {
 }
 
 func TestPrepareLocalDeliveryLintFails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	f.cfg.Codebase.LintCommands = []string{"printf 'LINT_LOCAL_FAIL\n'; exit 1"}

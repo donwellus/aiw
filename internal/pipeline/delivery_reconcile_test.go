@@ -51,6 +51,7 @@ func assertNoCompletionEvents(t *testing.T, cfgRoot, runID string) {
 }
 
 func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
+	t.Parallel()
 	base := func() *RunState {
 		return &RunState{
 			Status:       "paused",
@@ -114,6 +115,7 @@ func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
 }
 
 func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mode   string
@@ -194,6 +196,7 @@ func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
 }
 
 func TestReconcileMergedPRPendingDecision(t *testing.T) {
+	t.Parallel()
 	t.Run("confidence_pending_decision", func(t *testing.T) {
 		f := newReconcileFixture(t, "run-reconcile-conflict-decision", MergeModeDelegated, "conflict")
 		f.run.Conflict = &ConflictState{
@@ -278,6 +281,7 @@ func TestReconcileMergedPRPendingDecision(t *testing.T) {
 }
 
 func TestReconcileMergedPROpenPreservesState(t *testing.T) {
+	t.Parallel()
 	f := newReconcileFixture(t, "run-reconcile-open", MergeModeDelegated, "conflict")
 	next := time.Now().Add(5 * time.Minute).UTC()
 	f.run.Delivery.NextPollAt = next
@@ -320,6 +324,7 @@ func TestReconcileMergedPROpenPreservesState(t *testing.T) {
 }
 
 func TestReconcileMergedPRClosedNoop(t *testing.T) {
+	t.Parallel()
 	f := newReconcileFixture(t, "run-reconcile-closed", MergeModeDelegated, "conflict")
 	child := &RunState{
 		ID:           "run-reconcile-closed-child",
@@ -380,6 +385,7 @@ func TestReconcileMergedPRClosedNoop(t *testing.T) {
 }
 
 func TestReconcileMergedPRTransientError(t *testing.T) {
+	t.Parallel()
 	f := newReconcileFixture(t, "run-reconcile-error", MergeModeDelegated, "conflict")
 	path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
 	before, err := os.ReadFile(path)
@@ -432,6 +438,7 @@ func TestReconcileMergedPRTransientError(t *testing.T) {
 }
 
 func TestReconcileMergedPRGates(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *deliveryPollFixture)
@@ -522,6 +529,7 @@ func TestReconcileMergedPRGates(t *testing.T) {
 }
 
 func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
+	t.Parallel()
 	t.Run("status_exclusions", func(t *testing.T) {
 		cases := []struct {
 			name   string
@@ -627,6 +635,7 @@ func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
 }
 
 func TestReconcileMergedPRIdempotentAndRestart(t *testing.T) {
+	t.Parallel()
 	f := newReconcileFixture(t, "run-reconcile-idem", MergeModeDelegated, "conflict")
 	f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 	if _, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID); err != nil {

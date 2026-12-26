@@ -7,6 +7,7 @@ import (
 )
 
 func TestRenderPlanValidatorPromptIncludesMaxAddedLines(t *testing.T) {
+	t.Parallel()
 	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	run := &RunState{
 		ID:       "run-plan-validator-limit",

@@ -34,6 +34,7 @@ func eventReasons(event map[string]any) []string {
 }
 
 func TestReviewRereviewOnlyChangedFileOfSeveral(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 part=$(basename "$target")
 printf 'call\n' >> "$dir/calls-$part"
@@ -138,6 +139,7 @@ printf '%s\n' '` + strings.Repeat("n", 200) + `' > a/one.txt
 }
 
 func TestReviewRereviewDifferenceIncludesCreationAndDeletion(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 part=$(basename "$target")
 printf 'call\n' >> "$dir/calls-$part"
@@ -198,6 +200,7 @@ printf '%s\n' '` + strings.Repeat("m", 200) + `' > m_new.txt
 }
 
 func TestReviewRereviewUntouchedPreviousBlockerStillBlocks(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 part=$(basename "$target")
 printf 'call\n' >> "$dir/calls-$part"
@@ -253,6 +256,7 @@ printf '%s\n' '` + strings.Repeat("n", 200) + `' > a/one.txt
 }
 
 func TestReviewRereviewManualEditWhilePausedIsReviewed(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 part=$(basename "$target")
 printf 'call\n' >> "$dir/calls-$part"
@@ -305,6 +309,7 @@ printf 'FIXED: ajuste manual %s\n' "$(basename "$target")" > "$target"
 }
 
 func TestReviewFallbacksEmitCompleteWithReasons(t *testing.T) {
+	t.Parallel()
 	approveTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'APROVADO\n' > "$target"
 `
@@ -419,6 +424,7 @@ printf 'APROVADO\n' > "$target"
 }
 
 func TestReviewEmptyDifferenceSkipsEngineUnlessPreviousBlocker(t *testing.T) {
+	t.Parallel()
 	approveTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'call\n' >> "$dir/calls-$(basename "$target")"
 printf 'APROVADO\n' > "$target"
@@ -455,6 +461,7 @@ printf 'APROVADO\n' > "$target"
 }
 
 func TestReviewRereviewResumeReusesCompletedParts(t *testing.T) {
+	t.Parallel()
 	tail := func(failPart string) string {
 		failBlock := ""
 		if failPart != "" {

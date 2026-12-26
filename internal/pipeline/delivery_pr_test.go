@@ -149,6 +149,7 @@ func runPRProject(t *testing.T, cfg *config.Config, ref source.Ref, task *source
 }
 
 func TestLinearTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "linear", "linear", "ENG-123")
 	_, seam := runPRProject(t, cfg, ref, task)
 	if !strings.Contains(seam.Body, "Fixes ENG-123") {
@@ -157,6 +158,7 @@ func TestLinearTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
 }
 
 func TestJiraTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "jira", "jira", "APP-1")
 	_, seam := runPRProject(t, cfg, ref, task)
 	if strings.Contains(seam.Body, "Closes #") || strings.Contains(seam.Body, "Fixes ") {
@@ -165,6 +167,7 @@ func TestJiraTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
 }
 
 func TestGitHubTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "github", "github", "123")
 	_, seam := runPRProject(t, cfg, ref, task)
 	if !strings.Contains(seam.Body, "Closes #123") {
@@ -173,6 +176,7 @@ func TestGitHubTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
 }
 
 func TestFolderTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "", "", "")
 	run, seam := runPRProject(t, cfg, ref, task)
 	if seam.Head != run.Branch {
@@ -181,6 +185,7 @@ func TestFolderTaskWithGitHubCodebaseCreatesPR(t *testing.T) {
 }
 
 func TestCreatePRUsesSeamAfterPush(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, repo := setupGitHubPRProject(t, "", "", "")
 	p := New(cfg)
 	p.Telemetry = telemetry.NewRecorder()
