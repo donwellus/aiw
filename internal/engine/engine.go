@@ -24,13 +24,22 @@ type Usage struct {
 	InputTokens  int     `json:"input_tokens"`
 	OutputTokens int     `json:"output_tokens"`
 	CostUSD      float64 `json:"cost_usd"`
+	// CacheCreationInputTokens e CacheReadInputTokens espelham o uso de
+	// prompt cache reportado pelo engine (quando disponível). ReasoningTokens
+	// separa tokens de raciocínio quando o engine os expõe.
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	ReasoningTokens          int `json:"reasoning_tokens,omitempty"`
 }
 
 func (u Usage) Add(other Usage) Usage {
 	return Usage{
-		InputTokens:  u.InputTokens + other.InputTokens,
-		OutputTokens: u.OutputTokens + other.OutputTokens,
-		CostUSD:      u.CostUSD + other.CostUSD,
+		InputTokens:              u.InputTokens + other.InputTokens,
+		OutputTokens:             u.OutputTokens + other.OutputTokens,
+		CostUSD:                  u.CostUSD + other.CostUSD,
+		CacheCreationInputTokens: u.CacheCreationInputTokens + other.CacheCreationInputTokens,
+		CacheReadInputTokens:     u.CacheReadInputTokens + other.CacheReadInputTokens,
+		ReasoningTokens:          u.ReasoningTokens + other.ReasoningTokens,
 	}
 }
 

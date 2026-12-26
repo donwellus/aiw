@@ -75,9 +75,11 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 		result.Output = parsed.Result
 		result.SessionID = parsed.SessionID
 		result.Usage = Usage{
-			InputTokens:  parsed.Usage.InputTokens,
-			OutputTokens: parsed.Usage.OutputTokens,
-			CostUSD:      parsed.TotalCostUSD,
+			InputTokens:              parsed.Usage.InputTokens,
+			OutputTokens:             parsed.Usage.OutputTokens,
+			CostUSD:                  parsed.TotalCostUSD,
+			CacheCreationInputTokens: parsed.Usage.CacheCreationInputTokens,
+			CacheReadInputTokens:     parsed.Usage.CacheReadInputTokens,
 		}
 	} else {
 		result.Output = strings.TrimSpace(stdout.String())

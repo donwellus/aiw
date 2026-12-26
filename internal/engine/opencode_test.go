@@ -35,8 +35,19 @@ func TestParseOpencodeEventsSumsStepFinish(t *testing.T) {
 	if acc.inputTokens != 200 || acc.outputTokens != 50 {
 		t.Fatalf("tokens = %d/%d; esperado 200/50", acc.inputTokens, acc.outputTokens)
 	}
+	if acc.reasoningTokens != 9 || acc.cacheReadTokens != 7 || acc.cacheCreationTokens != 3 {
+		t.Fatalf("cache/reasoning = %d/%d/%d; esperado 9/7/3", acc.reasoningTokens, acc.cacheReadTokens, acc.cacheCreationTokens)
+	}
 	if acc.text() == "" {
 		t.Fatal("texto não extraído")
+	}
+}
+
+func TestParseOpencodeEventsCacheAliases(t *testing.T) {
+	raw := []byte(`{"type":"step_finish","cost":0.001,"tokens":{"input":10,"output":5,"reasoning_tokens":2,"cache_read_input_tokens":4,"cache_creation_input_tokens":6}}`)
+	acc := parseOpencodeEvents(raw)
+	if acc.reasoningTokens != 2 || acc.cacheReadTokens != 4 || acc.cacheCreationTokens != 6 {
+		t.Fatalf("cache/reasoning = %d/%d/%d; esperado 2/4/6", acc.reasoningTokens, acc.cacheReadTokens, acc.cacheCreationTokens)
 	}
 }
 

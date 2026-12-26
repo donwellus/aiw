@@ -68,21 +68,38 @@ type NextStep struct {
 }
 
 type UsageSummary struct {
-	CostUSD      float64 `json:"cost_usd"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
+	CostUSD                  float64 `json:"cost_usd"`
+	InputTokens              int     `json:"input_tokens"`
+	OutputTokens             int     `json:"output_tokens"`
+	CacheCreationInputTokens int     `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int     `json:"cache_read_input_tokens,omitempty"`
+	ReasoningTokens          int     `json:"reasoning_tokens,omitempty"`
+	// PromptBytes/PromptTokensEstimate somam o prompt inicial das chamadas de
+	// engine (não incluem o contexto acumulado de ferramentas/rodadas).
+	PromptBytes          int `json:"prompt_bytes,omitempty"`
+	PromptTokensEstimate int `json:"prompt_tokens_estimate,omitempty"`
+	// Inline* somam os blocos colados inline no prompt (evento prompt.selected).
+	InlineDiffBytes     int `json:"inline_diff_bytes,omitempty"`
+	InlineTestLogBytes  int `json:"inline_test_log_bytes,omitempty"`
+	InlineCILogBytes    int `json:"inline_ci_log_bytes,omitempty"`
+	InlineFeedbackBytes int `json:"inline_feedback_bytes,omitempty"`
 }
 
 type StageDiagnostic struct {
-	Name         string  `json:"name"`
-	Status       string  `json:"status"`
-	DurationMS   int64   `json:"duration_ms"`
-	Engine       string  `json:"engine"`
-	Model        string  `json:"model"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
-	CostUSD      float64 `json:"cost_usd"`
-	Error        string  `json:"error"`
+	Name                     string  `json:"name"`
+	Status                   string  `json:"status"`
+	DurationMS               int64   `json:"duration_ms"`
+	Engine                   string  `json:"engine"`
+	Model                    string  `json:"model"`
+	InputTokens              int     `json:"input_tokens"`
+	OutputTokens             int     `json:"output_tokens"`
+	CacheCreationInputTokens int     `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int     `json:"cache_read_input_tokens,omitempty"`
+	ReasoningTokens          int     `json:"reasoning_tokens,omitempty"`
+	PromptBytes              int     `json:"prompt_bytes,omitempty"`
+	PromptTokensEstimate     int     `json:"prompt_tokens_estimate,omitempty"`
+	CostUSD                  float64 `json:"cost_usd"`
+	Error                    string  `json:"error"`
 }
 
 type Event map[string]any

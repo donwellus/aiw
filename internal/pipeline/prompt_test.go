@@ -64,6 +64,46 @@ func TestRenderImplementPromptIncludesPRJSONArtifact(t *testing.T) {
 	}
 }
 
+func TestRenderPromptRecordsComposition(t *testing.T) {
+	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
+	p := New(cfg)
+	run := &RunState{ID: "run-prompt-composition", Task: *task}
+	if err := os.MkdirAll(p.runDir(run), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := p.promptData(run)
+	data.Diff = "diff-inline-conteudo"
+	data.TestLog = "log-de-testes-inline"
+	data.ExternalFeedback = "feedback-externo"
+	rendered, err := p.renderPrompt(run, "review", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := readPromptEvents(t, filepath.Join(p.runDir(run), "events.jsonl"))
+	if len(events) != 1 {
+		t.Fatalf("eventos = %d, esperado 1", len(events))
+	}
+	event := events[0]
+	if int(event["prompt_bytes"].(float64)) != len(rendered) {
+		t.Fatalf("prompt_bytes = %v, esperado %d", event["prompt_bytes"], len(rendered))
+	}
+	if int(event["prompt_tokens_estimate"].(float64)) != (len(rendered)+3)/4 {
+		t.Fatalf("prompt_tokens_estimate = %v", event["prompt_tokens_estimate"])
+	}
+	if int(event["inline_diff_bytes"].(float64)) != len(data.Diff) {
+		t.Fatalf("inline_diff_bytes = %v, esperado %d", event["inline_diff_bytes"], len(data.Diff))
+	}
+	if int(event["inline_test_log_bytes"].(float64)) != len(data.TestLog) {
+		t.Fatalf("inline_test_log_bytes = %v, esperado %d", event["inline_test_log_bytes"], len(data.TestLog))
+	}
+	if int(event["inline_feedback_bytes"].(float64)) != len(data.ExternalFeedback) {
+		t.Fatalf("inline_feedback_bytes = %v, esperado %d", event["inline_feedback_bytes"], len(data.ExternalFeedback))
+	}
+	if _, exists := event["inline_ci_log_bytes"]; exists {
+		t.Fatalf("inline_ci_log_bytes zerado não deveria ser emitido: %+v", event)
+	}
+}
+
 func TestRenderUsesCustomPrompt(t *testing.T) {
 	t.Parallel()
 	root, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")

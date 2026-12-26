@@ -133,3 +133,22 @@ func TestRenderUnknownFormat(t *testing.T) {
 		t.Fatal("formato desconhecido deveria falhar")
 	}
 }
+
+func TestRenderShowsCacheAndReasoningTokens(t *testing.T) {
+	report := sampleReport()
+	report.Summary.CacheReadInputTokens = 70
+	report.Summary.CacheCreationInputTokens = 30
+	report.Summary.ReasoningTokens = 9
+	for _, format := range []Format{FormatTable, FormatMD, FormatHTML} {
+		var out bytes.Buffer
+		if err := Render(&out, format, report); err != nil {
+			t.Fatalf("%s: %v", format, err)
+		}
+		text := out.String()
+		for _, want := range []string{"70", "30", "9", "cache"} {
+			if !strings.Contains(strings.ToLower(text), strings.ToLower(want)) {
+				t.Fatalf("%s sem %q:\n%s", format, want, text)
+			}
+		}
+	}
+}
