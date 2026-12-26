@@ -14,6 +14,7 @@ import (
 )
 
 func TestCILogWaitBackoffFormula(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{
 		CIPollInterval: config.Duration(10 * time.Second),
 	}}}
@@ -167,8 +168,8 @@ func TestAwaitAndMergePRTransientLogBackoffLimitPausesOnce(t *testing.T) {
 			t.Fatalf("delivery.status não deveria alternar para remediating: %v", statuses)
 		}
 	}
-	if len(statuses) > 1 {
-		t.Fatalf("delivery.status emitido repetidamente: %v", statuses)
+	if len(statuses) != 2 || statuses[0] != DeliveryStatusWaitingCI || statuses[1] != DeliveryStatusNeedsDecision {
+		t.Fatalf("delivery.status = %v, esperado [%s %s]", statuses, DeliveryStatusWaitingCI, DeliveryStatusNeedsDecision)
 	}
 }
 
@@ -247,6 +248,7 @@ func newTransientLogPollFixture(t *testing.T, runID string, manual bool) *delive
 }
 
 func TestDeliveryPollManualTransientLogKeepsStatusStable(t *testing.T) {
+	t.Parallel()
 	f := newTransientLogPollFixture(t, "run-poll-manual-transient-log", true)
 	provider := f.pipeline.CI.(*fakeCIProvider)
 
@@ -261,7 +263,7 @@ func TestDeliveryPollManualTransientLogKeepsStatusStable(t *testing.T) {
 		t.Fatalf("provider chamado %d vez(es), esperado 1", calls)
 	}
 	loaded := f.reload(t)
-	if loaded.Delivery.Status != DeliveryStatusManualReview {
+	if loaded.Delivery.Status != DeliveryStatusWaitingCI {
 		t.Fatalf("delivery.status = %q", loaded.Delivery.Status)
 	}
 	entry := loaded.CIFix.CILogWaits["verify"]
@@ -283,8 +285,9 @@ func TestDeliveryPollManualTransientLogKeepsStatusStable(t *testing.T) {
 	if loaded.CIFix.CILogWaits["verify"].Attempts != 1 {
 		t.Fatalf("attempts = %d, esperado 1", loaded.CIFix.CILogWaits["verify"].Attempts)
 	}
-	if got := len(deliveryStatusEvents(t, f.cfg.Root, f.run.ID)); got != 0 {
-		t.Fatalf("delivery.status emitido %d vez(es)", got)
+	statuses := deliveryStatusEvents(t, f.cfg.Root, f.run.ID)
+	if len(statuses) != 1 || statuses[0] != DeliveryStatusWaitingCI {
+		t.Fatalf("delivery.status = %v, esperado apenas waiting_ci na classificação do legado", statuses)
 	}
 	for _, event := range readCIFixEvents(t, f.cfg.Root, f.run.ID) {
 		if event["name"] == "delivery.manual_review" {
@@ -308,6 +311,7 @@ func forceNextAttemptNow(t *testing.T, f *deliveryPollFixture) {
 }
 
 func TestDeliveryPollManualTransientLogLimitPausesOnce(t *testing.T) {
+	t.Parallel()
 	f := newTransientLogPollFixture(t, "run-poll-manual-transient-limit", true)
 	f.cfg.Delivery.CIPollInterval = config.Duration(time.Millisecond)
 	provider := f.pipeline.CI.(*fakeCIProvider)
@@ -322,7 +326,7 @@ func TestDeliveryPollManualTransientLogLimitPausesOnce(t *testing.T) {
 	if loaded.CIFix.Rounds != 0 {
 		t.Fatalf("Rounds = %d, esperado 0", loaded.CIFix.Rounds)
 	}
-	if loaded.Delivery.Status != DeliveryStatusManualReview {
+	if loaded.Delivery.Status != DeliveryStatusNeedsDecision {
 		t.Fatalf("delivery.status = %q", loaded.Delivery.Status)
 	}
 	entry := loaded.CIFix.CILogWaits["verify"]
@@ -350,7 +354,7 @@ func TestDeliveryPollManualTransientLogLimitPausesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PollDelivery 5: %v", err)
 	}
-	if fifth.Result != DeliveryPollChecksFailed {
+	if fifth.Result != DeliveryPollNeedsDecision {
 		t.Fatalf("quinta = %+v", fifth)
 	}
 	if calls := len(provider.requests()); calls != 4 {
@@ -362,6 +366,7 @@ func TestDeliveryPollManualTransientLogLimitPausesOnce(t *testing.T) {
 }
 
 func TestDeliveryPollDelegatedTransientLogKeepsPRReview(t *testing.T) {
+	t.Parallel()
 	f := newTransientLogPollFixture(t, "run-poll-delegated-transient-log", false)
 	provider := f.pipeline.CI.(*fakeCIProvider)
 
@@ -396,6 +401,7 @@ func TestDeliveryPollDelegatedTransientLogKeepsPRReview(t *testing.T) {
 }
 
 func TestPRReviewPassRequestedResetsCILogWait(t *testing.T) {
+	t.Parallel()
 	const failureURL = "https://github.com/owner/repo/actions/runs/1/job/2"
 
 	env := newCIFixPushEnv(t, "run-ci-wait-reset-requested", []string{"verify"}, []string{"verify"})
@@ -511,12 +517,15 @@ func TestCIJobLogAPIToFixWhenAnotherJobInProgress(t *testing.T) {
 		if status == "remediating" {
 			remediating++
 		}
-		if status == "waiting_ci" {
-			t.Fatalf("passagem de correção não deveria alternar waiting_ci: %v", statuses)
+		if status == DeliveryStatusFixing || status == DeliveryStatusAnswering {
+			t.Fatalf("correção de CI não deveria passar por %s: %v", status, statuses)
 		}
 	}
 	if remediating != 1 {
 		t.Fatalf("delivery.status remediating = %d em %v; esperado 1 (rodada real)", remediating, statuses)
+	}
+	if !containsSubsequence(statuses, []string{DeliveryStatusWaitingCI, DeliveryStatusRemediating, DeliveryStatusWaitingCI}) {
+		t.Fatalf("sequência = %v, esperado waiting_ci -> remediating -> waiting_ci", statuses)
 	}
 	if _, err := os.Stat(filepath.Join(env.run.Worktree, "ci-fix-change.txt")); err != nil {
 		t.Fatalf("alteração do corretor ausente: %v", err)
@@ -573,7 +582,7 @@ func TestTransientCaptureDoesNotCountRoundOrEmitRepeatedStatus(t *testing.T) {
 		t.Fatalf("log persistido ausente: %v", statErr)
 	}
 	statuses := deliveryStatusEvents(t, root, run.ID)
-	if len(statuses) != 1 || statuses[0] != "waiting_ci" {
-		t.Fatalf("delivery.status = %v, esperado apenas waiting_ci", statuses)
+	if len(statuses) != 2 || statuses[0] != DeliveryStatusWaitingCI || statuses[1] != DeliveryStatusNeedsDecision {
+		t.Fatalf("delivery.status = %v, esperado [%s %s]", statuses, DeliveryStatusWaitingCI, DeliveryStatusNeedsDecision)
 	}
 }

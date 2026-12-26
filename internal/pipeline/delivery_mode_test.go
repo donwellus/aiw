@@ -83,6 +83,7 @@ func seedDeliveryRun(t *testing.T, cfg *config.Config, task *source.Task, ref so
 }
 
 func TestDeliveryModeMatrix(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		configured string
@@ -169,6 +170,7 @@ func TestDeliveryModeMatrix(t *testing.T) {
 }
 
 func TestAutoWithoutRemoteIsLocal(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Mode = DeliveryModeAuto
@@ -200,6 +202,7 @@ func TestAutoWithoutRemoteIsLocal(t *testing.T) {
 }
 
 func TestAutoWithGitHubRemoteCreatesPR(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -244,6 +247,7 @@ func TestAutoWithGitHubRemoteCreatesPR(t *testing.T) {
 }
 
 func TestAutoUnsupportedHostErrors(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")
@@ -265,6 +269,7 @@ func TestAutoUnsupportedHostErrors(t *testing.T) {
 }
 
 func TestPRModeWithoutRemoteErrors(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModePR
 	p := New(cfg)
@@ -283,6 +288,7 @@ func TestPRModeWithoutRemoteErrors(t *testing.T) {
 }
 
 func TestPRModeWithNonGitHubRemoteErrors(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")
@@ -304,6 +310,7 @@ func TestPRModeWithNonGitHubRemoteErrors(t *testing.T) {
 }
 
 func TestNoneModeDoesNotDeliver(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Mode = DeliveryModeNone
@@ -347,6 +354,7 @@ func TestNoneModeDoesNotDeliver(t *testing.T) {
 }
 
 func TestRunPersistsDeliveryFields(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		mode    string
@@ -425,6 +433,7 @@ func TestRunPersistsDeliveryFields(t *testing.T) {
 }
 
 func TestResumeKeepsLocalWhenConfigChangesToPR(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -456,6 +465,7 @@ func TestResumeKeepsLocalWhenConfigChangesToPR(t *testing.T) {
 }
 
 func TestResumeKeepsPRWhenConfigChangesToLocal(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "manual"
@@ -495,6 +505,7 @@ func TestResumeKeepsPRWhenConfigChangesToLocal(t *testing.T) {
 }
 
 func TestResumeNoneDoesNotCreatePR(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -527,6 +538,7 @@ func TestResumeNoneDoesNotCreatePR(t *testing.T) {
 }
 
 func TestResumeLegacyRunInfersDeliveryMode(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Merge = "auto"
 	run, _ := seedDeliveryRun(t, cfg, task, ref, "run-legacy-local", "")
@@ -557,6 +569,7 @@ func TestResumeLegacyRunInfersDeliveryMode(t *testing.T) {
 }
 
 func TestResumeRejectsCreatePRForLocalMode(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -587,6 +600,7 @@ func TestResumeRejectsCreatePRForLocalMode(t *testing.T) {
 }
 
 func TestResumePersistedPRWithIncompatibleCodebaseFailsEvenWithPRURL(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -621,6 +635,7 @@ func TestResumePersistedPRWithIncompatibleCodebaseFailsEvenWithPRURL(t *testing.
 }
 
 func TestResumeLegacyPRRunWithMissingCodebaseFails(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -651,6 +666,7 @@ func TestResumeLegacyPRRunWithMissingCodebaseFails(t *testing.T) {
 }
 
 func TestEnsureDeliveryModeBackfillsCodebase(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -698,6 +714,7 @@ func TestEnsureDeliveryModeBackfillsCodebase(t *testing.T) {
 }
 
 func TestMergeLocalLegacyRunBackfillsCodebase(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -739,6 +756,7 @@ func TestMergeLocalLegacyRunBackfillsCodebase(t *testing.T) {
 }
 
 func TestMergeLocalLegacyRunWithAutoAndGitHubRemoteResolvesPR(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -769,6 +787,7 @@ func TestMergeLocalLegacyRunWithAutoAndGitHubRemoteResolvesPR(t *testing.T) {
 }
 
 func TestMergeLocalRejectsPRMode(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -792,6 +811,7 @@ func TestMergeLocalRejectsPRMode(t *testing.T) {
 }
 
 func TestMergeLocalRejectsNoneMode(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -809,6 +829,7 @@ func TestMergeLocalRejectsNoneMode(t *testing.T) {
 }
 
 func TestMergeRunPRWithoutPRURLErrors(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -831,6 +852,7 @@ func TestMergeRunPRWithoutPRURLErrors(t *testing.T) {
 }
 
 func TestMergeRunLocalAfterConfigChange(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Merge = "auto"
@@ -929,6 +951,7 @@ func TestAdoptPRTypedRunBranch(t *testing.T) {
 }
 
 func TestLegacyDeliveryPRTrueCreatesPR(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -955,6 +978,7 @@ func TestLegacyDeliveryPRTrueCreatesPR(t *testing.T) {
 }
 
 func TestExplicitLocalWinsOverLegacyPR(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModeLocal
 	enabled := true
@@ -980,6 +1004,7 @@ func TestExplicitLocalWinsOverLegacyPR(t *testing.T) {
 }
 
 func TestCreatePREscapeHatchRequiresPRMode(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "auto"
@@ -999,6 +1024,7 @@ func TestCreatePREscapeHatchRequiresPRMode(t *testing.T) {
 }
 
 func TestCreatePREscapeHatchAllowedInPRMode(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -1023,6 +1049,7 @@ func TestCreatePREscapeHatchAllowedInPRMode(t *testing.T) {
 }
 
 func TestDelegatedDoesNotAutoMerge(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "delegated"
@@ -1046,6 +1073,7 @@ func TestDelegatedDoesNotAutoMerge(t *testing.T) {
 }
 
 func TestDeliveryModeOverrideRejectsAuto(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModeLocal
 	p := New(cfg)
@@ -1059,6 +1087,7 @@ func TestDeliveryModeOverrideRejectsAuto(t *testing.T) {
 }
 
 func TestSyncBranchNoneDoesNotCreateDelivery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	f.run.Delivery = nil

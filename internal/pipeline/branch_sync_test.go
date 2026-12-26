@@ -180,6 +180,7 @@ func advanceOriginBranchFile(t *testing.T, origin, branch, file, content, messag
 }
 
 func TestSyncBranchRestrictedRefspecUsesRemoteHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	oldMain := strings.TrimSpace(runGitTest(t, f.cfg.Root, "rev-parse", "refs/remotes/origin/main"))
@@ -217,6 +218,7 @@ func TestSyncBranchRestrictedRefspecUsesRemoteHead(t *testing.T) {
 }
 
 func TestSyncBranchMergeCleanUpdatesStateAndDelivery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	mainCommit := f.advanceMain(t, "change.txt", "main change\n")
@@ -272,6 +274,7 @@ func TestSyncBranchMergeCleanUpdatesStateAndDelivery(t *testing.T) {
 }
 
 func TestSyncBranchAlreadyCurrentIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	oldHead, err := f.wt.Head(ctx)
@@ -302,6 +305,7 @@ func TestSyncBranchAlreadyCurrentIsIdempotent(t *testing.T) {
 }
 
 func TestSyncBranchConflictFailsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -347,6 +351,7 @@ func TestSyncBranchConflictFailsClosed(t *testing.T) {
 }
 
 func TestSyncBranchTestsFailBeforePush(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	if err := f.wt.Push(ctx); err != nil {
@@ -389,6 +394,7 @@ func TestSyncBranchTestsFailBeforePush(t *testing.T) {
 }
 
 func TestSyncBranchAlreadyMerged(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("succeeded com PRMerged", func(t *testing.T) {
@@ -476,6 +482,7 @@ func TestSyncBranchAlreadyMerged(t *testing.T) {
 }
 
 func TestSyncBranchGuardsDoNotMutateRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name  string
@@ -524,6 +531,7 @@ func TestSyncBranchGuardsDoNotMutateRun(t *testing.T) {
 }
 
 func TestSyncBranchDeliveryLocalAndPreDelivery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("local limpa review", func(t *testing.T) {
@@ -569,6 +577,7 @@ func TestSyncBranchDeliveryLocalAndPreDelivery(t *testing.T) {
 }
 
 func TestSyncBranchRebase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	writeBranchSyncFile(t, filepath.Join(f.wt.Path, "feature.txt"), "feature\n")
@@ -592,6 +601,7 @@ func TestSyncBranchRebase(t *testing.T) {
 }
 
 func TestSyncBranchValidation(t *testing.T) {
+	t.Parallel()
 	if _, err := NormalizeSyncBranchStrategy(""); err != nil {
 		t.Fatal(err)
 	}
@@ -751,6 +761,7 @@ func (f *branchSyncFixture) causeConflict(t *testing.T, feature, main string) st
 }
 
 func TestSyncBranchBudgetPropagation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	setup := func(t *testing.T) *branchSyncFixture {
 		f := newBranchSyncFixture(t, func(repo string) {
@@ -806,6 +817,7 @@ func TestSyncBranchBudgetPropagation(t *testing.T) {
 }
 
 func TestSyncBranchConflictResolvedTestsFailBeforePush(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -844,6 +856,7 @@ func TestSyncBranchConflictResolvedTestsFailBeforePush(t *testing.T) {
 }
 
 func TestSyncBranchRebaseConflictFailsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")

@@ -24,6 +24,22 @@ var (
 	ErrCIPermanent = ci.ErrPermanent
 )
 
+func isCITransientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrCITransient) || netcheck.IsNetwork(err)
+}
+
+func (p *Pipeline) clearCIFixTransientError(run *RunState) {
+	if run == nil || run.CIFix == nil {
+		return
+	}
+	run.CIFix.LastError = ""
+	run.CIFix.UpdatedAt = time.Now().UTC()
+	p.save(run, p.runDir(run))
+}
+
 var prURLRe = regexp.MustCompile(`^https?://github\.com/([^/]+)/([^/]+)/pull/[0-9]+`)
 
 type ciAudit struct {
@@ -88,11 +104,11 @@ func (p *Pipeline) failedCIFixChecks(status prStatus) []prCheck {
 // definitivos (permanente, blocker, rede) são propagados.
 func (p *Pipeline) remediateCIFailures(
 	ctx context.Context, run *RunState, trace telemetry.Trace,
-	wt *worktree.Worktree, checks []prCheck, budget float64,
+	wt *worktree.Worktree, checks []prCheck, budget float64, reviewRound ...int,
 ) (fixed bool, transient *prCheck, err error) {
 	for i := range checks {
 		check := checks[i]
-		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, check, budget)
+		fixed, err := p.remediateCIFailure(ctx, run, trace, wt, check, budget, reviewRound...)
 		if err == nil {
 			if fixed {
 				return true, nil, nil
@@ -242,14 +258,35 @@ func (p *Pipeline) ciTransientBackoff(attempt int) time.Duration {
 	return d
 }
 
-func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, budget float64) (bool, error) {
+// beginCIRemediationState garante o estado de espera waiting_ci e persiste
+// remediating (com round da correção de CI e worktree em uso) antes de iniciar
+// a rodada de ci-correct. Devolve o snapshot anterior para restauração.
+func (p *Pipeline) beginCIRemediationState(run *RunState, checkLabel string, round int) *DeliveryState {
+	previous := snapshotDeliveryState(run)
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status: DeliveryStatusWaitingCI,
+		Reason: "aguardando correção do check " + checkLabel,
+	})
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:         DeliveryStatusRemediating,
+		Round:          round,
+		RoundExplicit:  true,
+		Reason:         "corrigindo check " + checkLabel,
+		WorktreeInUse:  true,
+		WorktreeReason: "corrigindo check " + checkLabel,
+	})
+	return previous
+}
+
+func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, budget float64, reviewRound ...int) (bool, error) {
 	state := p.ciFixState(run)
 	maxRounds := p.ciMaxFixRounds()
 	checkLabel := checkName(check)
 	if state.Rounds >= maxRounds {
 		reason := fmt.Sprintf("check %s excedeu %d rodada(s) de correção automática", checkLabel, maxRounds)
 		logResult, _ := p.captureCIFailureLog(ctx, run, check)
-		return false, p.pauseCIFix(run, checkLabel, reason, logResult.Log)
+		p.beginCIRemediationState(run, checkLabel, state.Rounds+1)
+		return false, p.pauseCIFix(run, checkLabel, reason, logResult.Log, reviewRound...)
 	}
 	if reason, blocked := p.ciLogWaitBlocked(run, check); blocked {
 		return false, fmt.Errorf("%w: %s", ErrCITransient, reason)
@@ -262,33 +299,33 @@ func (p *Pipeline) remediateCIFailure(ctx context.Context, run *RunState, trace 
 	logResult, err := p.captureCIFailureLog(ctx, run, check)
 	if err != nil {
 		if netErr := netcheck.WrapNetwork("ci.log", err); netErr != nil {
-			return false, netErr
+			return false, fmt.Errorf("%w: %w", ErrCITransient, netErr)
 		}
 		if errors.Is(err, ci.ErrTransient) {
 			p.recordCILogTransient(run, check)
 			return false, fmt.Errorf("%w: %w", ErrCITransient, err)
 		}
+		p.beginCIRemediationState(run, checkLabel, state.Rounds+1)
 		return false, p.pauseCIFixKind(run, checkLabel, "permanent",
-			"não foi possível obter o log do CI (permanente): "+err.Error(), "")
+			"não foi possível obter o log do CI (permanente): "+err.Error(), "", reviewRound...)
 	}
-	previousStatus := deliveryStatusOf(run)
-	p.setDeliveryStatus(run, "remediating")
+	previousDelivery := p.beginCIRemediationState(run, checkLabel, state.Rounds+1)
 	next := state.Rounds + 1
 	round, err := p.beginDeliveryRound(ctx, run, wt, keepState(&run.CIFix),
 		fmt.Sprintf("ci-failure-round-%d.log", next), fmt.Sprintf("ci-fix-round-%d.md", next), "test.log")
 	if err != nil {
-		p.restoreDeliveryStatusSilent(run, previousStatus)
+		p.restoreDeliverySnapshot(run, previousDelivery, "")
 		return false, err
 	}
-	fixed, err := p.runCIFixRound(ctx, run, trace, wt, check, logResult.Log, budget)
+	fixed, err := p.runCIFixRound(ctx, run, trace, wt, check, logResult.Log, budget, reviewRound...)
 	settled := round.settle(ctx, err)
 	if errors.Is(settled, ErrPauseRequested) {
-		p.restoreDeliveryStatusSilent(run, previousStatus)
+		p.restoreDeliverySnapshot(run, previousDelivery, "")
 	}
 	return fixed, settled
 }
 
-func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, logText string, budget float64) (bool, error) {
+func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, check prCheck, logText string, budget float64, reviewRound ...int) (bool, error) {
 	state := p.ciFixState(run)
 	checkLabel := checkName(check)
 	state.Rounds++
@@ -323,14 +360,14 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		state.LastError = err.Error()
 		state.UpdatedAt = time.Now().UTC()
 		p.save(run, p.runDir(run))
-		return false, p.pauseCIFix(run, checkLabel, "agente de qualidade falhou: "+err.Error(), logText)
+		return false, p.pauseCIFix(run, checkLabel, "agente de qualidade falhou: "+err.Error(), logText, reviewRound...)
 	}
 	if _, statErr := os.Stat(fixPath); statErr != nil {
 		if !errors.Is(statErr, os.ErrNotExist) {
 			return false, statErr
 		}
 		if strings.TrimSpace(res.Output) == "" {
-			return false, p.pauseCIFix(run, checkLabel, "agente de qualidade não gerou resposta", logText)
+			return false, p.pauseCIFix(run, checkLabel, "agente de qualidade não gerou resposta", logText, reviewRound...)
 		}
 		p.writeWork(run, fixName, res.Output+"\n")
 	}
@@ -363,7 +400,7 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 				state.LastError = retryErr.Error()
 				state.UpdatedAt = time.Now().UTC()
 				p.save(run, p.runDir(run))
-				return false, p.pauseCIFix(run, checkLabel, "nova tentativa do agente de qualidade falhou: "+retryErr.Error(), logText)
+				return false, p.pauseCIFix(run, checkLabel, "nova tentativa do agente de qualidade falhou: "+retryErr.Error(), logText, reviewRound...)
 			}
 			state.LastDecision = finalVerdict.Decision
 			state.UpdatedAt = time.Now().UTC()
@@ -378,7 +415,7 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 					"blocked": true,
 				})
 				return false, p.pauseCIFix(run, checkLabel,
-					"COMMIT: ausente/inválido ("+retryFailure.Reason+"): "+retryFailure.Detail, logText)
+					"COMMIT: ausente/inválido ("+retryFailure.Reason+"): "+retryFailure.Detail, logText, reviewRound...)
 			}
 			verdict = finalVerdict
 			subject = retrySubject
@@ -388,11 +425,11 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 			return false, err
 		}
 		if len(files) == 0 {
-			return false, p.pauseCIFix(run, checkLabel, "agente decidiu "+verdict.Decision+" mas não alterou arquivos", logText)
+			return false, p.pauseCIFix(run, checkLabel, "agente decidiu "+verdict.Decision+" mas não alterou arquivos", logText, reviewRound...)
 		}
 		allowlisted, err := validateCIFixFiles(verdict.Decision, files, p.Cfg.Delivery.CIFixTestFiles)
 		if err != nil {
-			return false, p.pauseCIFix(run, checkLabel, err.Error(), logText)
+			return false, p.pauseCIFix(run, checkLabel, err.Error(), logText, reviewRound...)
 		}
 		if verdict.Decision == "FIX_TEST" && len(allowlisted) > 0 {
 			appendCIFixTestAllowlistEvent(p.runDir(run), allowlisted, state.Rounds, checkLabel)
@@ -403,9 +440,9 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		}
 		if !ok {
 			if failureKind == "lint" {
-				return false, p.pauseCIFix(run, checkLabel, "lint local falhou após a correção:\n"+truncateForPrompt(localLog, 12000), logText)
+				return false, p.pauseCIFix(run, checkLabel, "lint local falhou após a correção:\n"+truncateForPrompt(localLog, 12000), logText, reviewRound...)
 			}
-			return false, p.pauseCIFix(run, checkLabel, "testes locais falharam após a correção:\n"+truncateForPrompt(localLog, 12000), logText)
+			return false, p.pauseCIFix(run, checkLabel, "testes locais falharam após a correção:\n"+truncateForPrompt(localLog, 12000), logText, reviewRound...)
 		}
 		if _, err := p.snapshotDiff(run); err != nil {
 			return false, err
@@ -418,19 +455,19 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 			return false, err
 		}
 		if !committed {
-			return false, p.pauseCIFix(run, checkLabel, "agente não produziu alteração para commit", logText)
+			return false, p.pauseCIFix(run, checkLabel, "agente não produziu alteração para commit", logText, reviewRound...)
 		}
 		if worktree.NormalizeRemote(wt.Remote) == "" {
-			return false, p.pauseCIFix(run, checkLabel, "codebase local sem remote; correção de CI exige remote", logText)
+			return false, p.pauseCIFix(run, checkLabel, "codebase local sem remote; correção de CI exige remote", logText, reviewRound...)
 		}
 		if err := p.checkPushPins(ctx, run, wt, ""); err != nil {
-			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI bloqueado: "+err.Error(), logText)
+			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI bloqueado: "+err.Error(), logText, reviewRound...)
 		}
 		if err := p.stopRequested(ctx, p.runDir(run)); err != nil {
 			return false, err
 		}
 		if err := wt.Push(ctx); err != nil {
-			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI falhou: "+err.Error(), logText)
+			return false, p.pauseCIFix(run, checkLabel, "push da correção de CI falhou: "+err.Error(), logText, reviewRound...)
 		}
 		head, _ := wt.RevParse(ctx, "HEAD")
 		state.LastHead = strings.TrimSpace(head)
@@ -446,10 +483,10 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		sha := strings.TrimSpace(state.LastHead)
 		action, err := p.checkProvider().Rerun(ctx, run, check, sha)
 		if err != nil {
-			return false, p.pauseCIFix(run, checkLabel, "não foi possível reexecutar o CI: "+err.Error(), logText)
+			return false, p.pauseCIFix(run, checkLabel, "não foi possível reexecutar o CI: "+err.Error(), logText, reviewRound...)
 		}
 		if action.Kind == "skip" {
-			return false, p.pauseCIFix(run, checkLabel, "CI já reexecutado para o SHA atual; aguardando nova execução", logText)
+			return false, p.pauseCIFix(run, checkLabel, "CI já reexecutado para o SHA atual; aguardando nova execução", logText, reviewRound...)
 		}
 		state.LastError = ""
 		state.UpdatedAt = time.Now().UTC()
@@ -457,9 +494,9 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 		appendEvent(p.runDir(run), "ci.fix.retry", map[string]any{"round": state.Rounds, "check": checkLabel})
 		return true, nil
 	case "NEEDS_CLARIFICATION":
-		return false, p.pauseCIFix(run, checkLabel, "agente de qualidade precisa de decisão humana:\n"+verdict.Details, logText)
+		return false, p.pauseCIFix(run, checkLabel, "agente de qualidade precisa de decisão humana:\n"+verdict.Details, logText, reviewRound...)
 	default:
-		return false, p.pauseCIFix(run, checkLabel, "decisão de CI desconhecida: "+verdict.Decision, logText)
+		return false, p.pauseCIFix(run, checkLabel, "decisão de CI desconhecida: "+verdict.Decision, logText, reviewRound...)
 	}
 }
 
@@ -848,7 +885,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText string) error {
+func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText string, reviewRound ...int) error {
 	state := p.ciFixState(run)
 	logState := state.CILogs[check]
 	audit := ciAudit{
@@ -903,6 +940,20 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 	state.BlockersPath = p.workArtifact(run, "ci-blockers.md")
 	state.LastError = reason
 	state.UpdatedAt = audit.UpdatedAt
+	if run.Delivery != nil {
+		tr := DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Reason:          ciNeedsDecisionReason(check, kind, reason),
+			DecisionBlocker: DecisionBlockerCI,
+		}
+		// A partir de remediating, o round corrente é o da correção de CI;
+		// needs_decision deve voltar ao round da revisão (spec §2).
+		if len(reviewRound) > 0 {
+			tr.Round = reviewRound[0]
+			tr.RoundExplicit = true
+		}
+		p.transitionDeliveryState(run, tr)
+	}
 	p.save(run, p.runDir(run))
 	p.mirror(run)
 	meta := map[string]any{
@@ -933,8 +984,29 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 	return fmt.Errorf("%w: %s", ErrDeliveryPending, reason)
 }
 
-func (p *Pipeline) pauseCIFix(run *RunState, check, reason, logText string) error {
-	return p.pauseCIFixKind(run, check, "blocked", reason, logText)
+func (p *Pipeline) pauseCIFix(run *RunState, check, reason, logText string, reviewRound ...int) error {
+	return p.pauseCIFixKind(run, check, "blocked", reason, logText, reviewRound...)
+}
+
+// ciNeedsDecisionReason produz o motivo curto observável do estado
+// needs_decision para bloqueios de CI.
+func ciNeedsDecisionReason(check, kind, reason string) string {
+	summary := strings.TrimSpace(reason)
+	switch kind {
+	case "timeout":
+		summary = "timeout aguardando CI"
+	case "permanent":
+		summary = "log de CI indisponível permanentemente"
+	case "blocked":
+		if summary == "" {
+			summary = "correção automática bloqueada"
+		}
+	}
+	if summary == "" {
+		summary = "sem correção automática"
+	}
+	summary = strings.Join(strings.Fields(summary), " ")
+	return truncateReason(fmt.Sprintf("check %s: %s", check, summary), 120)
 }
 
 func rerunCIFailure(ctx context.Context, run *RunState, check prCheck) error {

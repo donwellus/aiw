@@ -36,6 +36,7 @@ fi
 }
 
 func TestConflictGuidanceNewAttemptPendingGateAndRoundSeq(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -119,6 +120,7 @@ func TestConflictGuidanceNewAttemptPendingGateAndRoundSeq(t *testing.T) {
 }
 
 func TestConflictCallerRoundSeqStartsAtOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name string
@@ -161,6 +163,7 @@ func TestConflictCallerRoundSeqStartsAtOne(t *testing.T) {
 }
 
 func TestConflictRoundSeqLegacyFallback(t *testing.T) {
+	t.Parallel()
 	f := newBranchSyncFixture(t, nil)
 	runDir := filepath.Join(f.run.Worktree, ".aiw-run")
 	if err := os.MkdirAll(runDir, 0o755); err != nil {

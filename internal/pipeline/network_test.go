@@ -113,6 +113,7 @@ func readNetworkEvents(t *testing.T, cfg *config.Config, runID string) []string 
 }
 
 func TestWaitingNetworkPreservesAndResumes(t *testing.T) {
+	t.Parallel()
 	script := `if [ -f "{{SENTINEL}}" ]; then
   echo "DECISION: READY"
   exit 0
@@ -181,6 +182,7 @@ exit 1`
 }
 
 func TestWaitingNetworkLimitPauses(t *testing.T) {
+	t.Parallel()
 	script := `echo "dial tcp 1.2.3.4:443: i/o timeout" >&2
 exit 1`
 	root, cfg, ref, task, _ := setupNetworkProject(t, script)
@@ -210,6 +212,7 @@ exit 1`
 }
 
 func TestPermanentNetworkLikeErrorStillFails(t *testing.T) {
+	t.Parallel()
 	script := `echo "HTTP 401: Bad credentials" >&2
 exit 1`
 	root, cfg, ref, task, _ := setupNetworkProject(t, script)
@@ -250,6 +253,7 @@ func (s failingWriteBackSource) MarkFailed(ctx context.Context, ref source.Ref, 
 }
 
 func TestWriteBackNetworkFailurePausesAfterMaxRetries(t *testing.T) {
+	t.Parallel()
 	script := `echo "DECISION: READY"
 exit 0`
 	root, cfg, ref, task, _ := setupNetworkProject(t, script)

@@ -26,6 +26,7 @@ func ciCorrectDeliveryFeedback(t *testing.T, cfgRunsDir, runID string) {
 }
 
 func TestCICorrectPromptIncludesHumanFeedback(t *testing.T) {
+	t.Parallel()
 	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	p := New(cfg)
 	run := &RunState{
@@ -52,6 +53,7 @@ func TestCICorrectPromptIncludesHumanFeedback(t *testing.T) {
 }
 
 func TestCICorrectPromptWithoutHumanFeedback(t *testing.T) {
+	t.Parallel()
 	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	p := New(cfg)
 	run := &RunState{

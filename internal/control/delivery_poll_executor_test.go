@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/donwellus/aiw/internal/pipeline"
@@ -145,6 +146,107 @@ func TestControlDeliveryPollDispatch(t *testing.T) {
 				if record.Status != "paused" {
 					t.Fatalf("registro alterado: %+v", record)
 				}
+			}
+		})
+	}
+}
+
+func TestControlDeliveryPollPropagatesDeliveryState(t *testing.T) {
+	cases := []struct {
+		name         string
+		status       string
+		reason       string
+		wantOwner    string
+		wantWorktree bool
+	}{
+		{
+			name:         "active_fixing",
+			status:       pipeline.DeliveryStatusFixing,
+			reason:       "corretor corrigindo feedback de review",
+			wantOwner:    pipeline.DeliveryOwnerAIW,
+			wantWorktree: true,
+		},
+		{
+			name:         "active_remediating",
+			status:       pipeline.DeliveryStatusRemediating,
+			reason:       "corrigindo check verify",
+			wantOwner:    pipeline.DeliveryOwnerAIW,
+			wantWorktree: true,
+		},
+		{
+			name:      "needs_decision",
+			status:    pipeline.DeliveryStatusNeedsDecision,
+			reason:    "feedback externo aguardando decisão humana",
+			wantOwner: pipeline.DeliveryOwnerHuman,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newControlDeliveryFixture(t, "pr", "manual")
+			run := f.seedPollRun(t, "run-exec-poll-state-"+tc.name, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+				run.Delivery.Status = tc.status
+				run.Delivery.Round = 2
+				run.Delivery.ReviewOrigin = pipeline.ReviewOriginExternal
+				run.Delivery.Reason = tc.reason
+				run.Delivery.WorktreeInUse = tc.wantWorktree
+				if tc.wantWorktree {
+					run.Delivery.WorktreeReason = tc.reason
+				}
+			})
+			operation, err := f.ops.Enqueue(ActionDeliveryPoll, run.ID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed, err := f.ops.ClaimNext()
+			if err != nil || claimed == nil {
+				t.Fatalf("claim: %+v %v", claimed, err)
+			}
+			f.executor.deliveryPoller = func(_ context.Context, runID string) (*pipeline.DeliveryPollResult, error) {
+				loaded, err := pipeline.LoadRun(f.cfg, runID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := &pipeline.DeliveryPollResult{
+					TaskID:         loaded.Task.ExternalID,
+					Result:         pipeline.DeliveryPollChanged,
+					Reason:         tc.reason,
+					RunStatus:      loaded.Status,
+					DeliveryStatus: tc.status,
+					PRURL:          loaded.PRURL,
+					DeliveryState:  pipeline.DeriveDeliveryStateView(loaded),
+				}
+				return result, nil
+			}
+			f.executor.execute(context.Background(), claimed)
+			finished, err := f.ops.Get(operation.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finished.Status != StatusSucceeded {
+				t.Fatalf("operação = %+v", finished)
+			}
+			ds, ok := finished.Result["delivery_state"].(map[string]any)
+			if !ok {
+				t.Fatalf("delivery_state ausente: %+v", finished.Result)
+			}
+			if ds["status"] != tc.status || ds["owner"] != tc.wantOwner {
+				t.Fatalf("delivery_state status/owner = %+v", ds)
+			}
+			worktree, _ := ds["worktree_in_use"].(bool)
+			if worktree != tc.wantWorktree {
+				t.Fatalf("worktree_in_use = %v, esperado %v (%+v)", worktree, tc.wantWorktree, ds)
+			}
+			if tc.wantWorktree && (ds["worktree_reason"] == "" || ds["reason"] == "") {
+				t.Fatalf("motivo ativo vazio: %+v", ds)
+			}
+			if tc.wantWorktree {
+				lower := strings.ToLower(ds["reason"].(string) + " " + ds["worktree_reason"].(string))
+				if strings.Contains(lower, "pausada") || strings.Contains(lower, "aguardando humano") {
+					t.Fatalf("motivo genérico: %+v", ds)
+				}
+			}
+			if ds["round"] != float64(2) || ds["review_origin"] != pipeline.ReviewOriginExternal {
+				t.Fatalf("metadados = %+v", ds)
 			}
 		})
 	}

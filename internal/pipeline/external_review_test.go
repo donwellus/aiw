@@ -77,6 +77,7 @@ const externalReviewRequiredFixture = `{
 }`
 
 func TestExternalReviewerUsesCodebaseNotSource(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: "consume"}}
 	p := New(cfg)
 	p.Sources = netTestOpener{err: errors.New("source não deveria ser aberta")}
@@ -99,6 +100,7 @@ func TestExternalReviewerUsesCodebaseNotSource(t *testing.T) {
 }
 
 func TestExternalReviewerRejectsNonGitHubProvider(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []string{"local", "unsupported", ""} {
 		t.Run(provider, func(t *testing.T) {
 			cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: "consume"}}
@@ -128,6 +130,7 @@ func TestExternalReviewerRejectsNonGitHubProvider(t *testing.T) {
 }
 
 func TestExternalReviewerIgnoreSkipsResolution(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Delivery: config.DeliveryConfig{ExternalReview: "ignore"}}
 	p := New(cfg)
 	p.Sources = netTestOpener{err: errors.New("source não deveria ser aberta")}
@@ -139,6 +142,7 @@ func TestExternalReviewerIgnoreSkipsResolution(t *testing.T) {
 }
 
 func TestExternalReviewerFallsBackToCodebaseRemote(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	_ = root
 	repo := cfg.ResolvePath(cfg.Codebase.Path)
@@ -161,6 +165,7 @@ func TestExternalReviewerFallsBackToCodebaseRemote(t *testing.T) {
 }
 
 func TestExternalReviewerRequiresGitHubPRReference(t *testing.T) {
+	t.Parallel()
 	root, cfg, _, _ := setupProject(t, "    spec: auto\n    plan: auto\n")
 	_ = root
 	repo := cfg.ResolvePath(cfg.Codebase.Path)
@@ -535,6 +540,16 @@ func TestExternalReviewCommitInvalidBlocks(t *testing.T) {
 	if loaded.ExternalReview.ConflictPath == "" {
 		t.Fatal("ConflictPath vazio")
 	}
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusNeedsDecision || loaded.Delivery.Status != DeliveryStatusPRReview {
+		t.Fatalf("delivery = %+v; esperado PRReview sem needs_decision", loaded.Delivery)
+	}
+	if len(loaded.ExternalReview.PendingDecision) != 0 {
+		t.Fatalf("PendingDecision = %v; esperado vazio", loaded.ExternalReview.PendingDecision)
+	}
+	ended := findPRJSONEvent(prJSONDeliveryEvents(t, cfg, run.ID), "external_review.round.ended")
+	if len(ended) == 0 || ended[len(ended)-1]["outcome"] != "commit_invalid" {
+		t.Fatalf("external_review.round.ended = %+v; esperado outcome commit_invalid", ended)
+	}
 	if _, err := os.Stat(filepath.Join(loaded.Worktree, ".aiw-run", "external-review-blocked.md")); err != nil {
 		t.Fatalf("artefato de bloqueio ausente: %v", err)
 	}
@@ -707,6 +722,14 @@ func TestExternalReviewFixedFailsWhenSHAUnavailable(t *testing.T) {
 	if len(loaded.ExternalReview.Processed) != 0 {
 		t.Fatalf("falha de SHA não pode marcar Processed: %+v", loaded.ExternalReview.Processed)
 	}
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusAnswering ||
+		loaded.Delivery.WorktreeInUse || loaded.Delivery.WorktreeReason != "" {
+		t.Fatalf("erro após answering deixou estado ativo preso: %+v", loaded.Delivery)
+	}
+	if view := DeriveDeliveryStateView(loaded); view == nil || view.Status != DeliveryStatusPRReview ||
+		view.WorktreeInUse || view.WorktreeReason != "" || view.Reason == "" {
+		t.Fatalf("delivery_state após falha de SHA = %+v", view)
+	}
 	log := readMaybe(logPath)
 	for _, unwanted := range []string{"addPullRequestReviewThreadReply", "pr comment", "pr edit"} {
 		if strings.Contains(log, unwanted) {
@@ -770,6 +793,7 @@ func TestExternalReviewRequireLinearBlocksUntilApproved(t *testing.T) {
 }
 
 func TestExternalReviewRunFailsForLocalCodebase(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.ExternalReview = "consume"
 	p := New(cfg)
@@ -786,6 +810,7 @@ func TestExternalReviewRunFailsForLocalCodebase(t *testing.T) {
 }
 
 func TestExternalReviewRunFailsForUnsupportedCodebase(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	runTestGit(t, repo, "remote", "add", "origin", "https://gitlab.com/owner/repo.git")
@@ -805,6 +830,7 @@ func TestExternalReviewRunFailsForUnsupportedCodebase(t *testing.T) {
 }
 
 func TestExternalReviewResumeFailsForLocalCodebase(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModePR
 	cfg.Delivery.ExternalReview = "consume"
@@ -828,6 +854,7 @@ func TestExternalReviewResumeFailsForLocalCodebase(t *testing.T) {
 }
 
 func TestExternalReviewMergePRFailsForLocalCodebase(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	_ = root
 	cfg.Delivery.Mode = DeliveryModePR
@@ -851,6 +878,7 @@ func TestExternalReviewMergePRFailsForLocalCodebase(t *testing.T) {
 }
 
 func TestExternalReviewMergeRunFailsForLocalCodebase(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.ExternalReview = "consume"

@@ -303,6 +303,16 @@ type DeliveryState struct {
 	ReviewMain     string    `json:"review_main,omitempty"`
 	ReviewDiffHash string    `json:"review_diff_hash,omitempty"`
 	MergedAt       time.Time `json:"merged_at,omitempty"`
+	Round          int       `json:"round,omitempty"`
+	ReviewOrigin   string    `json:"review_origin,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
+	WorktreeInUse  bool      `json:"worktree_in_use,omitempty"`
+	WorktreeReason string    `json:"worktree_reason,omitempty"`
+	// DecisionBlocker categoriza o bloqueio persistido em needs_decision
+	// (ci|conflict|sync|external) para a passagem periódica decidir sem
+	// depender de texto livre do motivo.
+	DecisionBlocker string `json:"decision_blocker,omitempty"`
 
 	// Auto-merge nativo (delivery.merge: delegated). O host é a fonte de
 	// verdade (autoMergeRequest no status do PR); estes campos são histórico e

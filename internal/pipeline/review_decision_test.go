@@ -452,7 +452,7 @@ func TestReviewDecisionRejectDeferNoAmendmentAndPartial(t *testing.T) {
 			}
 			// Decisão parcial bloqueia a passagem periódica e auto-merge.
 			callsBeforePoll := f.correctCalls(t)
-			if result, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || result.Result != DeliveryPollChecksFailed || !strings.Contains(result.Reason, holdReason) {
+			if result, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || result.Result != DeliveryPollNeedsDecision || !strings.Contains(result.Reason, holdReason) {
 				t.Fatalf("poll parcial = %+v err=%v", result, err)
 			}
 			if f.correctCalls(t) != callsBeforePoll {
@@ -1218,7 +1218,7 @@ func TestReviewDecisionPartialAcceptKeepsDeliveryPending(t *testing.T) {
 	}
 	callsBefore := f.correctCalls(t)
 	headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
-	if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollChecksFailed || !strings.Contains(poll.Reason, holdReason) {
+	if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollNeedsDecision || !strings.Contains(poll.Reason, holdReason) {
 		t.Fatalf("poll = %+v err=%v", poll, err)
 	}
 	if f.correctCalls(t) != callsBefore {
@@ -1375,7 +1375,7 @@ func TestReviewDecisionPRApprovalCommentDoesNotDecide(t *testing.T) {
 	}}
 	specBefore, _ := os.ReadFile(filepath.Join(run.Worktree, ".aiw-run", "spec.md"))
 	planBefore, _ := os.ReadFile(filepath.Join(run.Worktree, ".aiw-run", "plan.md"))
-	if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollChecksFailed || !strings.Contains(poll.Reason, holdReason) {
+	if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollNeedsDecision || !strings.Contains(poll.Reason, holdReason) {
 		t.Fatalf("poll = %+v err=%v", poll, err)
 	}
 	if _, err := f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {

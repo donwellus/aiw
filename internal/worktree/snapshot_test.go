@@ -242,6 +242,63 @@ func TestSnapshotRestoresRound(t *testing.T) {
 	}
 }
 
+func TestSnapshotPreservesExactFilePermissions(t *testing.T) {
+	ctx := context.Background()
+	wt := newSnapshotWorktree(t)
+	path := filepath.Join(wt.Path, "a.txt")
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	want := viewWorktree(t, wt.Path)
+	snap, err := wt.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	// Recria o arquivo como o checkout do git faria (modo sujeito ao umask).
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.RestoreSnapshot(ctx, snap); err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	assertSameView(t, want, viewWorktree(t, wt.Path))
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("permissões = %o; esperado 640", info.Mode().Perm())
+	}
+}
+
+func TestRestoreFileModesSkipsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("target.txt", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreFileModes(dir, map[string]fs.FileMode{"link.txt": 0o644}); err != nil {
+		t.Fatalf("restoreFileModes: %v", err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("chmod seguiu symlink; permissões do alvo = %o", info.Mode().Perm())
+	}
+}
+
 func assertNoTemporaryIndex(t *testing.T, wt *Worktree) {
 	t.Helper()
 	gitDir := strings.TrimSpace(runGit(t, wt.Path, "rev-parse", "--absolute-git-dir"))

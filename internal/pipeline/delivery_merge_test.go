@@ -52,6 +52,7 @@ func boolPtr(value bool) *bool {
 }
 
 func TestMergeModeHelpers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		merge      string
 		method     string
@@ -88,6 +89,7 @@ func TestMergeModeHelpers(t *testing.T) {
 }
 
 func TestDeliveryStateAutoMergeJSON(t *testing.T) {
+	t.Parallel()
 	legacy := []byte(`{"provider":"github","kind":"pull_request","status":"pr_review"}`)
 	var delivery DeliveryState
 	if err := json.Unmarshal(legacy, &delivery); err != nil {
@@ -120,6 +122,7 @@ func TestDeliveryStateAutoMergeJSON(t *testing.T) {
 }
 
 func TestRecordPRMergedIdempotent(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	_ = root
 	cfg.Delivery.Merge = "delegated"
@@ -161,6 +164,7 @@ func TestRecordPRMergedIdempotent(t *testing.T) {
 }
 
 func TestValidateCompletionDelegatedRequiresMerged(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		merge   string
 		merged  bool
@@ -207,6 +211,7 @@ func newMergeModeFixture(t *testing.T, merge, runID string) (*Pipeline, *config.
 }
 
 func TestMergePRManualOpenDoesNotMerge(t *testing.T) {
+	t.Parallel()
 	p, _, run, seam, _ := newMergeModeFixture(t, "manual", "run-manual-open")
 	err := p.MergePR(context.Background(), run.ID)
 	if !errors.Is(err, ErrDeliveryPending) {
@@ -221,6 +226,7 @@ func TestMergePRManualOpenDoesNotMerge(t *testing.T) {
 }
 
 func TestMergePRManualMergedReconciles(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "manual", "run-manual-merged")
 	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE"}
 	if err := p.MergePR(context.Background(), run.ID); err != nil {
@@ -240,6 +246,7 @@ func TestMergePRManualMergedReconciles(t *testing.T) {
 }
 
 func TestMergePRAutoStillMerges(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, _ := newMergeModeFixture(t, "auto", "run-auto-merge")
 	if err := p.MergePR(context.Background(), run.ID); err != nil {
 		t.Fatalf("MergePR: %v", err)
@@ -262,6 +269,7 @@ func TestMergePRAutoStillMerges(t *testing.T) {
 }
 
 func TestDelegatedLocalModeInert(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModeLocal
 	cfg.Delivery.Merge = "delegated"
@@ -307,6 +315,7 @@ func (s *reviewTestSource) ReplyPullRequestFeedback(_ context.Context, _ source.
 }
 
 func TestDelegatedPRCreationReturnsPending(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -391,6 +400,7 @@ esac
 }
 
 func TestDelegatedRequiresApproval(t *testing.T) {
+	t.Parallel()
 	for _, decision := range []string{"", "REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
 		t.Run(decision, func(t *testing.T) {
 			p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-"+strings.ToLower(strings.ReplaceAll(decision, "_", "-")))
@@ -414,6 +424,7 @@ func TestDelegatedRequiresApproval(t *testing.T) {
 }
 
 func TestDelegatedChangesRequestedProcessesFeedback(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-feedback")
 	cfg.Delivery.ExternalReview = "consume"
 	reviewer := &reviewTestSource{review: source.PullRequestReview{
@@ -445,6 +456,7 @@ func TestDelegatedChangesRequestedProcessesFeedback(t *testing.T) {
 }
 
 func TestDelegatedCIFailureDoesNotEnable(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-ci-fail")
 	cfg.Delivery.RequireCI = boolPtr(true)
 	cfg.Delivery.RequiredChecks = []string{"verify"}
@@ -465,7 +477,8 @@ func TestDelegatedCIFailureDoesNotEnable(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusPRReview || loaded.Delivery.AutoMergeEnabled {
+	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusNeedsDecision ||
+		loaded.Delivery.DecisionBlocker != DecisionBlockerCI || loaded.Delivery.AutoMergeEnabled || loaded.Delivery.WorktreeInUse {
 		t.Fatalf("delivery = %+v", loaded.Delivery)
 	}
 	if !strings.Contains(err.Error(), "verify") {
@@ -474,6 +487,7 @@ func TestDelegatedCIFailureDoesNotEnable(t *testing.T) {
 }
 
 func TestDelegatedMergedPRReconciles(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-merged")
 	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 	if err := p.MergePR(context.Background(), run.ID); err != nil {
@@ -496,6 +510,7 @@ func TestDelegatedMergedPRReconciles(t *testing.T) {
 }
 
 func TestDelegatedAlreadyArmedDoesNotRepeat(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-armed")
 	stub.Status = prStatus{
 		State:            "OPEN",
@@ -531,6 +546,7 @@ func TestDelegatedAlreadyArmedDoesNotRepeat(t *testing.T) {
 }
 
 func TestDelegatedAutoMergeCommandFailure(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-fail")
 	stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 	seam.Err = errors.New("exit status 1")
@@ -556,6 +572,7 @@ func TestDelegatedAutoMergeCommandFailure(t *testing.T) {
 }
 
 func TestDelegatedResumeEnablesAutoMerge(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	cfg.Delivery.Mode = DeliveryModePR
 	cfg.Delivery.Merge = "delegated"
@@ -603,6 +620,7 @@ func TestDelegatedResumeEnablesAutoMerge(t *testing.T) {
 }
 
 func TestDelegatedRequireExternalReviewApprovedArms(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-require-approved")
 	cfg.Delivery.ExternalReview = "require"
 	cfg.Delivery.RequireCI = boolPtr(true)
@@ -658,6 +676,7 @@ func TestDelegatedRequireExternalReviewApprovedArms(t *testing.T) {
 }
 
 func TestDelegatedArmedButUnapprovedStaysReview(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-armed-unapproved")
 	stub.Status = prStatus{
 		State:            "OPEN",
@@ -683,6 +702,7 @@ func TestDelegatedArmedButUnapprovedStaysReview(t *testing.T) {
 }
 
 func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-open-non-resume")
 	cfg.Delivery.ExternalReview = "require"
 	p.reviewerFn = func(*RunState) (source.PullRequestReviewer, error) {
@@ -710,6 +730,7 @@ func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
 }
 
 func TestDelegatedCIFixPushesThenNextPassEnables(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addGitHubRemoteMappedToBare(t, repo, "origin")
@@ -854,6 +875,7 @@ func newManualResumeFixture(t *testing.T, runID string) (*Pipeline, *config.Conf
 }
 
 func TestManualResumeProcessesExternalFeedback(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, stub, seam := newManualResumeFixture(t, "run-manual-resume-feedback")
 	cfg.Delivery.ExternalReview = "require"
 	reviewer := &reviewTestSource{review: source.PullRequestReview{
@@ -889,16 +911,23 @@ func TestManualResumeProcessesExternalFeedback(t *testing.T) {
 	if !processed["review:91"] || !processed["thread:91"] {
 		t.Fatalf("feedback processado = %v", loaded.ExternalReview.Processed)
 	}
-	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusManualReview {
+	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("delivery = %+v pr_merged=%v", loaded.Delivery, loaded.PRMerged)
+	}
+	if loaded.Delivery.Round != 1 || loaded.Delivery.ReviewOrigin != ReviewOriginExternal {
+		t.Fatalf("rodada/origem = %d/%s", loaded.Delivery.Round, loaded.Delivery.ReviewOrigin)
+	}
+	if statuses := deliveryStateStartedStatuses(t, cfg, run.ID); !containsSubsequence(statuses, []string{DeliveryStatusFixing, DeliveryStatusAnswering, DeliveryStatusWaitingCI, DeliveryStatusAwaitingReview}) {
+		t.Fatalf("sequência = %v", statuses)
 	}
 	if len(seam.mergeCalls()) != 0 {
 		t.Fatalf("manual nunca deveria chamar gh pr merge: %+v", seam.Calls)
 	}
-	lastEvent(t, cfg.Root, run.ID, "delivery.manual_review")
+	lastEvent(t, cfg.Root, run.ID, "delivery.state.started")
 }
 
 func TestManualResumeMergedPRReconciles(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, stub, seam := newManualResumeFixture(t, "run-manual-resume-merged")
 	stub.Status = prStatus{State: "MERGED", Mergeable: "MERGEABLE"}
 
@@ -926,6 +955,7 @@ func TestManualResumeMergedPRReconciles(t *testing.T) {
 }
 
 func TestMergePRMergedWritesBack(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "manual", "run-manual-merged-writeback")
 	src := &pollWriteBackSource{}
 	p.Sources = netTestOpener{src: src}
@@ -957,6 +987,7 @@ func TestMergePRMergedWritesBack(t *testing.T) {
 }
 
 func TestMergePRDelegatedMergedWritesBack(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, seam, stub := newMergeModeFixture(t, "delegated", "run-delegated-merged-writeback")
 	src := &pollWriteBackSource{}
 	p.Sources = netTestOpener{src: src}
@@ -980,6 +1011,7 @@ func TestMergePRDelegatedMergedWritesBack(t *testing.T) {
 }
 
 func TestRunPipelineSuccessClearsNextPoll(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	run := &RunState{
 		ID:           "run-next-poll-success",

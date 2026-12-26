@@ -57,6 +57,7 @@ func readFileString(t *testing.T, path string) string {
 }
 
 func TestParkWorkArtifactsNoArtifactsIsNoop(t *testing.T) {
+	t.Parallel()
 	p, _ := newParkTestPipeline(t)
 	run, runDir := newParkTestRun(t, p, "run-park-noop")
 	restore, err := p.parkWorkArtifacts(run)
@@ -74,6 +75,7 @@ func TestParkWorkArtifactsNoArtifactsIsNoop(t *testing.T) {
 }
 
 func TestParkAndRestorePreservesContentAndPermissions(t *testing.T) {
+	t.Parallel()
 	p, _ := newParkTestPipeline(t)
 	run, runDir := newParkTestRun(t, p, "run-park-perms")
 	src := filepath.Join(run.Worktree, ArtifactsDirName)
@@ -169,6 +171,7 @@ func TestParkAndRestoreFallbackCrossFilesystem(t *testing.T) {
 }
 
 func TestRestoreParkedArtifactsCrashRecovery(t *testing.T) {
+	t.Parallel()
 	t.Run("marcador sem estacionado preserva origem", func(t *testing.T) {
 		p, _ := newParkTestPipeline(t)
 		run, runDir := newParkTestRun(t, p, "run-crash-planned")
@@ -301,6 +304,7 @@ func TestRestoreParkedArtifactsCrashRecovery(t *testing.T) {
 }
 
 func TestResumeRestoresParkedArtifactsBeforeContinuing(t *testing.T) {
+	t.Parallel()
 	p, _ := newParkTestPipeline(t)
 	run, runDir := newParkTestRun(t, p, "run-resume-restore")
 	run.Status = "needs_input"
@@ -334,6 +338,7 @@ func TestResumeRestoresParkedArtifactsBeforeContinuing(t *testing.T) {
 }
 
 func TestPipelineJSONFilesEndWithNewline(t *testing.T) {
+	t.Parallel()
 	p, _ := newParkTestPipeline(t)
 	run, runDir := newParkTestRun(t, p, "run-json-newline")
 	run.Status = "paused"
@@ -373,6 +378,7 @@ func TestPipelineJSONFilesEndWithNewline(t *testing.T) {
 }
 
 func TestLoadReviewCheckpointsConsidersParkedAndMirror(t *testing.T) {
+	t.Parallel()
 	p, _ := newParkTestPipeline(t)
 	run, runDir := newParkTestRun(t, p, "run-checkpoint-candidates")
 	store := reviewCheckpointStore{Version: reviewCheckpointVersion}

@@ -371,7 +371,7 @@ func TestExternalSyncDirtyDeferredPollAndMergePR(t *testing.T) {
 		t.Fatalf("poll result = %+v", result)
 	}
 	loaded = f.reload()
-	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusManualReview {
+	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("delivery status = %+v", loaded.Delivery)
 	}
 
@@ -393,6 +393,7 @@ func TestExternalSyncDirtyDeferredPollAndMergePR(t *testing.T) {
 }
 
 func TestExternalSyncPreconditionsNoRemoteBranch(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	_ = root
 	run, wt := seedDeliveryRun(t, cfg, task, ref, "run-ext-noop", DeliveryModePR)
@@ -489,7 +490,7 @@ func TestExternalSyncResumeReusesGreenCI(t *testing.T) {
 				if !errors.Is(err, ErrDeliveryPending) {
 					t.Fatalf("Resume manual = %v; esperado pendente", err)
 				}
-				if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusManualReview {
+				if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusReadyToMerge {
 					t.Fatalf("delivery = %+v", loaded.Delivery)
 				}
 				if len(seam.mergeCalls()) != 0 {

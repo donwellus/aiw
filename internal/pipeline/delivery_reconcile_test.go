@@ -51,6 +51,7 @@ func assertNoCompletionEvents(t *testing.T, cfgRoot, runID string) {
 }
 
 func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
+	t.Parallel()
 	base := func() *RunState {
 		return &RunState{
 			Status:       "paused",
@@ -66,23 +67,23 @@ func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
 		eligible bool
 	}{
 		{name: "paused", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "paused" }, eligible: true},
-		{name: "waiting_ci", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "waiting_ci" }, eligible: true},
+		{name: "waiting_ci", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "waiting_ci" }, eligible: false},
 		{name: "conflict", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "conflict" }, eligible: true},
-		{name: "resolving_conflict", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "resolving_conflict" }, eligible: true},
-		{name: "remediating", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "remediating" }, eligible: true},
-		{name: "merging", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "merging" }, eligible: true},
+		{name: "resolving_conflict", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "resolving_conflict" }, eligible: false},
+		{name: "remediating", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "remediating" }, eligible: false},
+		{name: "merging", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "merging" }, eligible: false},
 		{name: "open", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "open" }, eligible: true},
 		{name: "empty", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "" }, eligible: true},
 		{name: "pr_review_manual", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusPRReview }, eligible: true},
 		{name: "manual_review_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusManualReview }, eligible: true},
 		{name: "merged_sem_prmerged", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusMerged }, eligible: true},
-		{name: "manual_review_manual", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusManualReview }},
-		{name: "pr_review_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusPRReview }},
-		{name: "auto_merge_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusAutoMergeEnabled }},
+		{name: "manual_review_manual", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusManualReview }, eligible: false},
+		{name: "pr_review_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusPRReview }, eligible: false},
+		{name: "auto_merge_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusAutoMergeEnabled }, eligible: false},
 		{name: "merged_com_prmerged", mode: MergeModeDelegated, mutate: func(r *RunState) {
 			r.PRMerged = true
 			r.Delivery.Status = DeliveryStatusMerged
-		}},
+		}, eligible: false},
 		{name: "needs_input", mode: MergeModeManual, mutate: func(r *RunState) { r.Status = "needs_input" }},
 		{name: "running", mode: MergeModeManual, mutate: func(r *RunState) { r.Status = "running" }},
 		{name: "queued", mode: MergeModeManual, mutate: func(r *RunState) { r.Status = "queued" }},
@@ -114,17 +115,14 @@ func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
 }
 
 func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mode   string
 		status string
 	}{
 		{name: "paused", mode: MergeModeDelegated, status: "paused"},
-		{name: "waiting_ci", mode: MergeModeDelegated, status: "waiting_ci"},
 		{name: "conflict", mode: MergeModeDelegated, status: "conflict"},
-		{name: "resolving_conflict", mode: MergeModeDelegated, status: "resolving_conflict"},
-		{name: "remediating", mode: MergeModeDelegated, status: "remediating"},
-		{name: "merging", mode: MergeModeDelegated, status: "merging"},
 		{name: "open", mode: MergeModeDelegated, status: "open"},
 		{name: "empty", mode: MergeModeDelegated, status: ""},
 		{name: "pr_review_manual", mode: MergeModeManual, status: DeliveryStatusPRReview},
@@ -198,6 +196,7 @@ func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
 }
 
 func TestReconcileMergedPRPendingDecision(t *testing.T) {
+	t.Parallel()
 	t.Run("confidence_pending_decision", func(t *testing.T) {
 		f := newReconcileFixture(t, "run-reconcile-conflict-decision", MergeModeDelegated, "conflict")
 		f.run.Conflict = &ConflictState{
@@ -282,7 +281,8 @@ func TestReconcileMergedPRPendingDecision(t *testing.T) {
 }
 
 func TestReconcileMergedPROpenPreservesState(t *testing.T) {
-	f := newReconcileFixture(t, "run-reconcile-open", MergeModeDelegated, "waiting_ci")
+	t.Parallel()
+	f := newReconcileFixture(t, "run-reconcile-open", MergeModeDelegated, "conflict")
 	next := time.Now().Add(5 * time.Minute).UTC()
 	f.run.Delivery.NextPollAt = next
 	if err := SaveRun(f.cfg, f.run); err != nil {
@@ -324,7 +324,8 @@ func TestReconcileMergedPROpenPreservesState(t *testing.T) {
 }
 
 func TestReconcileMergedPRClosedNoop(t *testing.T) {
-	f := newReconcileFixture(t, "run-reconcile-closed", MergeModeDelegated, "waiting_ci")
+	t.Parallel()
+	f := newReconcileFixture(t, "run-reconcile-closed", MergeModeDelegated, "conflict")
 	child := &RunState{
 		ID:           "run-reconcile-closed-child",
 		Task:         f.run.Task,
@@ -384,7 +385,8 @@ func TestReconcileMergedPRClosedNoop(t *testing.T) {
 }
 
 func TestReconcileMergedPRTransientError(t *testing.T) {
-	f := newReconcileFixture(t, "run-reconcile-error", MergeModeDelegated, "waiting_ci")
+	t.Parallel()
+	f := newReconcileFixture(t, "run-reconcile-error", MergeModeDelegated, "conflict")
 	path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
 	before, err := os.ReadFile(path)
 	if err != nil {
@@ -436,6 +438,7 @@ func TestReconcileMergedPRTransientError(t *testing.T) {
 }
 
 func TestReconcileMergedPRGates(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *deliveryPollFixture)
@@ -497,7 +500,7 @@ func TestReconcileMergedPRGates(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newReconcileFixture(t, "run-reconcile-gate-"+tc.name, MergeModeDelegated, "waiting_ci")
+			f := newReconcileFixture(t, "run-reconcile-gate-"+tc.name, MergeModeDelegated, "conflict")
 			f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 			tc.mutate(t, f)
 			path := filepath.Join(f.cfg.RunsDir(), f.run.ID, "run.json")
@@ -526,6 +529,7 @@ func TestReconcileMergedPRGates(t *testing.T) {
 }
 
 func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
+	t.Parallel()
 	t.Run("status_exclusions", func(t *testing.T) {
 		cases := []struct {
 			name   string
@@ -557,7 +561,7 @@ func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				f := newReconcileFixture(t, "run-reconcile-sel-"+tc.name, MergeModeDelegated, "waiting_ci")
+				f := newReconcileFixture(t, "run-reconcile-sel-"+tc.name, MergeModeDelegated, "conflict")
 				f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 				tc.mutate(f)
 				if err := SaveRun(f.cfg, f.run); err != nil {
@@ -580,7 +584,7 @@ func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
 	})
 
 	t.Run("stack_mismerge", func(t *testing.T) {
-		f := newReconcileFixture(t, "run-reconcile-stack-mismerge", MergeModeDelegated, "waiting_ci")
+		f := newReconcileFixture(t, "run-reconcile-stack-mismerge", MergeModeDelegated, "conflict")
 		f.run.Stacked = true
 		if err := SaveRun(f.cfg, f.run); err != nil {
 			t.Fatal(err)
@@ -609,7 +613,7 @@ func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
 	})
 
 	t.Run("stack_mismerged_flag", func(t *testing.T) {
-		f := newReconcileFixture(t, "run-reconcile-stack-flag", MergeModeDelegated, "waiting_ci")
+		f := newReconcileFixture(t, "run-reconcile-stack-flag", MergeModeDelegated, "conflict")
 		f.run.StackMismerged = true
 		if err := SaveRun(f.cfg, f.run); err != nil {
 			t.Fatal(err)
@@ -631,7 +635,8 @@ func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
 }
 
 func TestReconcileMergedPRIdempotentAndRestart(t *testing.T) {
-	f := newReconcileFixture(t, "run-reconcile-idem", MergeModeDelegated, "waiting_ci")
+	t.Parallel()
+	f := newReconcileFixture(t, "run-reconcile-idem", MergeModeDelegated, "conflict")
 	f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
 	if _, err := f.pipeline.ReconcileMergedPR(context.Background(), f.run.ID); err != nil {
 		t.Fatalf("primeira chamada: %v", err)

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/source"
@@ -196,8 +197,8 @@ func (f *holdFixture) assertArmed(t *testing.T) {
 
 func assertHoldReason(t *testing.T, result *DeliveryPollResult) {
 	t.Helper()
-	if result.Result != DeliveryPollChecksFailed || !strings.Contains(result.Reason, holdReason) {
-		t.Fatalf("resultado = %+v; esperado checks_failed com %q", result, holdReason)
+	if result.Result != DeliveryPollNeedsDecision || strings.TrimSpace(result.Reason) == "" {
+		t.Fatalf("resultado = %+v; esperado needs_decision com motivo", result)
 	}
 }
 
@@ -211,7 +212,7 @@ func (f *holdFixture) assertHeldPoll(t *testing.T) {
 	}
 	assertHoldReason(t, result)
 	event := lastEvent(t, f.cfg.Root, f.run.ID, "delivery.poll")
-	if reason, _ := event["reason"].(string); !strings.Contains(reason, holdReason) || event["result"] != DeliveryPollChecksFailed {
+	if reason, _ := event["reason"].(string); strings.TrimSpace(reason) == "" || event["result"] != DeliveryPollNeedsDecision {
 		t.Fatalf("delivery.poll = %+v", event)
 	}
 	run := f.reload(t)
@@ -394,6 +395,7 @@ func TestHoldLimitPublishesOnce(t *testing.T) {
 }
 
 func TestExternalQueueFilters(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{}}
 	run := &RunState{ExternalReview: &ExternalReviewState{
 		Processed:       []string{commentC1.ID},
@@ -431,7 +433,10 @@ func TestHoldFixedNotConcluded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newHoldFixture(t, MergeModeDelegated, "run-hold-fixed")
 			f.seedPending(t, 1, "review:R1")
-			f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
+			f.reviewer.review.Feedback = []source.PullRequestFeedback{
+				reviewItem("review:R1"),
+				{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"},
+			}
 			f.cfg.Codebase.TestCommands = []string{tc.test}
 			f.verdict(t, tc.verdict...)
 			if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
@@ -461,11 +466,15 @@ func TestHoldNoActionWithoutOutcome(t *testing.T) {
 				f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
 				setup(f)
 				if origin == "resume" {
+					f.reviewer.review.Feedback = append(f.reviewer.review.Feedback,
+						source.PullRequestFeedback{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"})
 					f.verdict(t, "DECISION: NO_ACTION", "DETAILS: nada a fazer")
 					err := f.request("resume")
 					if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 						t.Fatalf("err = %v", err)
 					}
+					// Retira a novidade para a próxima passagem comprovar a espera.
+					f.reviewer.review.Feedback = nil
 				} else {
 					f.reviewer.review.Feedback = append(f.reviewer.review.Feedback,
 						source.PullRequestFeedback{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"})
@@ -489,10 +498,14 @@ func TestHoldNoActionWithoutOutcome(t *testing.T) {
 func TestHoldNoActionWithOutcomeForAll(t *testing.T) {
 	f := newHoldFixture(t, MergeModeDelegated, "run-hold-no-action-all")
 	f.seedPending(t, 1, commentC1.ID, "review:R1")
-	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
+	f.reviewer.review.Feedback = []source.PullRequestFeedback{
+		reviewItem("review:R1"),
+		{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"},
+	}
 	f.reviewer.review.Threads = []source.PullRequestThread{openThread(commentC1)}
 	f.verdict(t, "DECISION: NO_ACTION",
 		"ITEM_REPLY: review:R1 | DEFENDED | já atendido",
+		"ITEM_REPLY: pr-comment:N1 | DEFENDED | já atendido",
 		"ITEM_REPLY: thread-comment:C1 | SKIP |")
 	if err := f.request("resume"); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 		t.Fatalf("err = %v", err)
@@ -525,8 +538,8 @@ func TestHoldPartialFixed(t *testing.T) {
 		{ID: "pr-comment:N1", Kind: "comment", Author: "caio", Body: "ponto novo"},
 	}
 	f.verdict(t, "DECISION: FIXED", "COMMIT: fix: ajuste", "ITEM_REPLY: pr-comment:N1 | FIXED | ajustado")
-	if result := f.poll(t); result.Result != DeliveryPollChecksFailed || !strings.Contains(result.Reason, holdReason) {
-		t.Fatalf("resultado = %+v; esperado checks_failed com pendência de decisão", result)
+	if result := f.poll(t); result.Result != DeliveryPollNeedsDecision || strings.TrimSpace(result.Reason) == "" {
+		t.Fatalf("resultado = %+v; esperado needs_decision com pendência de decisão", result)
 	}
 	if s := f.snapshot(t); s.Pending != "review:R1" || s.Calls != 0 {
 		t.Fatalf("estado = %+v", s)
@@ -553,6 +566,8 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 			f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
 			f.verdict(t, "DECISION: CONFLICT", "DETAILS: muda a spec")
 			f.poll(t)
+			// Feedback novo não libera pending_decision; a falha da engine preserva o pending.
+			f.reviewer.review.Feedback = append(f.reviewer.review.Feedback, reviewItem("review:R2"))
 			writeTestFile(t, filepath.Join(f.dir, "fail"), "1")
 			if err := f.request(how); !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), holdReason) {
 				t.Fatalf("err = %v; esperado pendência de decisão", err)
@@ -561,7 +576,7 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 				t.Fatalf("estado = %+v", s)
 			}
 			result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
-			if err != nil || result.Result != DeliveryPollChecksFailed || !strings.Contains(result.Reason, holdReason) || f.calls(t) != 1 {
+			if err != nil || result.Result != DeliveryPollNeedsDecision || strings.TrimSpace(result.Reason) == "" || f.calls(t) != 1 {
 				t.Fatalf("poll = %+v, %v", result, err)
 			}
 			f.assertNotArmed(t)
@@ -572,6 +587,7 @@ func TestHoldEngineErrorKeepsPendingDecision(t *testing.T) {
 // delivery.merge: auto não liga BlockOnDecision, mas NO_ACTION com pendência de
 // decisão retorna ErrDeliveryPending e preserva PendingDecision.
 func TestHoldAutoModeNoActionKeepsPendingDecision(t *testing.T) {
+	t.Parallel()
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-hold-auto", "auto", 0, 3)
 	run.ExternalReview.PendingDecision = []string{"review:R1"}
 	run.ExternalReview.AnalysisSeq = 1
@@ -652,5 +668,91 @@ func TestHoldGitHubThreadAnsweredByAIW(t *testing.T) {
 				t.Fatalf("respostas na thread = %d; esperado 1:\n%s", count, readMaybe(logPath))
 			}
 		})
+	}
+}
+
+func TestHoldNeedsDecisionNewFeedbackBypassesStructuralHold(t *testing.T) {
+	f := newHoldFixture(t, MergeModeManual, "run-hold-structural-new-feedback")
+	run := f.reload(t)
+	run.Delivery.Status = DeliveryStatusNeedsDecision
+	run.Delivery.DecisionBlocker = DecisionBlockerSync
+	run.Delivery.Reason = "testes falharam após sincronizar a base"
+	run.BranchSync = &BranchSyncState{Status: "failed", LastError: "testes falharam"}
+	run.ExternalReview = &ExternalReviewState{Rounds: 1, PendingDecision: []string{"review:R1"}}
+	if err := SaveRun(f.cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	f.reviewer.review.Decision = "CHANGES_REQUESTED"
+	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R2")}
+	f.verdict(t, "DECISION: NO_ACTION",
+		"ITEM_REPLY: review:R2 | DEFENDED | já atendido")
+	result := f.poll(t)
+	if result.Skipped {
+		t.Fatalf("passagem pulada: %+v", result)
+	}
+	if calls := f.calls(t); calls != 1 {
+		t.Fatalf("engine chamado %d vez(es), esperado 1", calls)
+	}
+	loaded := f.reload(t)
+	if loaded.ExternalReview == nil || loaded.ExternalReview.Rounds != 1 || loaded.ExternalReview.AnalysisSeq != 2 {
+		t.Fatalf("ExternalReview = %+v, esperado Rounds=1 AnalysisSeq=2", loaded.ExternalReview)
+	}
+	if loaded.Delivery.Round != 2 || loaded.Delivery.ReviewOrigin != ReviewOriginExternal {
+		t.Fatalf("delivery = %+v, esperado round 2/external", loaded.Delivery)
+	}
+	if loaded.Delivery.Status == DeliveryStatusNeedsDecision {
+		t.Fatalf("run continuou em needs_decision após feedback novo: %+v", loaded.Delivery)
+	}
+}
+
+func TestHoldExternalNoNoveltySkipsSideEffects(t *testing.T) {
+	f := newHoldFixture(t, MergeModeManual, "run-hold-ext-no-novelty")
+	run := f.reload(t)
+	head := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+	started := time.Now().Add(-time.Hour).UTC()
+	run.Delivery.Status = DeliveryStatusNeedsDecision
+	run.Delivery.Reason = holdReason
+	run.Delivery.DecisionBlocker = DecisionBlockerExternal
+	run.Delivery.Round = 1
+	run.Delivery.StartedAt = started
+	run.CIFix = &CIFixState{LastHead: head}
+	run.ExternalReview = &ExternalReviewState{Rounds: 1, PendingDecision: []string{"review:R1"}}
+	if err := SaveRun(f.cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Delivery.ResolveConflicts = "auto"
+	f.cfg.Delivery.RequireCI = boolPtr(true)
+	f.cfg.Delivery.RequiredChecks = []string{"verify"}
+	f.reviewer.review.Decision = "CHANGES_REQUESTED"
+	f.reviewer.review.Feedback = []source.PullRequestFeedback{reviewItem("review:R1")}
+	f.stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
+		return prStatus{
+			State: "OPEN", Mergeable: "CONFLICTING", ReviewDecision: "CHANGES_REQUESTED",
+			HeadRefOid:   "external-head",
+			StatusChecks: []prCheck{{Name: "verify", Status: "COMPLETED", Conclusion: "FAILURE"}},
+		}, nil
+	}
+	eventsBefore := len(readCIFixEvents(t, f.cfg.Root, f.run.ID))
+	result := f.poll(t)
+	if result.Result != DeliveryPollNeedsDecision || result.Reason != holdReason {
+		t.Fatalf("resultado = %+v, esperado needs_decision com motivo do hold", result)
+	}
+	if calls := f.calls(t); calls != 0 {
+		t.Fatalf("engine chamado %d vez(es) sem feedback novo", calls)
+	}
+	loaded := f.reload(t)
+	if loaded.Delivery.Status != DeliveryStatusNeedsDecision ||
+		loaded.Delivery.DecisionBlocker != DecisionBlockerExternal ||
+		loaded.Delivery.Reason != holdReason ||
+		loaded.Delivery.Round != 1 ||
+		!loaded.Delivery.StartedAt.Equal(started) {
+		t.Fatalf("hold alterou delivery: %+v", loaded.Delivery)
+	}
+	for _, ev := range readCIFixEvents(t, f.cfg.Root, f.run.ID)[eventsBefore:] {
+		name, _ := ev["name"].(string)
+		if strings.HasPrefix(name, "delivery.state.") || name == "delivery.status" ||
+			strings.HasPrefix(name, "conflict.") {
+			t.Fatalf("hold sem novidade emitiu evento %s: %+v", name, ev)
+		}
 	}
 }

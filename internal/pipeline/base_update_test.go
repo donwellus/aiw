@@ -165,6 +165,7 @@ func TestBaseUpdateWaitDefersWithoutActions(t *testing.T) {
 }
 
 func TestBaseUpdateOnAdvanceAppliesWithMergeAndTests(t *testing.T) {
+	t.Parallel()
 	f, _, _ := setupBaseUpdateFixture(t, "on_advance", "true")
 	newBase := f.advanceMain(t, "other.txt", "advance")
 	run := f.reload(t)
@@ -220,6 +221,7 @@ func TestBaseUpdateOnAdvanceAppliesWithMergeAndTests(t *testing.T) {
 }
 
 func TestBaseUpdateWhenApprovedDefersAndApprovalDismissed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, stub, _ := setupBaseUpdateFixture(t, "when_approved", "true")
 	newBase := f.advanceMain(t, "other2.txt", "advance")
@@ -275,6 +277,7 @@ func TestBaseUpdateWhenApprovedDefersAndApprovalDismissed(t *testing.T) {
 }
 
 func TestBaseUpdateWhenApprovedPendingFeedbackDefersThenClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	sentinel := filepath.Join(dir, "tests-ran")
@@ -344,6 +347,7 @@ func TestBaseUpdateWhenApprovedPendingFeedbackDefersThenClears(t *testing.T) {
 }
 
 func TestBaseUpdateFailureConsumesCombination(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, _, _ := setupBaseUpdateFixture(t, "on_advance", "false")
 	newBase := f.advanceMain(t, "other3.txt", "advance")
@@ -399,6 +403,7 @@ func TestBaseUpdateFailureConsumesCombination(t *testing.T) {
 }
 
 func TestBaseUpdateFailedCombinationReleasedByNewHeadOrBase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("novo head após tests_failed", func(t *testing.T) {
 		f, stub, _ := setupBaseUpdateFixture(t, "on_advance", "false")
@@ -574,6 +579,7 @@ func baseUpdateRejectedReasons(t *testing.T, cfg *config.Config, runID string) [
 }
 
 func TestBaseUpdateWorktreeBehindPR(t *testing.T) {
+	t.Parallel()
 	f, stub, _ := setupBaseUpdateFixture(t, "on_advance", "true")
 	newBase := f.advanceMain(t, "other4.txt", "advance")
 	// Cria commit externo no PR além do head local.
@@ -799,6 +805,7 @@ func TestBaseUpdateDeferredReasonsDoNotConsumeAttempted(t *testing.T) {
 }
 
 func TestBaseUpdateConflictUnresolvedConsumesCombination(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -860,6 +867,7 @@ func TestBaseUpdateConflictUnresolvedConsumesCombination(t *testing.T) {
 }
 
 func TestBaseUpdateApprovalDismissedBlocksNewBaseUntilNewApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, stub, _ := setupBaseUpdateFixture(t, "when_approved", "true")
 	newBase := f.advanceMain(t, "approve1.txt", "advance1\n")
@@ -948,6 +956,7 @@ func TestBaseUpdateApprovalDismissedBlocksNewBaseUntilNewApproval(t *testing.T) 
 }
 
 func TestBaseUpdateFreshnessContainedAndConservativeFallback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name       string
@@ -1057,6 +1066,7 @@ func TestBaseUpdateFreshnessContainedAndConservativeFallback(t *testing.T) {
 }
 
 func TestResumePolicyRefreshWithBaseUpdateDoesNotRefreshBehindBase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	status := prStatus{
 		State:        "OPEN",
@@ -1316,6 +1326,7 @@ func (f *baseUpdateMultiFixture) remoteBranchHead(t *testing.T, branch string) s
 }
 
 func TestBaseUpdateStackedAndDefaultPoliciesAreIndependent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBaseUpdateMultiFixture(t, "true")
 	normal := f.addRun(t, "run-main-policy", "main", "", false)
@@ -1390,6 +1401,7 @@ func TestBaseUpdateStackedAndDefaultPoliciesAreIndependent(t *testing.T) {
 }
 
 func TestBaseUpdateSerializesConcurrentRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "tests-running")
@@ -1468,6 +1480,7 @@ func runIsAncestorGit(dir, ancestor, descendant string) (bool, error) {
 }
 
 func TestBaseUpdateFetchesRemoteOnlyAdvanceWithStaleTrackingRef(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("on_advance aplica base só no remoto", func(t *testing.T) {
 		f, stub, _ := setupBaseUpdateFixture(t, "on_advance", "true")

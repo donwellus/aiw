@@ -17,6 +17,7 @@ import (
 )
 
 func TestResolveCorrectionOutcomesFormatsAndAssociation(t *testing.T) {
+	t.Parallel()
 	blocking := []string{
 		"BLOCKING: a.go:10: falta permissão",
 		"BLOCKING: b.go:20: ajustar teste",
@@ -55,6 +56,7 @@ func TestResolveCorrectionOutcomesFormatsAndAssociation(t *testing.T) {
 }
 
 func TestReviewEvidenceDigestAndCheckpoint(t *testing.T) {
+	t.Parallel()
 	recordedAt, err := time.Parse(time.RFC3339, "2026-01-02T03:04:05Z")
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +96,7 @@ func TestReviewEvidenceDigestAndCheckpoint(t *testing.T) {
 }
 
 func TestReviewEvidenceTruncationAndStalePrompt(t *testing.T) {
+	t.Parallel()
 	recordedAt, err := time.Parse(time.RFC3339, "2026-01-02T03:04:05Z")
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +132,7 @@ func TestReviewEvidenceTruncationAndStalePrompt(t *testing.T) {
 }
 
 func TestReviewLoopNeedsClarificationPausesAndResumesWithEvidence(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if printf '%s' "$1" | grep -q 'EVIDENCIA ev-1'; then
   printf 'APROVADO\n' > "$target"
@@ -233,6 +237,7 @@ printf 'NEEDS_CLARIFICATION [B1]: rode o setup\nCOMANDO: make setup\n' > "$targe
 }
 
 func TestReviewEvidenceTotalCapKeepsMetadataMarker(t *testing.T) {
+	t.Parallel()
 	recordedAt, err := time.Parse(time.RFC3339, "2026-01-02T03:04:05Z")
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +305,7 @@ func TestReviewEvidenceTotalCapKeepsMetadataMarker(t *testing.T) {
 }
 
 func TestReviewLoopMixedFixableAndPendingHuman(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'call\n' >> "$dir/calls-$(basename "$target")"
 if printf '%s' "$1" | grep -q 'correction-round-2.md'; then
@@ -432,6 +438,7 @@ func recordEvidenceOnPending(t *testing.T, p *Pipeline, run *RunState, content s
 }
 
 func TestReviewLoopEvidenceByPartsSurgicalResume(t *testing.T) {
+	t.Parallel()
 	p, cfg, loaded, state := setupPartPendingFixture(t, "run-evidence-surgical")
 	if loaded.ReviewPending.Blockers[0].Parts == nil || len(loaded.ReviewPending.Blockers[0].Parts) != 1 || loaded.ReviewPending.Blockers[0].Parts[0] != 1 {
 		t.Fatalf("Parts do bloqueio = %v; esperado [1]", loaded.ReviewPending.Blockers[0].Parts)
@@ -514,6 +521,7 @@ func TestReviewLoopEvidenceByPartsSurgicalResume(t *testing.T) {
 }
 
 func TestReviewLoopPostEvidenceResumePreservesDifferenceModeAndPartition(t *testing.T) {
+	t.Parallel()
 	const limit = 260
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 part=$(basename "$target")
@@ -634,6 +642,7 @@ printf '%s\n' '` + strings.Repeat("p", 200) + `' > c/three.txt
 }
 
 func TestReviewLoopEvidenceInsufficientPausesAndNewEvidenceReapproves(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if printf '%s' "$1" | grep -q 'EVIDENCIA ev-2'; then
   printf 'APROVADO\n' > "$target"
@@ -740,6 +749,7 @@ printf 'NEEDS_CLARIFICATION [B1]: rode o setup\nCOMANDO: make setup\n' > "$targe
 }
 
 func TestReviewLoopStaleEvidenceAfterDiffChange(t *testing.T) {
+	t.Parallel()
 	p, cfg, loaded, state := setupPartPendingFixture(t, "run-evidence-stale-parts")
 	oldHash := recordEvidenceOnPending(t, p, loaded, "evidência para versão antiga")
 	if err := SaveRun(cfg, loaded); err != nil {
@@ -799,6 +809,7 @@ func TestReviewLoopStaleEvidenceAfterDiffChange(t *testing.T) {
 }
 
 func TestReviewLoopPostEvidenceAtMaxRoundAllowsExtraCorrection(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'call\n' >> "$dir/calls-$(basename "$target")"
 if printf '%s' "$1" | grep -q 'correction-round-2.md'; then
@@ -868,6 +879,7 @@ printf 'corrigido\n' >> file.txt
 }
 
 func TestReviewLoopLegacyLimitWithoutEvidenceUnchanged(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'BLOCKING: file.txt: bloqueio legado\n' > "$target"
 `
@@ -898,6 +910,7 @@ printf 'BLOCKING: file.txt: bloqueio legado\n' > "$target"
 }
 
 func TestReviewLoopOutOfFormatCorrectionStaysFixable(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'BLOCKING: file.txt: algo\t\n' > "$target"
 `
@@ -930,6 +943,7 @@ printf 'corrigi sem usar o formato determinístico\nNEEDS_CLARIFICATION [B9]: re
 }
 
 func TestReviewPostEvidenceApprovalDeliversLocal(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'APROVADO\n' > "$target"
 `
@@ -990,6 +1004,7 @@ printf 'APROVADO\n' > "$target"
 }
 
 func TestReviewResumeUsesPersistedCorrectionInputsInMixedFlow(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'BLOCKING: file.txt: humano\nBLOCKING: file.txt: corrigível\n' > "$target"
 `
@@ -1058,6 +1073,7 @@ printf 'BLOCKING: file.txt: humano\nBLOCKING: file.txt: corrigível\n' > "$targe
 }
 
 func TestReviewLoopAmbiguousCorrectionStaysFixable(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'BLOCKING: file.txt: mesmo problema\nBLOCKING: file.txt: mesmo problema\n' > "$target"
 `

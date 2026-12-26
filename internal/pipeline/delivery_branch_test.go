@@ -46,6 +46,7 @@ func setupBranchRenameFixture(t *testing.T, runID string) (*Pipeline, *config.Co
 }
 
 func TestMaybeRenameRunBranchSafe(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, wt := setupBranchRenameFixture(t, "run-1")
 	if err := p.maybeRenameRunBranch(context.Background(), run, wt, "hotfix/run-1"); err != nil {
 		t.Fatal(err)
@@ -67,6 +68,7 @@ func TestMaybeRenameRunBranchSafe(t *testing.T) {
 }
 
 func TestMaybeRenameRunBranchSkips(t *testing.T) {
+	t.Parallel()
 	t.Run("pr existente", func(t *testing.T) {
 		p, cfg, run, wt := setupBranchRenameFixture(t, "run-2")
 		run.PRURL = "https://github.com/o/r/pull/1"
@@ -139,6 +141,7 @@ func assertRenameSkipped(t *testing.T, cfg *config.Config, run *RunState, reason
 }
 
 func TestMaybeRenameRunBranchPersistRollback(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, wt := setupBranchRenameFixture(t, "run-8")
 	calls := 0
 	p.saveRunFn = func(r *RunState, dir string) error {
@@ -168,6 +171,7 @@ func TestMaybeRenameRunBranchPersistRollback(t *testing.T) {
 }
 
 func TestMaybeRenameRunBranchPersistRetryKeepsNewBranch(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, wt := setupBranchRenameFixture(t, "run-9")
 	saveCalls := 0
 	p.saveRunFn = func(r *RunState, dir string) error {
@@ -205,6 +209,7 @@ func TestMaybeRenameRunBranchPersistRetryKeepsNewBranch(t *testing.T) {
 }
 
 func TestRunBranchPrefixTypeUsesTaskTitle(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		title string
@@ -334,6 +339,7 @@ func TestRunPRMetaFallbackDoesNotRenameBranch(t *testing.T) {
 }
 
 func TestResumeUsesPersistedBranchWithoutRecalculating(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	task.Title = "fix(ethos): corrige fluxo"
 	cfg.Delivery.BranchPrefix = "type"

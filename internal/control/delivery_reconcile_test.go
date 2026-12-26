@@ -24,11 +24,11 @@ func TestEnqueueDeliveryReconcileMatrix(t *testing.T) {
 		mutate func(*testing.T, *controlDeliveryFixture, *pipeline.RunState)
 	}{
 		{name: "paused", status: "paused", want: "reconcile"},
-		{name: "waiting_ci", status: "waiting_ci", want: "reconcile"},
+		{name: "waiting_ci", status: "waiting_ci", want: "poll"},
 		{name: "conflict", status: "conflict", want: "reconcile"},
-		{name: "resolving_conflict", status: "resolving_conflict", want: "reconcile"},
-		{name: "remediating", status: "remediating", want: "reconcile"},
-		{name: "merging", status: "merging", want: "reconcile"},
+		{name: "resolving_conflict", status: "resolving_conflict", want: "poll"},
+		{name: "remediating", status: "remediating", want: "poll"},
+		{name: "merging", status: "merging", want: "poll"},
 		{name: "open", status: pipeline.DeliveryStatusOpen, want: "reconcile"},
 		{name: "empty", status: "", want: "reconcile"},
 		{name: "merged_sem_prmerged", status: pipeline.DeliveryStatusMerged, want: "reconcile"},
@@ -143,7 +143,7 @@ func TestEnqueueDeliveryReconcileGates(t *testing.T) {
 		t.Helper()
 		f := newControlDeliveryFixture(t, "pr", "delegated")
 		run := f.seedPollRun(t, runID, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "waiting_ci"
+			run.Delivery.Status = "conflict"
 		})
 		return f, run
 	}
@@ -229,7 +229,7 @@ func TestEnqueueDeliveryReconcileDedupeAndRetry(t *testing.T) {
 	t.Run("interval_zero", func(t *testing.T) {
 		f := newControlDeliveryFixture(t, "pr", "delegated")
 		f.seedPollRun(t, "run-reconcile-interval-zero", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "waiting_ci"
+			run.Delivery.Status = "conflict"
 		})
 		zero := config.Duration(0)
 		f.cfg.Delivery.PollInterval = &zero
@@ -240,7 +240,7 @@ func TestEnqueueDeliveryReconcileDedupeAndRetry(t *testing.T) {
 	t.Run("dedupe_and_reenqueue", func(t *testing.T) {
 		f := newControlDeliveryFixture(t, "pr", "delegated")
 		run := f.seedPollRun(t, "run-reconcile-dedupe", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "waiting_ci"
+			run.Delivery.Status = "conflict"
 		})
 		now := time.Now().UTC()
 		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || n != 1 {
@@ -286,7 +286,7 @@ func TestEnqueueDeliveryReconcileDedupeAndRetry(t *testing.T) {
 	t.Run("completed_run_not_reenqueued", func(t *testing.T) {
 		f := newControlDeliveryFixture(t, "pr", "delegated")
 		run := f.seedPollRun(t, "run-reconcile-completed-race", func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-			run.Delivery.Status = "waiting_ci"
+			run.Delivery.Status = "conflict"
 		})
 		now := time.Now().UTC()
 		if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, now); err != nil || n != 1 {
@@ -338,7 +338,7 @@ func TestEnqueueDeliveryReconcileDedupeAndRetry(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newControlDeliveryFixture(t, "pr", "delegated")
 				run := f.seedPollRun(t, "run-reconcile-race-"+tc.name, func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
-					run.Delivery.Status = "waiting_ci"
+					run.Delivery.Status = "conflict"
 				})
 				if n, err := EnqueueDeliveryPolls(context.Background(), f.cfg, f.store, f.ops, time.Now()); err != nil || n != 1 {
 					t.Fatalf("enqueue: n=%d err=%v", n, err)

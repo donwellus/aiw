@@ -106,6 +106,124 @@ func EnqueueBaseRecoveries(ctx context.Context, cfg *config.Config, store *state
 	return enqueued, nil
 }
 
+// hasLiveOperationForRun verifica se existe operação viva (queued ou running)
+// dona da run. Operações/leases remanescentes de processo encerrado são
+// marcados como falha/interrompidos e liberados.
+func hasLiveOperationForRun(ops *OperationStore, runID string, now time.Time) (bool, error) {
+	if ops == nil || strings.TrimSpace(runID) == "" {
+		return false, nil
+	}
+	operations, err := ops.List(0)
+	if err != nil {
+		return false, err
+	}
+	live := false
+	for i := range operations {
+		operation := operations[i]
+		if operation.RunID != runID {
+			continue
+		}
+		if operation.Status != StatusQueued && operation.Status != StatusRunning {
+			continue
+		}
+		leaseExists := false
+		leaseLive := false
+		if ops.leases != nil {
+			leaseExists, leaseLive = ops.leases.inspectLease(runID, now)
+		}
+		switch operation.Status {
+		case StatusRunning:
+			if leaseExists && leaseLive {
+				live = true
+				continue
+			}
+			reason := "operação interrompida (processo encerrado ou lease expirado)"
+			if failErr := ops.FailOrphanOperation(operation.ID, reason); failErr != nil {
+				return false, failErr
+			}
+		case StatusQueued:
+			if leaseExists && !leaseLive {
+				reason := "operação órfã com lease expirado/processo encerrado"
+				if failErr := ops.FailOrphanOperation(operation.ID, reason); failErr != nil {
+					return false, failErr
+				}
+				continue
+			}
+			live = true
+		}
+	}
+	return live, nil
+}
+
+// RecoverOrphanActiveDeliveryStates transita runs paused em estados ativos do
+// aiw sem operação/lease vivo para o repouso seguro do ciclo. Não toca no
+// worktree nem em PendingDecision/Processed.
+func RecoverOrphanActiveDeliveryStates(ctx context.Context, cfg *config.Config, store *state.Store, ops *OperationStore, now time.Time) (int, error) {
+	if cfg == nil || ops == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	recovered := 0
+	for _, run := range loadRunsSorted(cfg) {
+		if err := ctx.Err(); err != nil {
+			return recovered, err
+		}
+		if run == nil || run.Status != "paused" || run.Delivery == nil {
+			continue
+		}
+		status := strings.TrimSpace(run.Delivery.Status)
+		if !pipeline.IsActiveDeliveryStatus(status) {
+			continue
+		}
+		if run.Delivery.Kind == "local" || run.DeliveryMode == pipeline.DeliveryModeLocal {
+			continue
+		}
+		if run.DeliveryMode != pipeline.DeliveryModePR && run.Delivery.Kind != "pull_request" && strings.TrimSpace(run.PRURL) == "" {
+			continue
+		}
+		live, err := hasLiveOperationForRun(ops, run.ID, now)
+		if err != nil {
+			return recovered, err
+		}
+		if live {
+			continue
+		}
+		// Libera lease remanescente de processo encerrado antes de adquirir o
+		// lease exclusivo da recuperação.
+		if ops.leases != nil {
+			if exists, leaseLive := ops.leases.inspectLease(run.ID, now); exists && !leaseLive {
+				ops.ReleaseLease(run.ID)
+			}
+		}
+		acquired, err := ops.AcquireLease(run.ID)
+		if err != nil || !acquired {
+			continue
+		}
+		// Rechecagem sob lease: uma operação enfileirada entre a varredura e o
+		// lease não pode ser sobrescrita.
+		live, err = hasLiveOperationForRun(ops, run.ID, now)
+		if err != nil {
+			ops.ReleaseLease(run.ID)
+			return recovered, err
+		}
+		if live {
+			ops.ReleaseLease(run.ID)
+			continue
+		}
+		changed, recErr := pipeline.RecoverOrphanDeliveryState(cfg, run.ID)
+		ops.ReleaseLease(run.ID)
+		if recErr != nil {
+			return recovered, recErr
+		}
+		if changed {
+			recovered++
+		}
+	}
+	return recovered, nil
+}
+
 // EnqueueDecisionResumeRecoveries enfileira um resume único para runs pausadas
 // com decision_resume em fase recuperável (pending_correction/validating). Fases
 // bloqueadas exigem aiw resume explícito.

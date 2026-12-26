@@ -17,6 +17,7 @@ import (
 )
 
 func TestParseCIVerdict(t *testing.T) {
+	t.Parallel()
 	verdict := parseCIVerdict("DECISION: FIX_TEST\nDETAILS:\nO golden usa markup antigo.\n- arquivo: golden.spec.ts\n")
 	if verdict.Decision != "FIX_TEST" {
 		t.Fatalf("decision = %q", verdict.Decision)
@@ -27,6 +28,7 @@ func TestParseCIVerdict(t *testing.T) {
 }
 
 func TestParseCIVerdictCommit(t *testing.T) {
+	t.Parallel()
 	verdict := parseCIVerdict(strings.Join([]string{
 		"DECISION: FIX_CODE",
 		"commit: fix(ci): primeiro",
@@ -46,6 +48,7 @@ func TestParseCIVerdictCommit(t *testing.T) {
 }
 
 func TestCIVerdictCommitInsideDetails(t *testing.T) {
+	t.Parallel()
 	verdict := parseCIVerdict("DECISION: FIX_CODE\nDETAILS:\nCOMMIT: fix(ci): capturado\nresto\n")
 	if !verdict.CommitPresent || verdict.Commit != "fix(ci): capturado" {
 		t.Fatalf("verdict = %+v; COMMIT dentro de DETAILS deveria ser capturado", verdict)
@@ -56,6 +59,7 @@ func TestCIVerdictCommitInsideDetails(t *testing.T) {
 }
 
 func TestValidateCIFixFiles(t *testing.T) {
+	t.Parallel()
 	if _, err := validateCIFixFiles("FIX_TEST", []string{"apps/e2e/e2e/golden.spec.ts", "apps/reader/e2e/offline.spec.ts"}, nil); err != nil {
 		t.Fatalf("testes deveriam ser permitidos: %v", err)
 	}
@@ -68,6 +72,7 @@ func TestValidateCIFixFiles(t *testing.T) {
 }
 
 func TestValidateCIFixFilesAllowlist(t *testing.T) {
+	t.Parallel()
 	allowlist := []string{"internal/engine/fake.go", "scripts/smoke.sh"}
 	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"internal/engine/fake.go", "scripts/smoke.sh"}, allowlist)
 	if err != nil {
@@ -79,6 +84,7 @@ func TestValidateCIFixFilesAllowlist(t *testing.T) {
 }
 
 func TestValidateCIFixFilesAllowlistStrictDefault(t *testing.T) {
+	t.Parallel()
 	files := []string{"internal/engine/fake.go", "scripts/smoke.sh"}
 	for _, allowlist := range [][]string{nil, {}} {
 		_, err := validateCIFixFiles("FIX_TEST", files, allowlist)
@@ -92,6 +98,7 @@ func TestValidateCIFixFilesAllowlistStrictDefault(t *testing.T) {
 }
 
 func TestValidateCIFixFilesAllowlistDoesNotOpenProduction(t *testing.T) {
+	t.Parallel()
 	allowlist := []string{"internal/engine/fake.go", "scripts/smoke.sh"}
 	_, err := validateCIFixFiles("FIX_TEST", []string{"internal/pipeline/ci_fix.go"}, allowlist)
 	if err == nil {
@@ -103,6 +110,7 @@ func TestValidateCIFixFilesAllowlistDoesNotOpenProduction(t *testing.T) {
 }
 
 func TestValidateCIFixFilesAllowlistGlob(t *testing.T) {
+	t.Parallel()
 	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"scripts/smoke.sh"}, []string{"scripts/*.sh"})
 	if err != nil {
 		t.Fatalf("glob deveria permitir scripts/smoke.sh: %v", err)
@@ -113,6 +121,7 @@ func TestValidateCIFixFilesAllowlistGlob(t *testing.T) {
 }
 
 func TestValidateCIFixFilesAllowlistNormalizedPath(t *testing.T) {
+	t.Parallel()
 	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"internal/engine/../engine/fake.go"}, []string{"internal/engine/fake.go"})
 	if err != nil {
 		t.Fatalf("caminho normalizado deveria ser aceito: %v", err)
@@ -123,6 +132,7 @@ func TestValidateCIFixFilesAllowlistNormalizedPath(t *testing.T) {
 }
 
 func TestValidateCIFixFilesFIXCODENotAffected(t *testing.T) {
+	t.Parallel()
 	allowlist := []string{"internal/engine/fake.go"}
 	if _, err := validateCIFixFiles("FIX_CODE", []string{"internal/engine/fake.go"}, allowlist); err != nil {
 		t.Fatalf("FIX_CODE não deveria consultar a allowlist: %v", err)
@@ -136,6 +146,7 @@ func TestValidateCIFixFilesFIXCODENotAffected(t *testing.T) {
 }
 
 func TestCIFixTestAllowlistEvent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	appendCIFixTestAllowlistEvent(dir, []string{"internal/engine/fake.go"}, 2, "verify")
 
@@ -165,6 +176,7 @@ func TestCIFixTestAllowlistEvent(t *testing.T) {
 }
 
 func TestValidateCIFixFilesTestOnlyNoAllowlistResult(t *testing.T) {
+	t.Parallel()
 	allowlisted, err := validateCIFixFiles("FIX_TEST", []string{"apps/e2e/e2e/golden.spec.ts"}, []string{"apps/e2e/e2e/golden.spec.ts"})
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +187,7 @@ func TestValidateCIFixFilesTestOnlyNoAllowlistResult(t *testing.T) {
 }
 
 func TestFailedCIFixChecksOnlyConfiguredChecks(t *testing.T) {
+	t.Parallel()
 	yes := true
 	cfg := &config.Config{Delivery: config.DeliveryConfig{
 		CIFix:       &yes,
@@ -204,6 +217,7 @@ func cifixPipeline(patterns ...string) *Pipeline {
 }
 
 func TestCIFixCheckAllowedPatterns(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		pattern string
 		name    string
@@ -229,6 +243,7 @@ func TestCIFixCheckAllowedPatterns(t *testing.T) {
 }
 
 func TestFailedCIFixChecksGlobMatchesMatrix(t *testing.T) {
+	t.Parallel()
 	p := cifixPipeline("test*")
 	status := prStatus{StatusChecks: []prCheck{
 		{Name: "test (macos-latest, go stable)", Status: "COMPLETED", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/1/job/2"},
@@ -246,6 +261,7 @@ func TestFailedCIFixChecksGlobMatchesMatrix(t *testing.T) {
 }
 
 func TestFailedCIFixChecksRejectsUnmatched(t *testing.T) {
+	t.Parallel()
 	p := cifixPipeline("test*")
 	status := prStatus{StatusChecks: []prCheck{
 		{Name: "verify", Status: "COMPLETED", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/1/job/2"},
@@ -381,6 +397,7 @@ func newCIFixCommitScenario(t *testing.T, runID, decision string, alwaysInvalid 
 }
 
 func TestValidateCompletionRequiresDeliveredPR(t *testing.T) {
+	t.Parallel()
 	yes := true
 	cfg := &config.Config{Delivery: config.DeliveryConfig{Merge: "auto", RequireCI: &yes}}
 	p := &Pipeline{Cfg: cfg}
@@ -402,6 +419,7 @@ func TestValidateCompletionRequiresDeliveredPR(t *testing.T) {
 }
 
 func TestAdoptPRRequiresURLAndBranch(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{}
 	if _, err := p.AdoptPR(context.Background(), "missing", ""); err == nil {
 		t.Fatal("URL vazia deveria falhar")

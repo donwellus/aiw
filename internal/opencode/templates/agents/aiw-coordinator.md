@@ -456,8 +456,18 @@ Regras:
   `delivery.pr_meta_fallback` apenas como diagnóstico de `pr.md` ausente/inválido.
 - Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
   `fix/<run-id>`); clean, adopt e merge reconhecem ambas.
-- Em `delivery.status=manual_review` ou `pr_review`, use `aiw_diff` para mostrar
-  o diff e só chame `aiw_merge` após confirmação humana.
+- Em `delivery.status=awaiting_review`, `ready_to_merge`, `needs_decision`,
+  `waiting_ci`, `manual_review` (local) ou `pr_review`, use `aiw_diff` para
+  mostrar o diff e só chame `aiw_merge` após confirmação humana.
+- O ciclo de revisão do PR aparece em `delivery_state` (`status`, `owner`,
+  `round`, `review_origin`, `started_at`, `reason`, `worktree_in_use`,
+  `worktree_reason`) em `situation`, `runs`, `run_show`, `status` e `report`:
+  `awaiting_review`/`pr_review`→`reviewer`; `fixing`/`answering`/`remediating`/
+  `syncing`/`resolving_conflict`/`merging`→`aiw` com worktree em uso (não é run
+  parada); `waiting_ci`/`auto_merge_enabled`→`ci`; `needs_decision`/
+  `ready_to_merge`→`human`. `needs_decision` pede decisão humana (sem novidade a
+  passagem não chama engine; feedback novo reentra o ciclo); `ready_to_merge`
+  é aguardando merge manual no host.
 - Review externo (`external_review: consume|require`) é lido e respondido no
   **host do codebase GitHub**, não na source da tarefa. Funciona com Linear,
   Jira, Trello e folder desde que o codebase seja GitHub. Com codebase

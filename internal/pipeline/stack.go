@@ -449,7 +449,7 @@ func (p *Pipeline) loadRunsSorted() []*RunState {
 }
 
 // updateDeliveryAfterStackSync aplica a transição de delivery após o sync de
-// um PR empilhado: manual volta a manual_review, delegated a pr_review (sem
+// um PR empilhado: manual volta a awaiting_review, delegated a pr_review (sem
 // auto-merge), auto fica waiting_ci e marca StackResumePending quando já
 // desempilhado.
 func (p *Pipeline) updateDeliveryAfterStackSync(run *RunState) {
@@ -460,16 +460,7 @@ func (p *Pipeline) updateDeliveryAfterStackSync(run *RunState) {
 		p.updateDeliveryAfterSync(run)
 		return
 	}
-	if run.Delivery == nil {
-		run.Delivery = &DeliveryState{
-			Provider:   "github",
-			Kind:       "pull_request",
-			ExternalID: prNumberFromURL(run.PRURL),
-			URL:        run.PRURL,
-			Branch:     run.Branch,
-		}
-	}
-	delivery := run.Delivery
+	delivery := p.ensurePRDelivery(run)
 	delivery.Provider = "github"
 	if delivery.Kind == "" {
 		delivery.Kind = "pull_request"
@@ -482,17 +473,28 @@ func (p *Pipeline) updateDeliveryAfterStackSync(run *RunState) {
 	}
 	switch p.mergeMode() {
 	case MergeModeDelegated:
-		delivery.Status = DeliveryStatusPRReview
 		delivery.AutoMergeEnabled = false
 		delivery.AutoMergeMethod = ""
 		delivery.AutoMergeEnabledAt = time.Time{}
+		if !p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusPRReview,
+			Reason: "aguardando revisão do PR",
+		}) {
+			p.save(run, p.runDir(run))
+		}
 	case MergeModeAuto:
-		delivery.Status = "waiting_ci"
 		if run.StackParent == nil && strings.TrimSpace(run.StackRetargetBase) == "" && !run.StackSyncPending {
 			run.StackResumePending = true
 		}
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: "base sincronizada; aguardando CI",
+		})
 	default:
-		delivery.Status = DeliveryStatusManualReview
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusAwaitingReview,
+			Reason: "aguardando revisão do PR",
+		})
 	}
 }
 
@@ -622,10 +624,11 @@ func IsRunBusyForStackMutation(err error) bool {
 	return errors.Is(err, errRunBusyForStackMutation)
 }
 
-// completeStackAlreadyCurrent finaliza o caminho already_current do SyncBranch
-// para sync de pilha, atualizando BranchSync/BaseCommit/CIFix e emitindo
-// stack.synced.
-func (p *Pipeline) completeStackAlreadyCurrent(ctx context.Context, run *RunState, oldHead, baseCommit, baseRef, strategy string) {
+// completeStackAlreadyCurrentWithDelivery finaliza o caminho already_current
+// do SyncBranch para sync de pilha, atualizando BranchSync/BaseCommit/CIFix e
+// emitindo stack.synced. Quando o delivery é gerenciado pelo ciclo de review,
+// restaura exatamente o estado anterior (sem waiting_ci).
+func (p *Pipeline) completeStackAlreadyCurrentWithDelivery(ctx context.Context, run *RunState, oldHead, baseCommit, baseRef, strategy string, previous *DeliveryState, manageDelivery bool) {
 	if run == nil {
 		return
 	}
@@ -654,7 +657,11 @@ func (p *Pipeline) completeStackAlreadyCurrent(ctx context.Context, run *RunStat
 		parentRun = run.StackParent.RunID
 	}
 	run.StackSyncPending = false
-	p.updateDeliveryAfterStackSync(run)
+	if manageDelivery && previous != nil && strings.TrimSpace(previous.Status) != "" {
+		p.restoreDeliverySnapshot(run, previous, "")
+	} else {
+		p.updateDeliveryAfterStackSync(run)
+	}
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "branch.sync.noop", map[string]any{"old_head": oldHead, "base_ref": baseRef, "base_commit": baseCommit})
 	appendEvent(p.runDir(run), "stack.synced", map[string]any{

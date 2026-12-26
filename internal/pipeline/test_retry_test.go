@@ -95,6 +95,7 @@ printf 'correcao %s\n' "$n" >> change-correction.txt
 }
 
 func TestReviewCorrectRetriesTestFailure(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := internalRetryFixture(t, "run-review-retry", 1)
 	// Sobrescreve o comando de teste com o cenário falha-uma-vez.
 	testCommand := writeRetryScript(t, state, "test-once.sh", `#!/bin/sh
@@ -166,6 +167,7 @@ exit 0
 }
 
 func TestReviewCorrectRetriesExhausted(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := internalRetryFixture(t, "run-review-retry-exhausted", 2)
 	testCommand := writeRetryScript(t, state, "test-always-fail.sh", `#!/bin/sh
 dir='`+state+`'
@@ -213,6 +215,7 @@ exit 1
 }
 
 func TestEnsureTestsRetryEventStageImplement(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
 	state := t.TempDir()
 	testCommand := writeRetryScript(t, state, "test-once.sh", `#!/bin/sh

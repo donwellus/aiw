@@ -20,11 +20,21 @@ const (
 	MergeModeAuto      = "auto"
 	MergeModeDelegated = "delegated"
 
-	DeliveryStatusOpen             = "open"
-	DeliveryStatusPRReview         = "pr_review"
-	DeliveryStatusAutoMergeEnabled = "auto_merge_enabled"
-	DeliveryStatusManualReview     = "manual_review"
-	DeliveryStatusMerged           = "merged"
+	DeliveryStatusOpen              = "open"
+	DeliveryStatusPRReview          = "pr_review"
+	DeliveryStatusAutoMergeEnabled  = "auto_merge_enabled"
+	DeliveryStatusManualReview      = "manual_review"
+	DeliveryStatusMerged            = "merged"
+	DeliveryStatusAwaitingReview    = "awaiting_review"
+	DeliveryStatusFixing            = "fixing"
+	DeliveryStatusAnswering         = "answering"
+	DeliveryStatusWaitingCI         = "waiting_ci"
+	DeliveryStatusRemediating       = "remediating"
+	DeliveryStatusSyncing           = "syncing"
+	DeliveryStatusResolvingConflict = "resolving_conflict"
+	DeliveryStatusMerging           = "merging"
+	DeliveryStatusNeedsDecision     = "needs_decision"
+	DeliveryStatusReadyToMerge      = "ready_to_merge"
 )
 
 // mergeCommandFunc é a seam de teste do `gh pr merge`; a implementação default
@@ -140,16 +150,30 @@ func (p *Pipeline) setPRDeliveryStatus(run *RunState, status, eventName string) 
 	}
 	delivery := p.ensurePRDelivery(run)
 	previous := delivery.Status
-	p.setDeliveryStatus(run, status)
-	p.save(run, p.runDir(run))
-	if previous != status && strings.TrimSpace(eventName) != "" {
+	if previous == status {
+		return
+	}
+	p.transitionDeliveryState(run, DeliveryTransition{Status: status})
+	if strings.TrimSpace(eventName) != "" {
 		appendEvent(p.runDir(run), eventName, map[string]any{"pr_url": run.PRURL})
 	}
 }
 
 // ensurePRReview normaliza a run para o estado de review de PR em delegated.
 func (p *Pipeline) ensurePRReview(run *RunState) {
-	p.setPRDeliveryStatus(run, DeliveryStatusPRReview, "delivery.pr_review")
+	p.ensurePRReviewWithReason(run, "")
+}
+
+func (p *Pipeline) ensurePRReviewWithReason(run *RunState, reason string) {
+	if run == nil {
+		return
+	}
+	delivery := p.ensurePRDelivery(run)
+	if delivery.Status == DeliveryStatusPRReview {
+		return
+	}
+	p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusPRReview, Reason: reason})
+	appendEvent(p.runDir(run), "delivery.pr_review", map[string]any{"pr_url": run.PRURL})
 }
 
 // deliveryMerged informa se a run já registra o merge do PR.
@@ -219,7 +243,7 @@ func (p *Pipeline) recordPRMerged(ctx context.Context, run *RunState, status prS
 	if delivery.MergedAt.IsZero() {
 		delivery.MergedAt = now
 	}
-	p.setDeliveryStatus(run, DeliveryStatusMerged)
+	p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusMerged, Reason: "PR mergeado"})
 	delivery = p.ensurePRDelivery(run)
 	if delivery.MergedAt.IsZero() {
 		delivery.MergedAt = run.MergedAt
@@ -257,7 +281,7 @@ func (p *Pipeline) markAutoMergeEnabled(run *RunState, method string, at time.Ti
 	delivery.AutoMergeEnabled = true
 	delivery.AutoMergeMethod = method
 	delivery.AutoMergeEnabledAt = at
-	p.setDeliveryStatus(run, DeliveryStatusAutoMergeEnabled)
+	p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAutoMergeEnabled, Reason: "auto-merge armado; aguardando host/CI"})
 	p.save(run, p.runDir(run))
 	p.mirror(run)
 	if emit {
@@ -437,7 +461,7 @@ func (p *Pipeline) deliverPRManual(ctx context.Context, run *RunState, trace tel
 		out, err := p.prReviewPass(ctx, run, trace, budget, true, passRequested)
 		if err != nil {
 			if errors.Is(err, ErrDeliveryPending) {
-				p.markPRReview(run)
+				p.applyManualRestingState(run, out, err)
 			}
 			return err
 		}
@@ -445,6 +469,8 @@ func (p *Pipeline) deliverPRManual(ctx context.Context, run *RunState, trace tel
 			_, recordErr := p.recordPRMerged(ctx, run, out.Status)
 			return recordErr
 		}
+		p.applyManualRestingState(run, out, nil)
+		return fmt.Errorf("%w: PR %s aberto; faça review/merge no host e rode aiw merge para reconciliar", ErrDeliveryPending, run.PRURL)
 	}
 	p.markPRReview(run)
 	return fmt.Errorf("%w: PR %s aberto; faça review/merge no host e rode aiw merge para reconciliar", ErrDeliveryPending, run.PRURL)

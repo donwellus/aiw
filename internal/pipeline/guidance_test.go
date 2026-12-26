@@ -199,6 +199,7 @@ func TestExternalReviewGuidanceConflictBlocksForcedResumeUntilNewGuidanceOrFeedb
 }
 
 func TestGuidancePromptIsolationAndLatestOnly(t *testing.T) {
+	t.Parallel()
 	_, cfg, _, task := setupProject(t, "    spec: false\n    plan: false\n")
 	p := New(cfg)
 	run := &RunState{
@@ -248,6 +249,7 @@ func TestGuidancePromptIsolationAndLatestOnly(t *testing.T) {
 }
 
 func TestGuidanceSummaryDerivedCostAndPending(t *testing.T) {
+	t.Parallel()
 	run := &RunState{
 		ID:             "run-summary",
 		Usage:          engine.Usage{CostUSD: 2.0},

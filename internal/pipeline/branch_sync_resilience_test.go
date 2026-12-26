@@ -33,6 +33,7 @@ func countConflictEngineCalls(events []map[string]any) int {
 }
 
 func TestSyncBranchTestFailurePreservesAndReusesResolution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -118,6 +119,7 @@ func TestSyncBranchTestFailurePreservesAndReusesResolution(t *testing.T) {
 }
 
 func TestSyncBranchDiscardsResolutionWhenPairChanges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -157,6 +159,7 @@ func TestSyncBranchDiscardsResolutionWhenPairChanges(t *testing.T) {
 }
 
 func TestSyncBranchInvalidPreservedResolutionFailsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -198,6 +201,7 @@ func TestSyncBranchInvalidPreservedResolutionFailsClosed(t *testing.T) {
 }
 
 func TestSyncBranchTransientFetchFailureBackoffAndRelease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, nil)
 	if err := f.wt.Push(ctx); err != nil {
@@ -283,6 +287,7 @@ func TestSyncBranchTransientFetchFailureBackoffAndRelease(t *testing.T) {
 }
 
 func TestResumeStackedExplicitRetryReusesResolution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")

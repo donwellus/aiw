@@ -257,18 +257,33 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
 
 ## Merge
 
-- `delivery.status=manual_review`: o daemon faz uma passagem leve a cada
+- `delivery.merge: manual`: o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga) e processa feedback
   externo e CI, corrigindo ou respondendo quando necessário; ele nunca arma
-  auto-merge nem mergeia. O merge continua humano no host. `resume` força uma
-  passagem imediata. Use `mcp__aiw__diff` para mostrar o diff e só chame
-  `mcp__aiw__merge` após confirmação humana; no manual ele apenas reconcilia PR
-  já `MERGED` (PR aberto retorna pendência/erro claro). O merge faz merge de PR
-  ou integração local conforme a source.
+  auto-merge nem mergeia. O merge continua humano no host. O ciclo aparece em
+  `delivery_state`: `awaiting_review` (`owner=reviewer`),
+  `needs_decision` (`owner=human`; sem novidade não chama engine e retorna
+  `result=needs_decision`, feedback novo reentra o ciclo) e `ready_to_merge`
+  (`owner=human`); `waiting_ci`/`auto_merge_enabled` têm `owner=ci`, e os
+  estados ativos `fixing`/`answering`/`remediating`/`syncing`/
+  `resolving_conflict`/`merging` têm `owner=aiw` com `worktree_in_use=true` e
+  não significam run parada. `resume` força uma passagem imediata pelo mesmo
+  contrato (`allRegistered`): não reanalisa itens em `pending_decision` sem
+  feedback novo. Use
+  `mcp__aiw__diff` para mostrar o diff e só chame `mcp__aiw__merge` após
+  confirmação humana; no manual ele apenas reconcilia PR já `MERGED` (PR aberto
+  retorna pendência/erro claro). O merge faz merge de PR ou integração local
+  conforme a source.
 - PRs empilhados por dependências ficam travados: `delivery.merge` não executa `gh pr merge`/auto-merge enquanto houver `stack_parent`, `stack_retarget_base` ou `stack_sync_pending`; após o merge do pai e o sync, a run volta ao poll (ou resume automático no `auto`).
 - Em `delivery.merge: delegated`, o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga): arma/rearma o auto-merge
-  nativo e conclui a run com write-back quando o host mergeia.
+  nativo e conclui a run com write-back quando o host mergeia. O repouso é
+  `pr_review`/`auto_merge_enabled`; `delivery_state` expõe status, owner, round,
+  `review_origin`, motivo e uso do worktree: `auto_merge_enabled`/`waiting_ci`
+  têm `owner=ci`, os estados ativos (`fixing`/`answering`/`remediating`/
+  `syncing`/`resolving_conflict`/`merging`) têm `owner=aiw` e
+  `worktree_in_use=true`, e `needs_decision` mantém a espera humana visível
+  (`owner=human`).
   `auto_merge_enabled` NÃO é conclusão; a conclusão vem da passagem que vê
   `delivery.Status=merged`. `resume`/`mcp__aiw__merge` manuais são force-pass; se
   houver poll em voo, a tool pode responder busy — aguarde a operação atual.

@@ -546,7 +546,7 @@ func (p *Pipeline) runPipeline(ctx context.Context, run *RunState, opts Options)
 			run.Status = "paused"
 			run.Error = ""
 			if errors.Is(runErr, ErrDeliveryPending) {
-				if run.Delivery == nil || run.Delivery.Status == "" || run.Delivery.Status == "waiting_ci" || run.Delivery.Status == "paused" {
+				if run.Delivery != nil && (run.Delivery.Status == "" || run.Delivery.Status == "paused") {
 					p.setDeliveryStatus(run, "paused")
 				}
 			}
@@ -2494,7 +2494,10 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	}
 	provider := p.checkProvider()
 	seenHeads := map[string]bool{}
-	p.setDeliveryStatus(run, "waiting_ci")
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status: DeliveryStatusWaitingCI,
+		Reason: "aguardando CI/revisão do PR",
+	})
 
 retry:
 	for {
@@ -2538,18 +2541,26 @@ retry:
 			}
 		}
 		if !staleHead(status, currentHead) && p.resolveConflictsEnabled() && prHasConflict(status) {
-			previous := deliveryStatusOf(run)
-			p.setDeliveryStatus(run, "resolving_conflict")
+			previous := snapshotDeliveryState(run)
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status:         DeliveryStatusResolvingConflict,
+				Reason:         "resolvendo conflito com o PR",
+				WorktreeInUse:  true,
+				WorktreeReason: "resolvendo conflito com o PR",
+			})
 			handled, err := p.resolveMergeConflict(ctx, run, trace, wt, status, budget)
 			if err != nil {
-				p.restoreStatusIfPaused(run, previous, err)
+				p.restoreDeliveryStateIfPaused(run, previous, err)
 				return err
 			}
 			if handled {
 				if head, err := wt.Head(ctx); err == nil {
 					p.setPushedHead(ctx, run, head)
 				}
-				p.setDeliveryStatus(run, "waiting_ci")
+				p.transitionDeliveryState(run, DeliveryTransition{
+					Status: DeliveryStatusWaitingCI,
+					Reason: "conflito resolvido; aguardando CI",
+				})
 				continue
 			}
 		}
@@ -2581,7 +2592,10 @@ retry:
 		}
 		if staleHead(status, currentHead) || p.statusChecksStaleForHead(status, currentHead) {
 			status.Mergeable = "UNKNOWN"
-			p.setDeliveryStatus(run, "waiting_ci")
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusWaitingCI,
+				Reason: "aguardando o PR refletir o head " + currentHead,
+			})
 			if time.Now().After(deadline) {
 				return p.pauseHeadSync(ctx, run, currentHead, status.HeadRefOid)
 			}
@@ -2591,10 +2605,43 @@ retry:
 			continue
 		}
 		if failures := p.failedCIFixChecks(status); len(failures) > 0 {
-			previous := deliveryStatusOf(run)
-			fixed, transient, fixErr := p.remediateCIFailures(ctx, run, trace, wt, failures, budget)
+			previous := snapshotDeliveryState(run)
+			previousRound := 0
+			if previous != nil {
+				previousRound = previous.Round
+			}
+			fixed, transient, fixErr := p.remediateCIFailures(ctx, run, trace, wt, failures, budget, previousRound)
 			if fixErr != nil {
-				p.restoreStatusIfPaused(run, previous, fixErr)
+				if errors.Is(fixErr, ErrPauseRequested) {
+					p.restoreDeliveryStateIfPaused(run, previous, fixErr)
+					return fixErr
+				}
+				if isCITransientError(fixErr) {
+					p.clearCIFixTransientError(run)
+					if run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
+						p.transitionDeliveryState(run, DeliveryTransition{
+							Status:        DeliveryStatusWaitingCI,
+							Round:         previousRound,
+							RoundExplicit: true,
+							Reason:        "CI transitório; aguardando novo check",
+						})
+					}
+					if time.Now().After(deadline) {
+						reason := p.ciTimeoutReason(run, failures[0])
+						return p.pauseCIFixKind(run, checkName(failures[0]), "timeout", reason, "")
+					}
+					if err := p.waitPoll(ctx, p.runDir(run), poll); err != nil {
+						return err
+					}
+					continue
+				}
+				if errors.Is(fixErr, ErrDeliveryPending) {
+					return fixErr
+				}
+				reason := truncateReason("falha operacional na correção de CI: "+fixErr.Error(), 120)
+				if previous != nil && run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
+					p.restoreDeliverySnapshot(run, previous, reason)
+				}
 				return fixErr
 			}
 			if fixed {
@@ -2608,10 +2655,24 @@ retry:
 					}
 				}
 				p.setPushedHead(ctx, run, head)
-				p.setDeliveryStatus(run, "waiting_ci")
+				p.transitionDeliveryState(run, DeliveryTransition{
+					Status:        DeliveryStatusWaitingCI,
+					Round:         previousRound,
+					RoundExplicit: true,
+					Reason:        "correção de CI publicada; aguardando checks",
+				})
 				continue
 			}
 			if transient != nil {
+				p.clearCIFixTransientError(run)
+				if run.Delivery != nil && IsActiveDeliveryStatus(run.Delivery.Status) {
+					p.transitionDeliveryState(run, DeliveryTransition{
+						Status:        DeliveryStatusWaitingCI,
+						Round:         previousRound,
+						RoundExplicit: true,
+						Reason:        "CI transitório; aguardando novo check",
+					})
+				}
 				// Backoff/limite persistidos por check: transitório mantém
 				// waiting_ci estável sem consumir rodada; esgotar pausa timeout.
 				wait, pauseErr := p.ciTransientWait(run, *transient, deadline)
@@ -2662,6 +2723,10 @@ retry:
 					return capErr
 				case errors.Is(capErr, ci.ErrTransient):
 					p.recordCILogTransient(run, check)
+					p.transitionDeliveryState(run, DeliveryTransition{
+						Status: DeliveryStatusWaitingCI,
+						Reason: "CI transitório; aguardando novo check",
+					})
 					wait, pauseErr := p.ciTransientWait(run, check, deadline)
 					if pauseErr != nil {
 						return pauseErr
@@ -2679,13 +2744,18 @@ retry:
 						reason+" (log indisponível: "+capErr.Error()+")", "")
 				}
 			}
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusNeedsDecision,
+				Reason: truncateReason("entrega bloqueada: "+reason, 120),
+			})
 			return fmt.Errorf("%w: entrega bloqueada: %s", ErrDeliveryPending, reason)
 		}
 		if ready {
 			break
 		}
 		if !pending {
-			p.setDeliveryStatus(run, "waiting_ci")
+			reason := "aguardando CI ou mergeabilidade do PR"
+			p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: reason})
 			if time.Now().After(deadline) {
 				return fmt.Errorf("%w: timeout aguardando PR %s", ErrDeliveryPending, run.PRURL)
 			}
@@ -2694,7 +2764,10 @@ retry:
 			}
 			continue
 		}
-		p.setDeliveryStatus(run, "waiting_ci")
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: "aguardando CI/revisão do PR",
+		})
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timeout aguardando CI/review externo do PR %s", ErrDeliveryPending, run.PRURL)
 		}
@@ -2752,7 +2825,10 @@ retry:
 	ready, _, reason := p.evaluatePRStatus(status)
 	if reason != "" || !ready || p.ensurePublishedHeadForMerge(ctx, run, status) != nil {
 		release()
-		p.setDeliveryStatus(run, "waiting_ci")
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: "aguardando CI/mergeabilidade do PR",
+		})
 		if strings.EqualFold(strings.TrimSpace(status.State), "CLOSED") {
 			p.recordPRClosed(ctx, run, status)
 			return fmt.Errorf("%w: entrega bloqueada: PR está CLOSED", ErrDeliveryPending)
@@ -2777,7 +2853,10 @@ retry:
 	}
 	if err := p.ensurePublishedHeadForMerge(ctx, run, status); err != nil {
 		release()
-		p.setDeliveryStatus(run, "waiting_ci")
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: DeliveryStatusWaitingCI,
+			Reason: "aguardando head publicado para merge",
+		})
 		if time.Now().After(deadline) {
 			return err
 		}
@@ -2786,7 +2865,12 @@ retry:
 		}
 		goto retry
 	}
-	p.setDeliveryStatus(run, "merging")
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:         DeliveryStatusMerging,
+		Reason:         "concluindo merge do PR",
+		WorktreeInUse:  true,
+		WorktreeReason: "concluindo merge do PR",
+	})
 	method := p.mergeMethod()
 	args := []string{"pr", "merge", run.PRURL, "--" + method}
 	_, stderr, mergeErr := p.runMergeCommand(ctx, mergeWorkdir(run), args)
@@ -2794,11 +2878,19 @@ retry:
 		msg := stderr
 		if netErr := netcheck.ClassifyOutput("pr.merge", msg, exitCode(mergeErr), nil); netErr != nil && netcheck.IsNetwork(netErr) {
 			release()
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusWaitingCI,
+				Reason: "falha de rede no merge do PR",
+			})
 			return netErr
 		}
 		merged, _ := provider.Checks(ctx, run)
 		if merged.State != "MERGED" {
 			release()
+			p.transitionDeliveryState(run, DeliveryTransition{
+				Status: DeliveryStatusWaitingCI,
+				Reason: truncateReason("falha no merge do PR: "+msg, 120),
+			})
 			return fmt.Errorf("%w: merge do PR: %v: %s", ErrDeliveryPending, mergeErr, msg)
 		}
 		status = merged
@@ -2910,6 +3002,46 @@ func (p *Pipeline) readPRStatus(ctx context.Context, prURL string) (prStatus, er
 		return prStatus{}, fmt.Errorf("parseando status do PR: %w", err)
 	}
 	return status, nil
+}
+
+// prChecksPendingForApproval informa se ainda há checks obrigatórios ou
+// mergeabilidade pendentes, independentemente da aprovação. É usado para
+// classificar waiting_ci antes da espera por aprovação.
+func (p *Pipeline) prChecksPendingForApproval(status prStatus) bool {
+	if status.Mergeable == "CONFLICTING" {
+		return false
+	}
+	if !p.Cfg.Delivery.RequireCIEnabled() {
+		return status.Mergeable != "MERGEABLE"
+	}
+	required := p.Cfg.Delivery.RequiredChecks
+	if len(required) == 0 {
+		for _, check := range status.StatusChecks {
+			required = append(required, checkName(check))
+		}
+	}
+	if len(required) == 0 {
+		return true
+	}
+	for _, name := range required {
+		found := false
+		for _, check := range status.StatusChecks {
+			if checkName(check) != name {
+				continue
+			}
+			found = true
+			if checkFailed(check) {
+				return false
+			}
+			if !checkPassed(check) {
+				return true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return status.Mergeable == "" || status.Mergeable == "UNKNOWN"
 }
 
 func (p *Pipeline) evaluatePRStatus(status prStatus) (ready bool, pending bool, reason string) {
@@ -3756,29 +3888,11 @@ func (p *Pipeline) setDeliveryStatus(run *RunState, status string) {
 	if run == nil || strings.TrimSpace(status) == "" {
 		return
 	}
-	mode := p.deliveryModeOf(run)
-	if run.Delivery == nil {
-		switch mode {
-		case DeliveryModeNone:
-			return
-		case DeliveryModeLocal:
-			run.Delivery = &DeliveryState{Provider: codebaseProvider(run), Kind: "local", Branch: run.Branch}
-		default:
-			run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch}
-		}
-	} else if run.Delivery.Kind == "local" {
-		run.Delivery.Provider = codebaseProvider(run)
-	}
-	if run.Delivery.Status == status {
-		return
-	}
-	run.Delivery.Status = status
-	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "delivery.status", map[string]any{"status": status})
+	p.transitionDeliveryState(run, DeliveryTransition{Status: status})
 }
 
 func (p *Pipeline) save(run *RunState, dir string) {
-	if err := saveRun(run, dir); err != nil && p.Log != nil {
+	if err := p.persistRun(run, dir); err != nil && p.Log != nil {
 		p.Log.Warn("falha ao salvar run.json", "error", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 )
 
 func TestPauseRequestedErrorCompatibility(t *testing.T) {
+	t.Parallel()
 	err := &PauseRequestedError{DrainRequestID: "rs-1"}
 	if !errors.Is(err, ErrPauseRequested) {
 		t.Fatalf("errors.Is(err, ErrPauseRequested) = false: %v", err)
@@ -24,6 +25,7 @@ func TestPauseRequestedErrorCompatibility(t *testing.T) {
 }
 
 func TestPauseRequestedAssociatesDrainRequestID(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, 0)
 	runDir := f.p.runDir(f.run)
 	sources := PauseSources{RunMarker: true, DrainFile: true, cancelMarker: true}
@@ -84,6 +86,7 @@ func TestPauseRequestedAssociatesDrainRequestID(t *testing.T) {
 }
 
 func TestRunDrainRestartPersistsCauseAndResumeClears(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	if err := draining.Write(cfg.DataDir(), draining.State{RequestID: "rs-cause", PID: 1, Reason: "restart"}); err != nil {
 		t.Fatal(err)
@@ -131,6 +134,7 @@ func TestRunDrainRestartPersistsCauseAndResumeClears(t *testing.T) {
 }
 
 func TestRunDrainStopDoesNotPersistDrainCause(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: auto\n    plan: auto\n")
 	if err := draining.Write(cfg.DataDir(), draining.State{RequestID: "rs-stop", PID: 1, Reason: "stop"}); err != nil {
 		t.Fatal(err)

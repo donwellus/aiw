@@ -11,6 +11,7 @@ import (
 // do workspace. Os needles são concatenados para o próprio teste não se
 // auto-detectar.
 func TestNoWorkspaceTestCommandsInPipeline(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)

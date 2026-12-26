@@ -10,6 +10,7 @@ import (
 )
 
 func TestReviewStageLabel(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		progress *ReviewProgressState
@@ -40,6 +41,7 @@ func TestReviewStageLabel(t *testing.T) {
 }
 
 func TestReviewProgressBlockedRoundSinglePass(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := internalRetryFixture(t, "run-review-progress-blocked", 1)
 	writeTestFile(t, filepath.Join(run.Worktree, "file.txt"), "novo\n")
 	testScript := writeRetryScript(t, state, "test-pass.sh", "#!/bin/sh\nexit 0\n")
@@ -108,6 +110,7 @@ func TestReviewProgressBlockedRoundSinglePass(t *testing.T) {
 }
 
 func TestReviewProgressByPartsPersistsAndEmitsEvents(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, _ := reviewResumeFixture(t, "run-review-progress-parts", 260, 1, approvePartReviewerTail(""), "")
 	writeThreePartWorktreeFiles(t, run)
 	progresses := map[int]ReviewProgressState{}
@@ -172,6 +175,7 @@ func TestReviewProgressByPartsPersistsAndEmitsEvents(t *testing.T) {
 }
 
 func TestReviewProgressReusedPartsAndResume(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, _ := reviewResumeFixture(t, "run-review-progress-resume", 260, 1, approvePartReviewerTail("review-part-3.md"), "")
 	writeThreePartWorktreeFiles(t, run)
 	if err := runReviewLoopOnce(t, p, run, run.stage("review")); err == nil {
@@ -244,6 +248,7 @@ func TestReviewProgressReusedPartsAndResume(t *testing.T) {
 }
 
 func TestReviewProgressLegacyRunResumesAndRecordsParts(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, _ := reviewResumeFixture(t, "run-review-progress-legacy", 100000, 1, approvePartReviewerTail(""), "")
 	writeTestFile(t, filepath.Join(run.Worktree, "file.txt"), "novo\n")
 	run.ReviewProgress = &ReviewProgressState{Round: 1, Step: ReviewStepReview}
@@ -279,6 +284,7 @@ func TestReviewProgressLegacyRunResumesAndRecordsParts(t *testing.T) {
 }
 
 func TestReviewProgressLegacyFlagsNormalizationAndPersistence(t *testing.T) {
+	t.Parallel()
 	var legacy RunState
 	if err := json.Unmarshal([]byte(`{"id":"run-progress-legacy","status":"paused","review_progress":{"round":1,"step":"review"}}`), &legacy); err != nil {
 		t.Fatal(err)
@@ -346,6 +352,7 @@ func TestReviewProgressLegacyFlagsNormalizationAndPersistence(t *testing.T) {
 }
 
 func TestReviewProgressLegacyPausedRunWithoutReviewPendingResumes(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'APROVADO\n' > "$target"
 `
@@ -391,6 +398,7 @@ printf 'APROVADO\n' > "$target"
 }
 
 func TestReviewPostEvidenceRunsAtMaxRoundAndPersistsFlagsAcrossResume(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 if [ "$n" -eq 1 ]; then
   exit 1

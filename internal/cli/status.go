@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 
 func newStatusCommand(opts *rootOptions) *cobra.Command {
 	var width int
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status [run-id]",
 		Short: "Mostra execuções em andamento ou o estado de uma execução",
@@ -33,6 +35,9 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if len(args) == 0 {
+				if asJSON {
+					return showActiveJSON(cmd, cfg, store)
+				}
 				return showActive(cmd, cfg, store, width)
 			}
 			run, err := pipeline.LoadRun(cfg, args[0])
@@ -40,9 +45,27 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if asJSON {
+				encoder := json.NewEncoder(out)
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(map[string]any{
+					"run":            run,
+					"delivery_state": pipeline.DeriveDeliveryStateView(run),
+				})
+			}
 			fmt.Fprintf(out, "run:      %s\n", run.ID)
 			fmt.Fprintf(out, "status:   %s\n", run.Status)
 			fmt.Fprintf(out, "estágio:  %s\n", run.Stage)
+			if view := pipeline.DeriveDeliveryStateView(run); view != nil {
+				fmt.Fprintf(out, "delivery: %s (%s)", view.Status, view.Owner)
+				if view.WorktreeInUse {
+					fmt.Fprintf(out, " [worktree em uso: %s]", view.WorktreeReason)
+				}
+				if view.Reason != "" && view.Reason != view.WorktreeReason {
+					fmt.Fprintf(out, " — %s", view.Reason)
+				}
+				fmt.Fprintln(out)
+			}
 			fmt.Fprintf(out, "tarefa:   %s (%s)\n", run.Task.Title, run.Task.ExternalID)
 			fmt.Fprintf(out, "repo:     %s\n", run.Repo)
 			fmt.Fprintf(out, "branch:   %s\n", run.Branch)
@@ -108,10 +131,11 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&width, "width", 0, "largura da tabela (0 = terminal)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "saída JSON com delivery_state")
 	return cmd
 }
 
-func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, width int) error {
+func activeTaskRecords(store *state.Store) []state.TaskRecord {
 	records := state.LatestByID(store.All())
 	active := make([]state.TaskRecord, 0)
 	for _, record := range records {
@@ -121,6 +145,48 @@ func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, widt
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].UpdatedAt.After(active[j].UpdatedAt) })
+	return active
+}
+
+func showActiveJSON(cmd *cobra.Command, cfg *config.Config, store *state.Store) error {
+	active := activeTaskRecords(store)
+	runs := make(map[string]*pipeline.RunState, len(active))
+	for _, record := range active {
+		if record.RunID == "" {
+			continue
+		}
+		if run, err := pipeline.LoadRun(cfg, record.RunID); err == nil {
+			runs[record.RunID] = run
+		}
+	}
+	rows := statusRowsFromTasks(active, runs)
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		item := map[string]any{
+			"task_id":        row.ID,
+			"status":         row.Status,
+			"stage":          row.Stage,
+			"delivery":       row.Delivery,
+			"delivery_state": row.DeliveryState,
+			"reason":         statusReasonText(row),
+			"run_id":         row.RunID,
+			"source":         row.Source,
+			"pr":             row.PR,
+			"title":          row.Title,
+		}
+		if row.DeliveryState != nil {
+			item["delivery_owner"] = row.DeliveryState.Owner
+			item["worktree_in_use"] = row.DeliveryState.WorktreeInUse
+		}
+		items = append(items, item)
+	}
+	encoder := json.NewEncoder(cmd.OutOrStdout())
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(map[string]any{"tasks": items})
+}
+
+func showActive(cmd *cobra.Command, cfg *config.Config, store *state.Store, width int) error {
+	active := activeTaskRecords(store)
 	out := cmd.OutOrStdout()
 	if len(active) == 0 {
 		fmt.Fprintln(out, "nenhuma tarefa em andamento (running/queued/blocked/pr_open/paused/needs_approval/needs_input/waiting_network/failed)")

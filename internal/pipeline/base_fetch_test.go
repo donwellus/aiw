@@ -50,6 +50,7 @@ func hasBaseFetchEvent(t *testing.T, root, runID, name string) bool {
 }
 
 func TestRunFetchesRemoteBaseBeforeWorktree(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")
@@ -101,6 +102,7 @@ func TestRunFetchesRemoteBaseBeforeWorktree(t *testing.T) {
 }
 
 func TestRunFetchFailureFallsBackAndEmitsEvent(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")
@@ -154,6 +156,7 @@ func TestRunFetchFailureFallsBackAndEmitsEvent(t *testing.T) {
 }
 
 func TestRunWithoutRemoteDoesNotFetchBase(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	cfg.Delivery.Mode = DeliveryModeLocal
@@ -183,6 +186,7 @@ func TestRunWithoutRemoteDoesNotFetchBase(t *testing.T) {
 }
 
 func TestParallelRunsFetchBaseWithoutLockConflict(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: true\n    plan: auto\n")
 	repo := filepath.Join(root, "demo")
 	addBareRemote(t, repo, "upstream")

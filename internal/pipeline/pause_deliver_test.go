@@ -285,6 +285,19 @@ func TestDeliverPauseUndoesRound(t *testing.T) {
 				t.Fatalf("chamadas = %d; esperado 1", got)
 			}
 			s.assertUndone(t, before)
+			if strings.HasPrefix(tc.span, "stage.external-review") {
+				ended := findPRJSONEvent(prJSONDeliveryEvents(t, s.cfg, s.run.ID), "external_review.round.ended")
+				if len(ended) == 0 || ended[len(ended)-1]["outcome"] != "pause" {
+					t.Fatalf("external_review.round.ended = %+v; esperado outcome pause", ended)
+				}
+				saved, err := LoadRun(s.cfg, s.run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.Delivery != nil && (saved.Delivery.WorktreeInUse || saved.Delivery.WorktreeReason != "") {
+					t.Fatalf("delivery snapshot não restaurado: %+v", saved.Delivery)
+				}
+			}
 
 			sw.off()
 			if err := s.do(ctx); err != nil {
@@ -534,6 +547,7 @@ func verifyCheck(status, conclusion string) []prCheck {
 }
 
 func TestPauseWhileWaitingCI(t *testing.T) {
+	t.Parallel()
 	open := prStatus{State: "OPEN", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", HeadRefOid: "h1"}
 	with := func(checks []prCheck) prStatus {
 		status := open
@@ -643,6 +657,7 @@ func TestPauseRestoresDeliveryStatusWhileAwaiting(t *testing.T) {
 }
 
 func TestMergeReadyPRWithGlobalPause(t *testing.T) {
+	t.Parallel()
 	for _, cancelMarker := range []bool{false, true} {
 		f := newDeliveryPollFixture(t, "run-merge-ready")
 		f.cfg.Delivery.Merge = MergeModeAuto
@@ -667,6 +682,7 @@ func TestMergeReadyPRWithGlobalPause(t *testing.T) {
 }
 
 func TestDeliveryPollPausedMidPass(t *testing.T) {
+	t.Parallel()
 	fixtures := map[string]func(*testing.T, string) *deliveryPollFixture{
 		MergeModeManual:    newManualDeliveryPollFixture,
 		MergeModeDelegated: newDeliveryPollFixture,
@@ -769,6 +785,7 @@ func TestSyncBranchPause(t *testing.T) {
 }
 
 func TestCancelMarkerIgnoredOutsideRun(t *testing.T) {
+	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-cancel")
 	marker := filepath.Join(f.cfg.RunsDir(), f.run.ID, CancelMarker)
 	writeTestFile(t, marker, "")

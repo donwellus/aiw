@@ -110,7 +110,22 @@ func (p *Pipeline) prepareLocalDelivery(ctx context.Context, run *RunState, trac
 }
 
 func (p *Pipeline) markPRReview(run *RunState) {
-	p.setPRDeliveryStatus(run, DeliveryStatusManualReview, "delivery.manual_review")
+	if run == nil {
+		return
+	}
+	if run.Delivery != nil && run.Delivery.Kind == "local" {
+		p.setPRDeliveryStatus(run, DeliveryStatusManualReview, "delivery.manual_review")
+		return
+	}
+	if p.delegatedMerge() {
+		p.ensurePRReview(run)
+		return
+	}
+	if p.autoMerge() {
+		p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusWaitingCI, Reason: "aguardando CI/revisão do PR"})
+		return
+	}
+	p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusAwaitingReview, Reason: defaultAwaitingReviewReason})
 }
 
 func (p *Pipeline) markLocalReview(run *RunState, prepared *localPreparation) {

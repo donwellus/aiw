@@ -9,6 +9,7 @@ import (
 )
 
 func TestReviewPendingLegacyJSONAndNormalization(t *testing.T) {
+	t.Parallel()
 	legacy := &RunState{ID: "run-legacy-pending", Status: "paused"}
 	data, err := json.Marshal(legacy)
 	if err != nil {
@@ -50,6 +51,7 @@ func TestReviewPendingLegacyJSONAndNormalization(t *testing.T) {
 }
 
 func TestUpdateReviewPendingClassificationAndMixedGroups(t *testing.T) {
+	t.Parallel()
 	run := &RunState{ID: "run-mixed"}
 	blocking := []string{
 		"BLOCKING: a.go:10: falta permissão",
@@ -153,6 +155,7 @@ func TestUpdateReviewPendingClassificationAndMixedGroups(t *testing.T) {
 }
 
 func TestUpdateReviewPendingMatchingByLocationAndAmbiguity(t *testing.T) {
+	t.Parallel()
 	run := &RunState{ID: "run-loc"}
 	prev := &ReviewPendingState{
 		Blockers: []ReviewPendingBlocker{
@@ -187,6 +190,7 @@ func TestUpdateReviewPendingMatchingByLocationAndAmbiguity(t *testing.T) {
 }
 
 func TestUpdateReviewPendingEvidenceAppliedAndInsufficient(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	prev := &ReviewPendingState{
 		Blockers: []ReviewPendingBlocker{
@@ -239,6 +243,7 @@ func TestUpdateReviewPendingEvidenceAppliedAndInsufficient(t *testing.T) {
 }
 
 func TestNormalizeBlockerTextAndLocationAmbiguity(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"  -  BLOCKING:  A.go:10   Falta   X  ": "a.go:10 falta x",
 		"* Blocking: B.go:20":                   "b.go:20",
@@ -271,6 +276,7 @@ func TestNormalizeBlockerTextAndLocationAmbiguity(t *testing.T) {
 }
 
 func TestReviewPendingSummaryAndHelpers(t *testing.T) {
+	t.Parallel()
 	if got := ReviewPendingSummary(nil); got != "" {
 		t.Fatalf("summary nil = %q", got)
 	}

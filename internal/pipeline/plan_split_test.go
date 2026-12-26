@@ -12,6 +12,7 @@ import (
 )
 
 func TestPlanValidatorSplitPausesWithoutRepeatingArchitect(t *testing.T) {
+	t.Parallel()
 	root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: auto\n")
 	task.Title += " validator-splits"
 	p := New(cfg)

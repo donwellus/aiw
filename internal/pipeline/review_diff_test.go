@@ -44,6 +44,7 @@ diff --git a/dir with spaces/file.txt b/dir with spaces/file.txt
 `
 
 func TestParseDiffFiles(t *testing.T) {
+	t.Parallel()
 	files := parseDiffFiles(sampleReviewDiff)
 	if len(files) != 6 {
 		t.Fatalf("arquivos = %d, quer 6: %+v", len(files), files)
@@ -94,6 +95,7 @@ func TestParseDiffFiles(t *testing.T) {
 }
 
 func TestParseDiffFilesUnifiedFallback(t *testing.T) {
+	t.Parallel()
 	patch := `--- a/one.txt
 +++ b/one.txt
 @@ -1 +1 @@
@@ -121,6 +123,7 @@ func TestParseDiffFilesUnifiedFallback(t *testing.T) {
 }
 
 func TestParseDiffFilesAggregatesDuplicatePath(t *testing.T) {
+	t.Parallel()
 	patch := `diff --git a/dup.txt b/dup.txt
 --- a/dup.txt
 +++ b/dup.txt
@@ -144,6 +147,7 @@ diff --git a/dup.txt b/dup.txt
 }
 
 func TestFormatDiffIndexOrdersByPath(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{
 		{Path: "z.go", Added: 2, Removed: 1},
 		{Path: "a/p.png", Binary: true, Bytes: 10},
@@ -167,6 +171,7 @@ func TestFormatDiffIndexOrdersByPath(t *testing.T) {
 }
 
 func TestPartitionReviewPartsDeterministic(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{
 		{Path: "b/c.txt", Bytes: 100},
 		{Path: "a/z.go", Bytes: 25},
@@ -248,6 +253,7 @@ func assertValidPartition(t *testing.T, files []diffFile, parts []reviewPart) {
 }
 
 func TestPartitionReviewPartsMergesSmallConsecutiveDirs(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{
 		{Path: "d03/f.go", Bytes: 40},
 		{Path: "d01/f.go", Bytes: 30},
@@ -275,6 +281,7 @@ func TestPartitionReviewPartsMergesSmallConsecutiveDirs(t *testing.T) {
 }
 
 func TestPartitionReviewPartsReferenceThirteenDirs(t *testing.T) {
+	t.Parallel()
 	sizes := []int{13323, 765, 1402, 534, 25960, 19537, 724, 1141, 3998, 2778, 52578, 5560, 2327}
 	var files []diffFile
 	for i, size := range sizes {
@@ -335,6 +342,7 @@ func TestPartitionReviewPartsReferenceThirteenDirs(t *testing.T) {
 }
 
 func TestPartitionReviewPartsSplitsLargeDirAndIsolatesNeighbors(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{
 		{Path: "small.txt", Bytes: 30},
 		{Path: "aa/small.txt", Bytes: 25},
@@ -367,6 +375,7 @@ func TestPartitionReviewPartsSplitsLargeDirAndIsolatesNeighbors(t *testing.T) {
 }
 
 func TestPartitionReviewPartsSingleFileOverLimit(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{
 		{Path: "small.txt", Bytes: 10},
 		{Path: "a/grande.go", Bytes: 150},
@@ -396,6 +405,7 @@ func TestPartitionReviewPartsSingleFileOverLimit(t *testing.T) {
 }
 
 func TestPartitionReviewPartsGroupFitsSinglePart(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{
 		{Path: "a/2.go", Bytes: 20},
 		{Path: "a/1.go", Bytes: 20},
@@ -407,6 +417,7 @@ func TestPartitionReviewPartsGroupFitsSinglePart(t *testing.T) {
 }
 
 func TestPartitionReviewPartsIgnoresDiffSectionOrder(t *testing.T) {
+	t.Parallel()
 	head := "diff --git a/a/x.go b/a/x.go\n--- a/a/x.go\n+++ b/a/x.go\n@@ -1 +1 @@\n-a\n+" + strings.Repeat("x", 120) + "\n"
 	tail := "diff --git a/a/y.go b/a/y.go\n--- a/a/y.go\n+++ b/a/y.go\n@@ -1 +1 @@\n-b\n+" + strings.Repeat("y", 120) + "\n"
 	first := parseDiffFiles(head + tail)
@@ -427,6 +438,7 @@ func TestPartitionReviewPartsIgnoresDiffSectionOrder(t *testing.T) {
 }
 
 func TestRenderCoverageTableValid(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{{Path: "a/1.go"}, {Path: "a/2.go"}, {Path: "b/3.go"}}
 	parts := []reviewPart{
 		{Number: 1, Files: []string{"a/1.go", "a/2.go"}},
@@ -443,6 +455,7 @@ func TestRenderCoverageTableValid(t *testing.T) {
 }
 
 func TestValidateCoverageRejectsInvalid(t *testing.T) {
+	t.Parallel()
 	files := []diffFile{{Path: "a.go"}, {Path: "b.go"}}
 	cases := []struct {
 		name  string
@@ -464,6 +477,7 @@ func TestValidateCoverageRejectsInvalid(t *testing.T) {
 }
 
 func TestRenderCoverageTableEmptyDiff(t *testing.T) {
+	t.Parallel()
 	want := "## Cobertura\n\n| Arquivo | Parte |\n|---|---|\n"
 	for _, files := range [][]diffFile{nil, {}} {
 		got, err := renderCoverageTable(files, nil)

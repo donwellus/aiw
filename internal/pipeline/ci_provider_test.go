@@ -60,6 +60,7 @@ func newResumeRun(root, worktree string) *RunState {
 }
 
 func TestFreshnessTable(t *testing.T) {
+	t.Parallel()
 	p := newResumePipeline(t, t.TempDir(), nil)
 	provider := &githubCIProvider{p: p}
 	cases := []struct {
@@ -133,6 +134,7 @@ func TestFreshnessTable(t *testing.T) {
 }
 
 func TestStatusContextFreshnessNoRun(t *testing.T) {
+	t.Parallel()
 	p := newResumePipeline(t, t.TempDir(), nil)
 	provider := &githubCIProvider{p: p}
 	cases := []struct {
@@ -161,6 +163,7 @@ func TestStatusContextFreshnessNoRun(t *testing.T) {
 }
 
 func TestResumePolicyMatrix(t *testing.T) {
+	t.Parallel()
 	states := []FreshnessState{FreshnessFresh, FreshnessInProgress, FreshnessStale, FreshnessTransient, FreshnessRealFailure}
 	policies := []string{"off", "wait", "rerun", "refresh"}
 	for _, state := range states {
@@ -299,6 +302,7 @@ func TestResumeRefreshOncePerSHA(t *testing.T) {
 }
 
 func TestCIAuditProviderFields(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	p := newResumePipeline(t, root, nil)
 	run := newResumeRun(root, t.TempDir())
@@ -362,6 +366,7 @@ func lastEvent(t *testing.T, root, runID, name string) map[string]any {
 }
 
 func TestLastHeadObservedInitialization(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	p := newResumePipeline(t, root, nil)
 	run := newResumeRun(root, t.TempDir())
@@ -428,6 +433,7 @@ func TestLastHeadExternalReconcile(t *testing.T) {
 }
 
 func TestCIProviderInterfaceFreshness(t *testing.T) {
+	t.Parallel()
 	var _ CIProvider = (*githubCIProvider)(nil)
 	var _ CIProvider = (*stubCIProvider)(nil)
 	p := newResumePipeline(t, t.TempDir(), &stubCIProvider{})
@@ -461,6 +467,7 @@ func TestInitialDeliveryIgnoresResumePolicy(t *testing.T) {
 }
 
 func TestResumeDeliveryAppliesResumePolicy(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	stub.StatusFn = func(context.Context, *RunState) (prStatus, error) {
@@ -498,6 +505,7 @@ func TestResumeDeliveryAppliesResumePolicy(t *testing.T) {
 }
 
 func TestRefreshUnavailablePauses(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stub := &stubCIProvider{}
 	stub.FreshnessFn = func(context.Context, *RunState, prStatus) (FreshnessResult, error) {

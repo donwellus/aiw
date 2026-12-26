@@ -16,6 +16,7 @@ import (
 )
 
 func TestParsePRArtifact(t *testing.T) {
+	t.Parallel()
 	valid := []struct {
 		name  string
 		input string
@@ -81,6 +82,7 @@ func TestParsePRArtifact(t *testing.T) {
 }
 
 func TestPrepareAgentPRBody(t *testing.T) {
+	t.Parallel()
 	makePipeline := func(sourceDriver string) *Pipeline {
 		cfg := &config.Config{Sources: map[string]config.SourceConfig{
 			"github": {Driver: "github"},
@@ -557,6 +559,7 @@ func TestRunPRMetaLocalModeIgnoresAgent(t *testing.T) {
 }
 
 func TestRunPRMetaFixedDoesNotCallEngine(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "github", "github", "123")
 	cfg.Delivery.PRMeta = "fixed"
 	p := New(cfg)
@@ -587,6 +590,7 @@ func TestRunPRMetaFixedDoesNotCallEngine(t *testing.T) {
 }
 
 func TestDeliverPRExistingKeepsHostMetadata(t *testing.T) {
+	t.Parallel()
 	_, cfg, ref, task, _ := setupGitHubPRProject(t, "github", "github", "123")
 	cfg.Delivery.Merge = "manual"
 	cfg.Delivery.PRMeta = "agent"

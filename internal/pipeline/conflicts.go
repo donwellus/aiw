@@ -60,7 +60,11 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 		p.writeWork(run, "conflict-limit.md", "# Conflito de merge bloqueado\n\n"+message+"\n")
 		state.Status = "paused"
 		state.LastError = message
-		p.setDeliveryStatus(run, "conflict")
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status:          DeliveryStatusNeedsDecision,
+			Reason:          truncateReason(message, 120),
+			DecisionBlocker: DecisionBlockerConflict,
+		})
 		p.save(run, p.runDir(run))
 		appendEvent(p.runDir(run), "conflict.limit", map[string]any{"attempts": state.Attempts})
 		p.mirror(run)
@@ -415,7 +419,11 @@ func (p *Pipeline) failConflictNoAbort(run *RunState, state *ConflictState, err 
 func (p *Pipeline) finishConflictFailure(run *RunState, state *ConflictState, err error) (bool, error) {
 	state.Status = "paused"
 	state.LastError = err.Error()
-	p.setDeliveryStatus(run, "conflict")
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:          DeliveryStatusNeedsDecision,
+		Reason:          truncateReason("conflito de merge: "+err.Error(), 120),
+		DecisionBlocker: DecisionBlockerConflict,
+	})
 	p.save(run, p.runDir(run))
 	appendEvent(p.runDir(run), "conflict.failed", map[string]any{"attempt": state.Attempts, "error": err.Error()})
 	p.mirror(run)

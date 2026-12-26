@@ -13,9 +13,10 @@ import (
 )
 
 type Entry struct {
-	Run          *pipeline.RunState
-	Current      bool
-	SupersededBy string
+	Run           *pipeline.RunState
+	Current       bool
+	SupersededBy  string
+	DeliveryState *pipeline.DeliveryStateView
 }
 
 func Load(cfg *config.Config) ([]*pipeline.RunState, error) {
@@ -89,7 +90,7 @@ func Annotate(cfg *config.Config, store *state.Store, runs []*pipeline.RunState)
 				currentID = latestRun.ID
 			}
 		}
-		entry := Entry{Run: run, Current: run.ID == currentID}
+		entry := Entry{Run: run, Current: run.ID == currentID, DeliveryState: pipeline.DeriveDeliveryStateView(run)}
 		if !entry.Current && currentID != "" {
 			entry.SupersededBy = currentID
 		}

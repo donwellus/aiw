@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseValidatorDecisionSplit(t *testing.T) {
+	t.Parallel()
 	text := `DECISION: SPLIT
 ESTIMATE: 1800
 BLOCKING: estimativa de 1800 linhas excede o limite de 1000
@@ -38,6 +39,7 @@ PART P2: Integração
 }
 
 func TestParseValidatorDecisionSplitToleranceAndDependencies(t *testing.T) {
+	t.Parallel()
 	text := `- decision: split
 - estimate: 900
 * blocking: estimativa acima do limite
@@ -73,6 +75,7 @@ part p2: Segunda
 }
 
 func TestParseValidatorDecisionSplitInvalidProposal(t *testing.T) {
+	t.Parallel()
 	t.Run("sem seção split", func(t *testing.T) {
 		decision := parseValidatorDecision("DECISION: SPLIT\nBLOCKING: grande demais\n")
 		if decision.Kind != validatorSplit {
@@ -106,6 +109,7 @@ func TestParseValidatorDecisionSplitInvalidProposal(t *testing.T) {
 }
 
 func TestParseValidatorDecisionRegression(t *testing.T) {
+	t.Parallel()
 	t.Run("approved", func(t *testing.T) {
 		decision := parseValidatorDecision("DECISION: APPROVED\n")
 		if decision.Kind != validatorApproved || len(decision.Blockers) != 0 {

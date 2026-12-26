@@ -203,6 +203,7 @@ func eachPauseKind(t *testing.T, test func(t *testing.T, kind string)) {
 }
 
 func TestCallEnginePausedBeforeCall(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []int{0, 1} {
 		t.Run(fmt.Sprintf("max_concurrency %d", limit), func(t *testing.T) {
 			eachPauseKind(t, func(t *testing.T, kind string) {
@@ -261,6 +262,7 @@ func (c *queueContext) Done() <-chan struct{} {
 }
 
 func TestCallEnginePauseWhileWaitingSlot(t *testing.T) {
+	t.Parallel()
 	eachPauseKind(t, func(t *testing.T, kind string) {
 		f := newGateFixture(t, 1)
 		release := f.holdSlot(t)
@@ -285,6 +287,7 @@ func TestCallEnginePauseWhileWaitingSlot(t *testing.T) {
 }
 
 func TestCallEnginePauseReleasesSlot(t *testing.T) {
+	t.Parallel()
 	eachPauseKind(t, func(t *testing.T, kind string) {
 		f := newGateFixture(t, 1)
 		release := f.holdSlot(t)
@@ -304,6 +307,7 @@ func TestCallEnginePauseReleasesSlot(t *testing.T) {
 }
 
 func TestPauseSourcesDefaultToGlobalOnly(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, 1)
 	newPauseSwitch(t, "run", f.p.Cfg, f.run.ID).on()
 	newPauseSwitch(t, "drain-file", f.p.Cfg, f.run.ID).on()
@@ -318,6 +322,7 @@ func TestPauseSourcesDefaultToGlobalOnly(t *testing.T) {
 }
 
 func TestPausePrecedence(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		budget float64
@@ -381,6 +386,7 @@ func (c *midCheckContext) Err() error {
 }
 
 func TestStopRequestedCancelDuringCheckBeatsPause(t *testing.T) {
+	t.Parallel()
 	eachPauseKind(t, func(t *testing.T, kind string) {
 		f := newGateFixture(t, 0)
 		sw := newPauseSwitch(t, kind, f.p.Cfg, f.run.ID)
@@ -401,6 +407,7 @@ func TestStopRequestedCancelDuringCheckBeatsPause(t *testing.T) {
 }
 
 func TestPauseBeatsBudget(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, 0)
 	f.run.Usage.CostUSD = 2
 	sw := newPauseSwitch(t, "run", f.p.Cfg, f.run.ID)
@@ -415,6 +422,7 @@ func TestPauseBeatsBudget(t *testing.T) {
 }
 
 func TestPauseIsPerRun(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, 1)
 	other := newGateRun(t, f.p.Cfg, "run-other")
 	release := f.holdSlot(t)
@@ -440,6 +448,7 @@ func TestPauseIsPerRun(t *testing.T) {
 }
 
 func TestPauseDuringCallKeepsOutputAndCost(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, 1)
 	bin := writeFakeOpencode(t,
 		`{"type":"text","part":{"type":"text","text":"resposta"}}`,

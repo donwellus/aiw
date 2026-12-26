@@ -6,6 +6,7 @@ import (
 )
 
 func TestNormalizeCommitSubject(t *testing.T) {
+	t.Parallel()
 	valid := []struct {
 		name string
 		raw  string
@@ -54,6 +55,7 @@ func TestNormalizeCommitSubject(t *testing.T) {
 }
 
 func TestHasAIWPrefix(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"aiw: x", "AIW: x", "  Aiw: x  "} {
 		if !hasAIWPrefix(value) {
 			t.Fatalf("%q deveria ter prefixo aiw:", value)

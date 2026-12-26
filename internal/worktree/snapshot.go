@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ type Snapshot struct {
 	index     []byte
 	indexTime time.Time
 	ignored   []string
-	modes     map[string]os.FileMode
+	modes     map[string]fs.FileMode
 }
 
 // Snapshot registra o estado atual sem alterar índice, HEAD nem arquivos.
@@ -52,10 +53,60 @@ func (w *Worktree) Snapshot(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.modes, err = treeFileModes(ctx, w.Path, s.tree); err != nil {
+	if s.modes, err = snapshotFileModes(ctx, w.Path, s.tree); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// snapshotFileModes registra as permissões exatas dos arquivos cobertos pelo
+// snapshot: o checkout do git só preserva o bit executável e aplica o umask
+// corrente ao recriar arquivos.
+func snapshotFileModes(ctx context.Context, dir, tree string) (map[string]fs.FileMode, error) {
+	out, err := git(ctx, dir, "ls-tree", "-r", "-z", "--name-only", tree)
+	if err != nil {
+		return nil, err
+	}
+	modes := map[string]fs.FileMode{}
+	for _, name := range strings.Split(out, "\x00") {
+		if name == "" {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			// Falha ao inspecionar um caminho não deve quebrar o snapshot: o
+			// conteúdo continua protegido pelo restante do mecanismo.
+			continue
+		}
+		if info.Mode().IsRegular() {
+			modes[name] = info.Mode().Perm()
+		}
+	}
+	return modes, nil
+}
+
+func restoreFileModes(dir string, modes map[string]fs.FileMode) error {
+	for name, mode := range modes {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		info, err := os.Lstat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		// Chmod segue symlinks; só ajusta permissões de arquivos regulares.
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if info.Mode().Perm() == mode {
+			continue
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ContentTree devolve a árvore git do conteúdo atual do worktree, excluindo
@@ -145,9 +196,6 @@ func (w *Worktree) RestoreSnapshot(ctx context.Context, s *Snapshot) error {
 		}
 	}
 
-	if err := applyFileModes(w.Path, s.modes); err != nil {
-		return err
-	}
 	indexPath, err := w.indexPath(ctx)
 	if err != nil {
 		return err
@@ -159,6 +207,9 @@ func (w *Worktree) RestoreSnapshot(ctx context.Context, s *Snapshot) error {
 		if err := alignSubmodule(ctx, w.Path, path, sha, path); err != nil {
 			return err
 		}
+	}
+	if err := restoreFileModes(w.Path, s.modes); err != nil {
+		return err
 	}
 
 	if head, err = w.Head(ctx); err != nil {
@@ -173,64 +224,6 @@ func (w *Worktree) RestoreSnapshot(ctx context.Context, s *Snapshot) error {
 		}
 		return nil
 	})
-}
-
-// treeFileModes lê as permissões reais dos arquivos regulares da árvore antes
-// da rodada, para que RestoreSnapshot as preserve independente do umask.
-func treeFileModes(ctx context.Context, dir, tree string) (map[string]os.FileMode, error) {
-	out, err := git(ctx, dir, "ls-tree", "-r", "-z", tree)
-	if err != nil {
-		return nil, err
-	}
-	modes := map[string]os.FileMode{}
-	for _, entry := range strings.Split(out, "\x00") {
-		if entry == "" {
-			continue
-		}
-		meta, entryPath, ok := strings.Cut(entry, "\t")
-		if !ok {
-			continue
-		}
-		fields := strings.Fields(meta)
-		if len(fields) < 2 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
-			continue
-		}
-		full := filepath.Join(dir, filepath.FromSlash(entryPath))
-		info, err := os.Lstat(full)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, err
-		}
-		if info.Mode().IsRegular() {
-			modes[entryPath] = info.Mode().Perm()
-		}
-	}
-	return modes, nil
-}
-
-// applyFileModes devolve às permissões originais os arquivos regulares
-// restaurados pelo git; arquivos cujo conteúdo/estado não mudou também têm o
-// modo conferido, sem alterar o conteúdo.
-func applyFileModes(dir string, modes map[string]os.FileMode) error {
-	for entryPath, mode := range modes {
-		full := filepath.Join(dir, filepath.FromSlash(entryPath))
-		info, err := os.Lstat(full)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return err
-		}
-		if !info.Mode().IsRegular() || info.Mode().Perm() == mode {
-			continue
-		}
-		if err := os.Chmod(full, mode); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ignoredPaths lista o que o git ignora agora. Uma pasta só aparece inteira se

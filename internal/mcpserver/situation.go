@@ -71,6 +71,7 @@ type situationTask struct {
 	Status                   string                                 `json:"status"`
 	Stage                    string                                 `json:"stage,omitempty"`
 	Delivery                 string                                 `json:"delivery,omitempty"`
+	DeliveryState            *pipeline.DeliveryStateView            `json:"delivery_state,omitempty"`
 	ReviewProgress           *pipeline.ReviewProgressState          `json:"review_progress,omitempty"`
 	ReviewPending            *pipeline.ReviewPendingState           `json:"review_pending,omitempty"`
 	BaseSync                 *pipeline.BaseSyncState                `json:"base_sync,omitempty"`
@@ -320,6 +321,7 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		Status:             task.Status,
 		Stage:              task.Stage,
 		Delivery:           task.Delivery,
+		DeliveryState:      task.DeliveryState,
 		BaseSync:           task.BaseSync,
 		ExternalSync:       cloneExternalSync(task.ExternalSync),
 		BaseUpdate:         task.BaseUpdate,
@@ -344,6 +346,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 	}
 	if task.RunID != "" {
 		if run, err := pipeline.LoadRun(s.cfg, task.RunID); err == nil {
+			if view := pipeline.DeriveDeliveryStateView(run); view != nil {
+				result.DeliveryState = view
+			}
 			result.Gate = escalatedGate(run)
 			if run.ExternalReview != nil {
 				if len(run.ExternalReview.PendingDecision) > 0 {
@@ -394,6 +399,9 @@ func (s *Server) situationTask(task report.Task) situationTask {
 			if strings.TrimSpace(result.BaseBranch) == "" {
 				result.BaseBranch = run.BaseBranch
 			}
+			if result.DeliveryState != nil && result.DeliveryState.WorktreeInUse {
+				result.Reason = firstNonEmpty(result.DeliveryState.WorktreeReason, result.DeliveryState.Reason, result.Reason)
+			}
 			if result.Reason == "" && run.Status == "paused" {
 				result.Reason = pausedReason(s.cfg, run)
 			}
@@ -423,7 +431,11 @@ func (s *Server) situationTask(task report.Task) situationTask {
 		}
 	}
 	if task.Status == "paused" && result.Reason == "" {
-		result.Reason = "pausada"
+		if result.DeliveryState != nil && result.DeliveryState.WorktreeInUse {
+			result.Reason = firstNonEmpty(result.DeliveryState.WorktreeReason, result.DeliveryState.Reason, "aiw trabalhando no worktree")
+		} else {
+			result.Reason = "pausada"
+		}
 	}
 	return result
 }

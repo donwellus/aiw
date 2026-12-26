@@ -809,7 +809,7 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
-  poll (`manual_review`/`pr_review`) ou preparando resume automático no `auto`.
+  poll (`awaiting_review`/`ready_to_merge`/`needs_decision`/`waiting_ci` ou `pr_review`) ou preparando resume automático no `auto`.
   Runs pausadas fora desses estados seguem a reconciliação de PR mergeado do
   ciclo de delivery, que conclui pelo caminho terminal apenas se o host já
   tiver mergeado.
@@ -912,7 +912,7 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   a resposta traz `transient=true` e `retry_after_seconds`; não insista em loop
   no coordinator.
 - `clean_apply` também exige `confirm=true` no MCP.
-- `manual_review` e `pr_review` exigem `aiw_diff` antes de `aiw_merge`. `push_failed` não é
+- `awaiting_review`, `ready_to_merge`, `needs_decision`, `waiting_ci`, `manual_review` (local) e `pr_review` exigem `aiw_diff` antes de `aiw_merge`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
 - A entrega é decidida pelo **modo persistido na run** (`delivery_mode`,
   resolvido de `delivery.mode` + codebase/provider): `pr` abre PR no GitHub,
@@ -922,11 +922,13 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `push_failed` mantém a task fora de done e pode ser tentado novamente.
 - `delivery.merge: manual` não faz merge: o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga) para processar feedback
-  externo e CI, mantendo a task em `manual_review`; o merge continua humano no
-  host. `resume` força uma passagem imediata e `aiw_merge` só reconcilia PR já
+  externo e CI, conduzindo o ciclo (`awaiting_review`, `fixing`, `answering`,
+  `waiting_ci`, `remediating`, `syncing`, `resolving_conflict`, `needs_decision`,
+  `ready_to_merge`); o merge continua humano no host. `resume` força uma passagem imediata pelo mesmo contrato (`allRegistered`) e `aiw_merge` só reconcilia PR já
   `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`). Feedback
-  em `pending_decision` não é reanalisado pela passagem nem por `resume`/`aiw_merge`;
-  a decisão humana é registrada pelo fluxo `review-decision-preview`/`review-decision`.
+  em `pending_decision` não é reanalisado pela passagem periódica nem por
+  `resume`/`aiw_merge`; a decisão humana é registrada pelo fluxo
+  `review-decision-preview`/`review-decision`.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
   fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
   cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
@@ -967,9 +969,21 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `delivery_next_poll_at` em `aiw_situation`/`aiw_status` mostra a próxima
   passagem em `manual` e `delegated`; `aiw:hold` e `PAUSE` da run impedem a
   passagem periódica e a reconciliação de PR mergeado.
+- `delivery_state` (`status`, `owner`, `round`, `review_origin`, `started_at`,
+  `reason`, `worktree_in_use`, `worktree_reason`) aparece em `run_show`,
+  `runs`, `status`, `report`, `situation` e `aiw status`. Responsáveis:
+  `awaiting_review`/`pr_review`→`reviewer`; `fixing`/`answering`/`remediating`/
+  `syncing`/`resolving_conflict`/`merging`→`aiw` (worktree em uso);
+  `waiting_ci`/`auto_merge_enabled`→`ci`; `needs_decision`/`ready_to_merge`→
+  `human`. Em `needs_decision`, sem feedback novo a passagem periódica mantém o
+  estado/motivo e retorna `result=needs_decision` sem chamar engine; feedback
+  novo reentra o ciclo automaticamente, e itens removidos/resolvidos do PR
+  permitem reclassificar. Em `ready_to_merge` (manual), feedback novo volta ao
+  ciclo com nova rodada. Estado ativo órfão (sem operação/lease vivo) é
+  recuperado para `awaiting_review`/`pr_review` sem tocar no worktree.
 - PR já mergeado em run `paused` com PR conhecido fora dos estados da passagem
-  periódica (ex.: `waiting_ci`, `conflict`, `remediating`, `merging`, `open`,
-  vazio ou status de modo incompatível) é reconciliado automaticamente pelo
+  periódica (ex.: `paused`, `conflict`, `open`, vazio, `merged` sem `PRMerged`
+  ou status de modo incompatível) é reconciliado automaticamente pelo
   daemon no ciclo de `delivery.poll_interval` (incluindo o tick imediato de
   startup/restart), sem `aiw_resume`: a varredura consulta apenas o estado do
   PR e só conclui quando `state == MERGED` (caminho terminal

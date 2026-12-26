@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/donwellus/aiw/internal/config"
 	"github.com/donwellus/aiw/internal/jsonfile"
+	"github.com/donwellus/aiw/internal/process"
 )
 
 // ErrInvalidRunID é retornado quando um run_id inseguro é usado para compor o
@@ -225,4 +227,61 @@ func leaseKey(operation *Operation) string {
 		return ""
 	}
 	return operation.RunID
+}
+
+// inspectLease informa se o arquivo de lease existe e se está vivo (não
+// expirado e, quando há PID no metadata, com processo vivo).
+func (l *runLeases) inspectLease(runID string, now time.Time) (exists bool, live bool) {
+	if l == nil {
+		return false, false
+	}
+	path, err := l.path(runID)
+	if err != nil {
+		return false, false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, false
+	}
+	exists = true
+	if now.IsZero() {
+		now = l.clock()
+	}
+	if now.Sub(info.ModTime()) > l.ttl {
+		return exists, false
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var meta leaseMetadata
+		if json.Unmarshal(data, &meta) == nil && meta.PID > 0 && !process.Alive(meta.PID) {
+			return exists, false
+		}
+	}
+	return exists, true
+}
+
+// LeaseLive informa se há lease válido para a run.
+func (s *OperationStore) LeaseLive(runID string, now time.Time) bool {
+	if s == nil || s.leases == nil {
+		return false
+	}
+	_, live := s.leases.inspectLease(runID, now)
+	return live
+}
+
+// FailOrphanOperation marca uma operação remanescente de processo encerrado
+// como falha/interrompida e libera o lease.
+func (s *OperationStore) FailOrphanOperation(id, reason string) error {
+	operation, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if operation.Status != StatusQueued && operation.Status != StatusRunning {
+		return nil
+	}
+	if reason == "" {
+		reason = "operação interrompida (processo encerrado)"
+	}
+	result := map[string]any{"interrupted": true, "orphan": true}
+	return s.Finish(id, StatusFailed, result, reason)
 }

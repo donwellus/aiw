@@ -124,6 +124,7 @@ func partPrompt(t *testing.T, dir, target string) string {
 }
 
 func TestRunReviewDifferenceSinglePassReceivesEvidence(t *testing.T) {
+	t.Parallel()
 	p, _, run, state := reviewResumeFixture(t, "run-diff-single-evidence", 100000, 2, differenceEvidenceReviewerTail, "")
 	writeTestFile(t, filepath.Join(run.Worktree, "file.txt"), "um\n")
 	if _, err := callRunReview(t, p, run, "", 0); err != nil {
@@ -165,6 +166,7 @@ func TestRunReviewDifferenceSinglePassReceivesEvidence(t *testing.T) {
 }
 
 func TestRunReviewDifferenceByPartsEvidenceCheckpointsAndApplication(t *testing.T) {
+	t.Parallel()
 	const limit = 260
 	p, cfg, run, state := reviewResumeFixture(t, "run-diff-parts-evidence", limit, 2, differenceEvidenceReviewerTail, "")
 	writeThreePartWorktreeFiles(t, run)
@@ -315,6 +317,7 @@ func TestRunReviewDifferenceByPartsEvidenceCheckpointsAndApplication(t *testing.
 }
 
 func TestRunReviewDifferenceStaleEvidenceForcesMissOnlyAffectedPart(t *testing.T) {
+	t.Parallel()
 	const limit = 260
 	p, cfg, run, state := reviewResumeFixture(t, "run-diff-parts-stale", limit, 2, differenceEvidenceReviewerTail, "")
 	writeThreePartWorktreeFiles(t, run)
@@ -397,6 +400,7 @@ func TestRunReviewDifferenceStaleEvidenceForcesMissOnlyAffectedPart(t *testing.T
 }
 
 func TestReviewEvidenceForPartSelection(t *testing.T) {
+	t.Parallel()
 	record := ReviewEvidenceRecord{ID: "ev-1", BlockerIDs: []string{"b1"}, Content: "x"}
 	base := map[string]ReviewPendingBlocker{
 		"b1": {ID: "b1", Status: ReviewBlockerStatusEvidenceRecorded},

@@ -51,6 +51,7 @@ func newCallEnginePipeline(t *testing.T, root, bin string, pricing map[string]co
 }
 
 func TestEngineCallRecordsEffectiveModel(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	bin := writeFakeOpencode(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0,"tokens":{"input":100,"output":50}}}`)
@@ -103,6 +104,7 @@ func TestEngineCallRecordsEffectiveModel(t *testing.T) {
 }
 
 func TestEngineCallRecordsConfiguredModel(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	bin := writeFakeOpencode(t, `{"type":"text","text":"ok"}`)
@@ -128,6 +130,7 @@ func TestEngineCallRecordsConfiguredModel(t *testing.T) {
 }
 
 func TestEngineCallWithoutModel(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	bin := writeFakeOpencode(t, `{"type":"text","text":"ok"}`)
@@ -158,6 +161,7 @@ func TestEngineCallWithoutModel(t *testing.T) {
 }
 
 func TestEngineCallBudgetAfterAccumulatedCost(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	bin := writeFakeOpencode(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0.001,"tokens":{"input":10,"output":5}}}`)
@@ -186,6 +190,7 @@ func TestEngineCallBudgetAfterAccumulatedCost(t *testing.T) {
 }
 
 func TestEngineCallBudgetZeroDoesNotLimit(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	bin := writeFakeOpencode(t, `{"type":"step_finish","part":{"type":"step-finish","cost":0.001,"tokens":{"input":10,"output":5}}}`)

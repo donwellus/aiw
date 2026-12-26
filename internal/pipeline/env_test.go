@@ -220,6 +220,7 @@ func TestEnvFilePropagatesToEngineRequest(t *testing.T) {
 }
 
 func TestEnvFileFailurePausesNewRunWithoutEngineOrTests(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		content string
@@ -349,6 +350,7 @@ func TestEnvFileResumeRereadsAndFailureDoesNotConsumeProgress(t *testing.T) {
 }
 
 func TestEnvFileSnapshotHeldDuringExecutionAndReloadedNext(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeEnvFileForTest(t, root, "ARQ_TESTE=antigo\n")
 	cfg := &config.Config{
@@ -466,6 +468,7 @@ func TestEnvFileSyncBranchPropagationAndFailure(t *testing.T) {
 }
 
 func TestEnvFileMergeLocalAndMergeRunFailure(t *testing.T) {
+	t.Parallel()
 	for _, op := range []string{"merge_run", "merge_local"} {
 		t.Run(op, func(t *testing.T) {
 			root, cfg, ref, task := setupProject(t, "    spec: false\n    plan: false\n")
@@ -502,6 +505,7 @@ func TestEnvFileMergeLocalAndMergeRunFailure(t *testing.T) {
 }
 
 func TestEnvFilePollDeliveryFailure(t *testing.T) {
+	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-env-poll")
 	f.cfg.EnvFile = ".aiw/env"
 	before := f.reload(t)

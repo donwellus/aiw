@@ -139,6 +139,7 @@ printf 'FIXED: ajuste %s\n' "$(basename "$target")" > "$target"
 `
 
 func TestReviewResumeReusesCompletedPartsAndMatchesBaseline(t *testing.T) {
+	t.Parallel()
 	baseline, _, baselineRun, baselineState := reviewResumeFixture(t, "run-review-resume-baseline", 260, 2, partReviewerTail("", true), writeCorrectionTargetTail)
 	writeThreePartWorktreeFiles(t, baselineRun)
 	if err := runReviewLoopOnce(t, baseline, baselineRun, baselineRun.stage("review")); err != nil {
@@ -221,6 +222,7 @@ func TestReviewResumeReusesCompletedPartsAndMatchesBaseline(t *testing.T) {
 }
 
 func TestReviewResumeInvalidatesWhenDiffChanges(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := reviewResumeFixture(t, "run-review-resume-diff-changed", 260, 2, approvePartReviewerTail("review-part-3.md"), "")
 	writeThreePartWorktreeFiles(t, run)
 	if err := runReviewLoopOnce(t, p, run, run.stage("review")); err == nil {
@@ -268,6 +270,7 @@ func scenario3Files(t *testing.T, run *RunState) {
 }
 
 func TestReviewResumeDifferentDivisionReusesOnlyMatchingParts(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := reviewResumeFixture(t, "run-review-resume-division", 260, 2, approvePartReviewerTail("review-part-2.md"), "")
 	scenario3Files(t, run)
 	diff, err := p.snapshotDiff(run)
@@ -333,6 +336,7 @@ func TestReviewResumeDifferentDivisionReusesOnlyMatchingParts(t *testing.T) {
 }
 
 func TestReviewResumeRoundTwoHonorsMaxReviewRounds(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'call\n' >> "$dir/calls-review.md"
 if printf '%s\n' "$1" | grep -q 'correction-round-2.md'; then
@@ -399,6 +403,7 @@ printf 'BLOCKING: file.txt: bloqueio r0\n' > "$target"
 }
 
 func TestReviewResumeInterruptedCorrectionSameRound(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'call\n' >> "$dir/calls-review.md"
 if printf '%s\n' "$1" | grep -q 'correction-round-1.md'; then
@@ -480,6 +485,7 @@ printf 'FIXED: corrigido %s\n' "$(basename "$target")" > "$target"
 }
 
 func TestReviewResumeInterruptedTestsSameRound(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'call\n' >> "$dir/calls-review.md"
 if printf '%s\n' "$1" | grep -q 'correction-round-1.md'; then
@@ -556,6 +562,7 @@ exit 0
 }
 
 func TestResumeGatedReviewStageRunsReviewLoop(t *testing.T) {
+	t.Parallel()
 	reviewTail := `target=$(printf '%s\n' "$1" | sed -n 's/^.*Grave a revisão em: //p' | head -n 1)
 printf 'APROVADO\n' > "$target"
 `
@@ -593,6 +600,7 @@ printf 'APROVADO\n' > "$target"
 }
 
 func TestReviewResumeAfterRefineResetStartsAtRoundZero(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, state := reviewResumeFixture(t, "run-review-resume-refine", 260, 2, approvePartReviewerTail("review-part-3.md"), "")
 	writeThreePartWorktreeFiles(t, run)
 	if err := runReviewLoopOnce(t, p, run, run.stage("review")); err == nil {

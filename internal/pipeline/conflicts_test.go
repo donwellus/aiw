@@ -52,6 +52,7 @@ func (f *branchSyncFixture) resolveDeliveryConflict(t *testing.T) (bool, error) 
 }
 
 func TestResolveMergeConflictSimpleConflictPushes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -83,6 +84,7 @@ func TestResolveMergeConflictSimpleConflictPushes(t *testing.T) {
 }
 
 func TestResolveMergeConflictCommitsResolverChangesInNonConflictFile(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -129,6 +131,7 @@ func TestResolveMergeConflictCommitsResolverChangesInNonConflictFile(t *testing.
 }
 
 func TestResolveMergeConflictRestrictedRefspecUsesRemoteHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -178,6 +181,7 @@ func TestResolveMergeConflictRestrictedRefspecUsesRemoteHead(t *testing.T) {
 }
 
 func TestResolveMergeConflictDirtyTreeBlocksPush(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newBranchSyncFixture(t, func(repo string) {
 		writeBranchSyncFile(t, filepath.Join(repo, "conflict.txt"), "base\n")
@@ -210,7 +214,7 @@ func TestResolveMergeConflictDirtyTreeBlocksPush(t *testing.T) {
 	if reloaded.Conflict == nil || reloaded.Conflict.Status != "paused" {
 		t.Fatalf("Conflict = %+v", reloaded.Conflict)
 	}
-	if reloaded.Delivery == nil || reloaded.Delivery.Status != "conflict" {
+	if reloaded.Delivery == nil || reloaded.Delivery.Status != DeliveryStatusNeedsDecision {
 		t.Fatalf("Delivery = %+v", reloaded.Delivery)
 	}
 	if reloaded.Conflict.LastError == "" || !strings.Contains(reloaded.Conflict.LastError, "dirty.txt") {

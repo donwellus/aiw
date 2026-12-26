@@ -249,6 +249,7 @@ func TestRemediateCIFailurePermanentErrorPauses(t *testing.T) {
 }
 
 func TestCIFixTimeoutPausesWithAudit(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	p := newCIFixPipeline(t, root)
@@ -452,6 +453,7 @@ func TestPauseNonAllowlistedCheckPersistsCILog(t *testing.T) {
 }
 
 func TestPauseAtRoundLimitPersistsCILog(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	url := "https://github.com/o/r/actions/runs/123/job/456"

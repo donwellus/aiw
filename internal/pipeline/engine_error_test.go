@@ -270,6 +270,7 @@ func TestEngineErrorEventAndArtifact(t *testing.T) {
 }
 
 func TestEngineSuccessDoesNotPersistErrorArtifact(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	bin := writePipelineScript(t, `printf '%s\n' '{"type":"text","text":"ok"}'
@@ -301,6 +302,7 @@ func TestEngineSuccessDoesNotPersistErrorArtifact(t *testing.T) {
 }
 
 func TestPersistedCILogHelper(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	worktree := t.TempDir()
 	cfg := &config.Config{Root: root}

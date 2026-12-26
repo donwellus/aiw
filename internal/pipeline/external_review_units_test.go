@@ -18,6 +18,7 @@ import (
 )
 
 func TestPendingExternalFeedbackFiltersBotsByDefault(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{}}
 	run := &RunState{}
 	feedback := []source.PullRequestFeedback{
@@ -37,6 +38,7 @@ func TestPendingExternalFeedbackFiltersBotsByDefault(t *testing.T) {
 }
 
 func TestPendingExternalFeedbackAllowsConfiguredBots(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{
 		ExternalReviewBots: []string{" Review-App ", "dependabot[bot]"},
 	}}}
@@ -63,6 +65,7 @@ func TestPendingExternalFeedbackAllowsConfiguredBots(t *testing.T) {
 }
 
 func TestPendingExternalFeedbackBotOnlyDoesNotStartRound(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{}}
 	run := &RunState{ID: "run-bot-only", Worktree: t.TempDir()}
 	reviewer := &fakeReviewer{}
@@ -91,6 +94,7 @@ func TestPendingExternalFeedbackBotOnlyDoesNotStartRound(t *testing.T) {
 }
 
 func TestReplyExternalReviewPublishesFixedAndDefendedInThread(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -126,6 +130,7 @@ func TestReplyExternalReviewPublishesFixedAndDefendedInThread(t *testing.T) {
 }
 
 func TestReplyExternalReviewAggregatesOnlyPublishableThreadless(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -169,6 +174,7 @@ func TestReplyExternalReviewAggregatesOnlyPublishableThreadless(t *testing.T) {
 }
 
 func TestReplyExternalReviewDoesNotFallbackToGlobalReply(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -182,6 +188,7 @@ func TestReplyExternalReviewDoesNotFallbackToGlobalReply(t *testing.T) {
 }
 
 func TestReplyExternalReviewWithoutReplyHeaderStartsWithList(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto"}}}
 	reviewer := &fakeReviewer{}
 	p.replyExternalReview(context.Background(), reviewer, source.PullRequest{}, []source.PullRequestFeedback{
@@ -202,6 +209,7 @@ func TestReplyExternalReviewWithoutReplyHeaderStartsWithList(t *testing.T) {
 }
 
 func TestReplyExternalReviewTreatsWhitespaceThreadAsTopLevel(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -223,6 +231,7 @@ func TestReplyExternalReviewTreatsWhitespaceThreadAsTopLevel(t *testing.T) {
 }
 
 func TestReplyExternalReviewNeverDoesNotPublish(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "never"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -239,6 +248,7 @@ func TestReplyExternalReviewNeverDoesNotPublish(t *testing.T) {
 }
 
 func TestReplyExternalReviewConflictDoesNotPublish(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto_unless_conflict"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -252,6 +262,7 @@ func TestReplyExternalReviewConflictDoesNotPublish(t *testing.T) {
 }
 
 func TestReplyExternalReviewConflictPublishesGlobalMessage(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{ExternalReply: "auto"}}}
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{
@@ -275,6 +286,7 @@ func TestReplyExternalReviewConflictPublishesGlobalMessage(t *testing.T) {
 }
 
 func TestReplyExternalReviewRepliesAllowlistedBot(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{Delivery: config.DeliveryConfig{
 		ExternalReply:      "auto",
 		ExternalReviewBots: []string{"review-app"},
@@ -303,6 +315,7 @@ func TestReplyExternalReviewRepliesAllowlistedBot(t *testing.T) {
 }
 
 func TestParseExternalVerdictCommit(t *testing.T) {
+	t.Parallel()
 	verdict := parseExternalVerdict(strings.Join([]string{
 		"DECISION: FIXED",
 		"commit: fix(review): primeiro",
@@ -321,6 +334,7 @@ func TestParseExternalVerdictCommit(t *testing.T) {
 }
 
 func TestExternalCommitSubject(t *testing.T) {
+	t.Parallel()
 	if _, failure := externalCommitSubject(externalVerdict{Decision: "FIXED"}); failure.Reason != "missing" {
 		t.Fatalf("failure = %+v; esperado missing", failure)
 	}
@@ -333,6 +347,7 @@ func TestExternalCommitSubject(t *testing.T) {
 }
 
 func TestParseExternalVerdictItemOutcomes(t *testing.T) {
+	t.Parallel()
 	text := strings.Join([]string{
 		"decision: fixed",
 		"REPLY: corrigido",
@@ -372,6 +387,7 @@ func TestParseExternalVerdictItemOutcomes(t *testing.T) {
 }
 
 func TestParseExternalVerdictInitializesItemOutcomes(t *testing.T) {
+	t.Parallel()
 	verdict := parseExternalVerdict("DECISION: NO_ACTION\n")
 	if verdict.ItemOutcomes == nil {
 		t.Fatal("ItemOutcomes deveria ser inicializado")
@@ -382,6 +398,7 @@ func TestParseExternalVerdictInitializesItemOutcomes(t *testing.T) {
 }
 
 func TestExternalReviewSkipMarksProcessedSilently(t *testing.T) {
+	t.Parallel()
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-skip", "auto", 0, 3)
 	feedback := []source.PullRequestFeedback{
 		{ID: "thread-comment:C1", ThreadID: "THREAD_1", Kind: "review_thread", Author: "ana", Body: "já corrigido"},
@@ -411,6 +428,7 @@ func TestExternalReviewSkipMarksProcessedSilently(t *testing.T) {
 }
 
 func TestExternalReviewNoActionProcessesOnlyRecognizedOutcomes(t *testing.T) {
+	t.Parallel()
 	p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-selective", "auto", 0, 3)
 	feedback := []source.PullRequestFeedback{
 		{ID: "thread-comment:C1", ThreadID: "THREAD_1", Kind: "review_thread", Author: "ana", Body: "ponto"},
@@ -484,6 +502,7 @@ func assertIDs(t *testing.T, got, want []string) {
 }
 
 func TestExternalReviewConflictRepliesWithAuto(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-conflict-auto", "auto", 0, 3)
 	feedback := externalReviewConflictFeedback()
 	run.ExternalReview.AnalysisSeq = 1
@@ -549,6 +568,7 @@ func TestExternalReviewConflictRepliesWithAuto(t *testing.T) {
 }
 
 func TestExternalReviewConflictReplyPolicy(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"auto_unless_conflict", "never"} {
 		t.Run(policy, func(t *testing.T) {
 			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-conflict-"+policy, policy, 0, 3)
@@ -573,6 +593,7 @@ func TestExternalReviewConflictReplyPolicy(t *testing.T) {
 }
 
 func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-auto", "auto", 2, 2)
 	feedback := externalReviewConflictFeedback()
 	run.ExternalReview.PendingDecision = []string{"thread-comment:C_external", "review:R_changes"}
@@ -622,6 +643,7 @@ func TestExternalReviewLimitRepliesWithAuto(t *testing.T) {
 }
 
 func TestExternalReviewLimitReplyPolicy(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"auto_unless_conflict", "never"} {
 		t.Run(policy, func(t *testing.T) {
 			p, _, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-limit-"+policy, policy, 2, 2)
@@ -650,6 +672,7 @@ func TestExternalReviewLimitReplyPolicy(t *testing.T) {
 }
 
 func TestExternalReviewNoPendingKeepsPendingDecision(t *testing.T) {
+	t.Parallel()
 	p, cfg, run, wt, reviewer, trace := externalReviewHandlerScenario(t, "run-no-pending", "auto_unless_conflict", 1, 3)
 	run.ExternalReview.PendingDecision = []string{"review:old"}
 	if err := SaveRun(cfg, run); err != nil {
@@ -698,6 +721,7 @@ func TestExternalReviewNoPendingKeepsPendingDecision(t *testing.T) {
 }
 
 func TestSetExternalPendingDecisionFiltersSyntheticIDs(t *testing.T) {
+	t.Parallel()
 	p := &Pipeline{Cfg: &config.Config{}}
 	run := &RunState{}
 	p.setExternalPendingDecision(run, []source.PullRequestFeedback{
@@ -807,6 +831,7 @@ func TestRequestExternalReReviewHumansAndBots(t *testing.T) {
 }
 
 func TestRequestExternalReReviewBotWithoutCommandWarns(t *testing.T) {
+	t.Parallel()
 	p, cfg, run := newReReviewTestPipeline(t, nil)
 	reviewer := &fakeReviewer{}
 	feedback := []source.PullRequestFeedback{{ID: "review:R1", Author: "review-app", IsBot: true}}

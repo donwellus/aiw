@@ -131,7 +131,7 @@ func newDaemonDeliveryFixture(t *testing.T, runID string) (*config.Config, *stat
 			Kind:     "pull_request",
 			URL:      "https://github.com/owner/repo/pull/9",
 			Branch:   "aiw/" + runID,
-			Status:   "waiting_ci",
+			Status:   "conflict",
 		},
 		Gates:     map[string]string{"spec": "approved", "plan": "approved"},
 		Artifacts: map[string]string{},
