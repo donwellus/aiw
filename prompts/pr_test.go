@@ -48,6 +48,12 @@ func TestPRPromptContent(t *testing.T) {
 		"256",
 		"aiw:",
 		"ID da run",
+		"{{.SpecPath}}",
+		"{{.PlanPath}}",
+		"{{.DiffPath}}",
+		"{{.TestLogPath}}",
+		"{{.ReviewPath}}",
+		"{{.ImplementPath}}",
 		"{{.PRPath}}",
 		"{{.RunID}}",
 		"{{.Branch}}",
@@ -55,6 +61,82 @@ func TestPRPromptContent(t *testing.T) {
 		if !strings.Contains(sel.Body, fragment) {
 			t.Fatalf("prompt pr sem %q", fragment)
 		}
+	}
+	for _, fragment := range []string{"{{.Diff}}", "{{.TestLog}}"} {
+		if strings.Contains(sel.Body, fragment) {
+			t.Fatalf("prompt pr não deveria conter %q", fragment)
+		}
+	}
+}
+
+func TestPRPromptDoesNotInlineDiffOrTestLog(t *testing.T) {
+	sel, ok := Embedded().Selected("pr")
+	if !ok {
+		t.Fatal("prompt pr ausente")
+	}
+	for _, fragment := range []string{"{{.Diff}}", "{{.TestLog}}"} {
+		if strings.Contains(sel.Body, fragment) {
+			t.Fatalf("prompt pr não deveria conter %q", fragment)
+		}
+	}
+	tmpl, err := template.New("pr").Option("missingkey=zero").Parse(sel.Body)
+	if err != nil {
+		t.Fatalf("parse pr: %v", err)
+	}
+	data := Data{
+		Diff:          "<SENTINELA_DIFF>",
+		TestLog:       "<SENTINELA_LOG>",
+		DiffPath:      "/work/.aiw-run/diff.patch",
+		TestLogPath:   "/work/.aiw-run/test.log",
+		ImplementPath: "/work/.aiw-run/implement.md",
+		ReviewPath:    "/work/.aiw-run/review.md",
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		t.Fatalf("render pr: %v", err)
+	}
+	rendered := buf.String()
+	for _, fragment := range []string{"<SENTINELA_DIFF>", "<SENTINELA_LOG>"} {
+		if strings.Contains(rendered, fragment) {
+			t.Fatalf("prompt pr renderizado não deveria conter %q", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"/work/.aiw-run/diff.patch",
+		"/work/.aiw-run/test.log",
+		"/work/.aiw-run/implement.md",
+		"/work/.aiw-run/review.md",
+	} {
+		if !strings.Contains(rendered, fragment) {
+			t.Fatalf("prompt pr renderizado sem %q", fragment)
+		}
+	}
+}
+
+func TestLoadCustomPRPromptWithLegacyInlineFields(t *testing.T) {
+	dir := t.TempDir()
+	writePrompt(t, dir, "pr.md", "Legado {{.Diff}} {{.TestLog}} {{.PRPath}}\n")
+	set, warnings, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings inesperados: %+v", warnings)
+	}
+	sel, ok := set.Selected("pr")
+	if !ok || sel.Source != SourceCustom {
+		t.Fatalf("pr custom = %+v ok=%v", sel, ok)
+	}
+	tmpl, err := template.New("pr").Option("missingkey=zero").Parse(sel.Body)
+	if err != nil {
+		t.Fatalf("parse pr: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, Data{PRPath: "/work/.aiw-run/pr.md"}); err != nil {
+		t.Fatalf("render pr: %v", err)
+	}
+	if got := buf.String(); !strings.Contains(got, "Legado") || !strings.Contains(got, "/work/.aiw-run/pr.md") {
+		t.Fatalf("render legado = %q", got)
 	}
 }
 
