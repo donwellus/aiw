@@ -1060,6 +1060,20 @@ stages:
   # agent: aiw-research             # nome do agente/perfil de ferramentas
   # mcp: [linear]                   # allowlist de nomes em engines.<engine>.mcp
   # mcp: []                         # restrição explícita a nenhum MCP
+  # Estágios de trabalho sem mcp expõem nenhum MCP (default restrito []).
+  # Substeps opcionais de entrega (somente em stages.deliver):
+  # deliver:
+  #   engine: opencode
+  #   substeps:
+  #     pr:
+  #       model: openai/gpt-5
+  #       agent: aiw-delivery
+  #       mcp: [linear]
+  #     ci-correct:
+  #       mcp: []
+  #     conflict: {}
+  #     external-review: {}
+  #     proportional-review: {model: openai/gpt-5-mini}
 
 telemetry:
   provider: langfuse        # noop | langfuse
@@ -1161,18 +1175,53 @@ Campos `stages.<estágio>.agent` e `stages.<estágio>.mcp`:
   agente configurado explicitamente continua validado e registrado nos
   metadados). Nesses estágios, `mcp` ausente expõe **nenhum** MCP; uma lista
   explícita expõe apenas os nomes autorizados e habilitados.
-- `implement`, `review`, `test`, `deliver`, `correct` e correlatos usam perfil
-  `default`, não recebem agente default e herdam todos os MCPs ativos do engine
-  quando `mcp` está ausente (ou apenas a lista explícita quando configurada).
-- `mcp` ausente e `mcp: []` são distintos: ausente herda o comportamento do
-  perfil; `[]` restringe explicitamente a nenhum MCP. Nomes vazios/duplicados ou
-  inexistentes em `engines.<engine-do-estágio>.mcp` falham no load citando
-  `stages.<estágio>.mcp`; servidor com `enabled: false` continua validado
-  estruturalmente mas não é exposto.
+- `implement`, `test`, `review`, `deliver`, `correct` e correlatos usam perfil
+  `default`, não recebem agente default e, quando `mcp` está ausente, expõem
+  **nenhum** MCP (default restrito `[]`). `mcp: [servidor]` explícito libera
+  somente os servidores listados.
+- `mcp` ausente e `mcp: []` são equivalentes no resultado (nenhum MCP); a lista
+  explícita `mcp: [servidor]` libera apenas os listados e habilitados. Nomes
+  vazios/duplicados ou inexistentes em `engines.<engine-do-estágio>.mcp` falham
+  no load citando `stages.<estágio>.mcp`; servidor com `enabled: false` continua
+  validado estruturalmente mas não é exposto.
 - `agent` é normalizado (trim) e não pode ser vazio nem conter espaços ou
   caracteres de controle; erro cita `stages.<estágio>.agent`.
 - A allowlist apenas restringe servidores já configurados e habilitados; nunca
   cria nem habilita servidor MCP.
+- Não há mudança de compatibilidade nem warning pela adoção do default restrito.
+
+#### Substeps de entrega (`stages.deliver.substeps`)
+
+As chamadas de entrega usam `stages.deliver` (`billingStage`) e aceitam overrides
+opcionais por chamada em `stages.deliver.substeps.<name>`:
+
+- Nomes válidos: `pr`, `ci-correct`, `conflict`, `external-review`,
+  `proportional-review`. Qualquer outro nome não falha o load: gera warning em
+  `Config.Warnings` (exposto em `config_warnings`) citando o nome inválido e os
+  nomes válidos, e não é aplicado em runtime.
+- Campos aceitos: `model`, `agent` e `mcp`. `engine` e `profile` não são aceitos
+  e não mudam por substep (`profile` permanece `default`).
+- Mapeamento do model base (quando o substep não define `model`):
+  `pr` → estágio `deliver`; `ci-correct`/`conflict`/`external-review` → `correct`;
+  `proportional-review` → `review`, com fallback do engine e `--engine`.
+- Precedência de `mcp`: `substeps.<name>.mcp` explícito (inclusive `[]`) >
+  `stages.deliver.mcp` explícito > default restrito `[]`.
+- Precedência de `model`: `substeps.<name>.model` não vazio > model atual do
+  estágio semântico/engine > default do engine.
+- Precedência de `agent`: `substeps.<name>.agent` não vazio > agent atual
+  (`stages.deliver.agent`/default do estágio de billing).
+- Validação/normalização usa paths `stages.deliver.substeps.<name>.model`,
+  `.agent` e `.mcp`; chaves desconhecidas dentro do substep (ex.:
+  `stages.deliver.substeps.pr.bogus`) geram warning com path completo.
+- `mcp` do substep é validado contra `engines.<engine de stages.deliver>.mcp`;
+  se a chamada roda em engine diferente (ex.: `correct`/`review` ou `--engine`),
+  um servidor ausente/desabilitado no engine efetivo é registrado em
+  `mcp_unavailable` sem falhar a run.
+- Não existem chaves top-level `stages.ci-correct`, `stages.conflict`,
+  `stages.external-review` ou `stages.proportional-review`: esses nomes são
+  substeps de `stages.deliver`. `substeps` em outro estágio é ignorado com
+  warning. A edição via `config_apply` não cobre `stages.deliver.substeps.*`
+  nesta versão (configure via YAML).
 
 ### Resiliência de rede (`waiting_network`)
 
@@ -1287,7 +1336,7 @@ engines:
 - `url`, `headers` e `enabled` configuram servidores remotos; `command` (array argv), `cwd` e `environment` configuram servidores locais. `enabled: false` ignora o servidor na renderização (a estrutura continua validada).
 - O `aiw` gera a configuração MCP por engine em `.aiw/mcp/` (diretório `0700`, arquivos `0600`, gitignored), apenas valida/renderiza servidores locais — não inicia o processo, isso fica com o cliente do engine. Headers e variáveis de `environment` não são logados, não entram em erros/eventos/prompts e são redigidos (`<redacted>`) no `configedit`/`config_get`; os valores ficam apenas no arquivo `.aiw/mcp/*.json` com `0600`.
 - Claude Code recebe `--mcp-config <arquivo>` e libera `mcp__<server>` via `allowed_tools`; remoto vira `type: http`, local vira `type: stdio` com `command`/`args`/`env`/`cwd`. opencode recebe `OPENCODE_CONFIG=<arquivo>`; remoto tem `oauth: false`, `codemode: false` e permissão `<server>_*`; local tem `type: local`, `command`, `cwd`, `environment` e a mesma permissão.
-- A renderização é **por chamada** conforme o estágio e a allowlist efetiva (`stages.<estágio>.mcp`). Chamadas sem restrição mantêm os nomes atuais `<engine>-opencode.json`/`<engine>-claude.json` (por exemplo `opencode-opencode.json` quando o engine se chama `opencode`); chamadas restritas usam sufixo hash determinístico da allowlist (`<engine>-opencode-<hash>.json`/`<engine>-claude-<hash>.json`), com escrita atômica, para não contaminar runs/estágios concorrentes. O arquivo apontado por `OPENCODE_CONFIG`/`--mcp-config` contém somente os servidores autorizados e habilitados; permissões `<server>_*`/`mcp__<server>` existem apenas para eles. Lista efetiva vazia gera arquivo próprio sem servidores nem permissões.
+- A renderização é **por chamada** conforme o estágio e a allowlist efetiva (`stages.<estágio>.mcp`; nas chamadas de entrega pode vir de `stages.deliver.substeps.<name>.mcp`). Com o default restrito, estágios de trabalho e chamadas de entrega sem MCP explícito usam allowlist vazia e arquivo próprio sem servidores. Chamadas sem restrição mantêm os nomes atuais `<engine>-opencode.json`/`<engine>-claude.json` (por exemplo `opencode-opencode.json` quando o engine se chama `opencode`); chamadas restritas usam sufixo hash determinístico da allowlist (`<engine>-opencode-<hash>.json`/`<engine>-claude-<hash>.json`), com escrita atômica, para não contaminar runs/estágios concorrentes. O arquivo apontado por `OPENCODE_CONFIG`/`--mcp-config` contém somente os servidores autorizados e habilitados; permissões `<server>_*`/`mcp__<server>` existem apenas para eles. Lista efetiva vazia gera arquivo próprio sem servidores nem permissões.
 - Estágios de pesquisa (`intake`, `requirements`, `architect`) usam o agente read-only `aiw-research` (quando o engine é opencode) e, por padrão, nenhum MCP. O `aiw-research` permite `read`/`glob`/`grep`/`webfetch`/`websearch` e `edit` apenas em `.aiw-run/**`; nega `edit` fora de `.aiw-run/**` (inclusive traversal com `..`), `subagent`, `bash`/`shell` e `aiw_*`. MCPs só ficam disponíveis pelos servidores autorizados na allowlist do estágio; nunca por curinga no agente.
 - opencode recebe `--agent <nome>` quando há agente efetivo (por exemplo `--agent aiw-research`) antes de `extra_args`/prompt; sem agente a flag não é emitida. Claude recebe o filtro de `--mcp-config`/`--allowedTools` por chamada, mas **não** recebe `--agent`; agente/perfil/allowlist continuam registrados em `run.json`/eventos `engine.call` sem segredos.
 - Sem `LINEAR_API_KEY`, o servidor remoto com `Authorization: Bearer ` é ignorado com aviso (não quebra a run); a validação de headers vazios não se aplica a servidores locais.

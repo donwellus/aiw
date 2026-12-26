@@ -685,11 +685,91 @@ func (i IntakeConfig) ScopeModeValue() string {
 	}
 }
 
+// Nomes válidos de substep de entrega em stages.deliver.substeps.<name>,
+// na ordem documentada.
+const (
+	DeliverSubstepPR                 = "pr"
+	DeliverSubstepCICorrect          = "ci-correct"
+	DeliverSubstepConflict           = "conflict"
+	DeliverSubstepExternalReview     = "external-review"
+	DeliverSubstepProportionalReview = "proportional-review"
+)
+
+var deliverSubstepOrder = []string{
+	DeliverSubstepPR,
+	DeliverSubstepCICorrect,
+	DeliverSubstepConflict,
+	DeliverSubstepExternalReview,
+	DeliverSubstepProportionalReview,
+}
+
+// DeliverSubstepNames devolve uma cópia ordenada dos nomes válidos de substep
+// de entrega.
+func DeliverSubstepNames() []string {
+	return append([]string{}, deliverSubstepOrder...)
+}
+
+// IsDeliverSubstep informa se name é um substep válido de stages.deliver.substeps.
+func IsDeliverSubstep(name string) bool {
+	for _, candidate := range deliverSubstepOrder {
+		if name == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+// DeliverSubstepConfig é o override opcional de uma chamada de entrega em
+// stages.deliver.substeps.<name>. engine/profile não são aceitos.
+type DeliverSubstepConfig struct {
+	Model string   `yaml:"model,omitempty"`
+	Agent string   `yaml:"agent,omitempty"`
+	MCP   []string `yaml:"mcp,omitempty"`
+
+	// agentSet distingue agent ausente de agent explicitamente vazio/inválido.
+	// Não é serializado e não participa do walker de chaves desconhecidas.
+	agentSet bool
+}
+
+// UnmarshalYAML preserva a distinção entre agent ausente e agent presente
+// (inclusive vazio) e entre mcp ausente (nil) e mcp: [] (slice não-nil vazia).
+func (s *DeliverSubstepConfig) UnmarshalYAML(node *yaml.Node) error {
+	type rawSubstep struct {
+		Model string   `yaml:"model"`
+		Agent string   `yaml:"agent"`
+		MCP   []string `yaml:"mcp"`
+	}
+	var raw rawSubstep
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	*s = DeliverSubstepConfig{Model: raw.Model, Agent: raw.Agent, MCP: raw.MCP}
+	if node != nil && node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value != "agent" {
+				continue
+			}
+			if node.Content[i+1].Tag != "!!null" {
+				s.agentSet = true
+			}
+		}
+	}
+	return nil
+}
+
+// IsAgentSet informa se o campo agent foi declarado explicitamente no YAML do
+// substep, mesmo que vazio.
+func (s DeliverSubstepConfig) IsAgentSet() bool { return s.agentSet }
+
 type StageConfig struct {
 	Engine string   `yaml:"engine"`
 	Model  string   `yaml:"model"`
 	Agent  string   `yaml:"agent"`
 	MCP    []string `yaml:"mcp"`
+
+	// Substeps é o bloco opcional de overrides das chamadas de entrega.
+	// Somente stages.deliver.substeps tem efeito em runtime.
+	Substeps map[string]DeliverSubstepConfig `yaml:"substeps,omitempty"`
 
 	// agentSet distingue agent ausente de agent explicitamente vazio/inválido.
 	// Não é serializado e não participa do walker de chaves desconhecidas.
@@ -700,16 +780,17 @@ type StageConfig struct {
 // (inclusive vazio) e entre mcp ausente (nil) e mcp: [] (slice não-nil vazia).
 func (s *StageConfig) UnmarshalYAML(node *yaml.Node) error {
 	type rawStage struct {
-		Engine string   `yaml:"engine"`
-		Model  string   `yaml:"model"`
-		Agent  string   `yaml:"agent"`
-		MCP    []string `yaml:"mcp"`
+		Engine   string                          `yaml:"engine"`
+		Model    string                          `yaml:"model"`
+		Agent    string                          `yaml:"agent"`
+		MCP      []string                        `yaml:"mcp"`
+		Substeps map[string]DeliverSubstepConfig `yaml:"substeps"`
 	}
 	var raw rawStage
 	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	*s = StageConfig{Engine: raw.Engine, Model: raw.Model, Agent: raw.Agent, MCP: raw.MCP}
+	*s = StageConfig{Engine: raw.Engine, Model: raw.Model, Agent: raw.Agent, MCP: raw.MCP, Substeps: raw.Substeps}
 	if node != nil && node.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			if node.Content[i].Value != "agent" {
@@ -1340,6 +1421,50 @@ func (c *Config) Validate() error {
 				return err
 			}
 		}
+		if len(sc.Substeps) > 0 {
+			if stage != "deliver" {
+				c.addWarning(fmt.Sprintf("stages.%s.substeps ignorado (substeps só se aplicam a stages.deliver)", stage))
+			} else {
+				substepNames := make([]string, 0, len(sc.Substeps))
+				for name := range sc.Substeps {
+					substepNames = append(substepNames, name)
+				}
+				sort.Strings(substepNames)
+				for _, name := range substepNames {
+					sub := sc.Substeps[name]
+					if !IsDeliverSubstep(name) {
+						c.addWarning(fmt.Sprintf(
+							"stages.deliver.substeps.%s desconhecido (nomes válidos: %s)",
+							name, strings.Join(DeliverSubstepNames(), ", "),
+						))
+						continue
+					}
+					if sub.Agent != "" || sub.agentSet {
+						agent, err := NormalizeStageAgent(sub.Agent)
+						if err != nil {
+							return fmt.Errorf("stages.deliver.substeps.%s.agent: %w", name, err)
+						}
+						sub.Agent = agent
+					}
+					if sub.MCP != nil {
+						normalized, err := NormalizeStageMCP(sub.MCP)
+						if err != nil {
+							return fmt.Errorf("stages.deliver.substeps.%s.mcp: %w", name, err)
+						}
+						sub.MCP = normalized
+						engineName := c.StageEngine("deliver")
+						ec, err := c.EngineConfig(engineName)
+						if err != nil {
+							return fmt.Errorf("stages.deliver.substeps.%s.mcp: %w", name, err)
+						}
+						if err := ValidateMCPListAtPath(fmt.Sprintf("stages.deliver.substeps.%s.mcp", name), engineName, ec, normalized); err != nil {
+							return err
+						}
+					}
+					sc.Substeps[name] = sub
+				}
+			}
+		}
 		c.Stages[stage] = sc
 	}
 	for engineName, ec := range c.Engines {
@@ -1684,37 +1809,94 @@ func (c *Config) StageAgentForEngine(stage, engineName string) string {
 	return ""
 }
 
-// StageMCPAllowlist devolve a allowlist explícita do estágio e se há restrição.
-// Ausente em estágio normal devolve (nil, false) = todos os MCPs ativos;
-// ausente em estágio de pesquisa ou [] explícito devolve lista vazia restrita.
+func sortedMCPNames(values []string) []string {
+	names := make([]string, 0, len(values))
+	for _, name := range values {
+		trimmed := strings.TrimSpace(name)
+		if trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// StageMCPAllowlist devolve a allowlist efetiva de MCP do estágio e se há
+// restrição. Todos os estágios são restritos por padrão: mcp ausente devolve
+// lista vazia restrita (nenhum MCP); mcp explícito restringe aos nomes listados,
+// inclusive mcp: [] (nenhum MCP). Pesquisa (intake/requirements/architect) e
+// external-sync mantêm o mesmo comportamento restrito.
 func (c *Config) StageMCPAllowlist(stage string) ([]string, bool) {
 	if sc, ok := c.Stages[stage]; ok && sc.MCP != nil {
-		names := make([]string, 0, len(sc.MCP))
-		for _, name := range sc.MCP {
-			trimmed := strings.TrimSpace(name)
-			if trimmed != "" {
-				names = append(names, trimmed)
-			}
+		return sortedMCPNames(sc.MCP), true
+	}
+	return []string{}, true
+}
+
+// DeliverSubstep devolve o substep configurado em stages.deliver.substeps.<name>.
+// Nomes fora dos 5 válidos nunca são aplicados.
+func (c *Config) DeliverSubstep(name string) (DeliverSubstepConfig, bool) {
+	if !IsDeliverSubstep(name) {
+		return DeliverSubstepConfig{}, false
+	}
+	sc, ok := c.Stages["deliver"]
+	if !ok || sc.Substeps == nil {
+		return DeliverSubstepConfig{}, false
+	}
+	sub, ok := sc.Substeps[name]
+	return sub, ok
+}
+
+// DeliverMCPAllowlist devolve a allowlist efetiva de uma chamada de entrega:
+// substep.mcp explícito (inclusive []) > stages.deliver.mcp explícito > default
+// restrito []. Sempre retorna restricted=true.
+func (c *Config) DeliverMCPAllowlist(name string) ([]string, bool) {
+	if sub, ok := c.DeliverSubstep(name); ok && sub.MCP != nil {
+		return sortedMCPNames(sub.MCP), true
+	}
+	return c.StageMCPAllowlist("deliver")
+}
+
+// DeliverAgentForEngine devolve o agente efetivo de uma chamada de entrega:
+// substep.agent não vazio > stages.deliver.agent > default do estágio de billing
+// deliver (vazio fora de pesquisa).
+func (c *Config) DeliverAgentForEngine(name, engineName string) string {
+	if sub, ok := c.DeliverSubstep(name); ok {
+		if agent := strings.TrimSpace(sub.Agent); agent != "" {
+			return agent
 		}
-		sort.Strings(names)
-		return names, true
 	}
-	if IsResearchStage(stage) || stage == "external-sync" {
-		return []string{}, true
+	return c.StageAgentForEngine("deliver", engineName)
+}
+
+// DeliverModelOverride devolve o override de model do substep de entrega. Vazio
+// ou ausente significa "sem override" (ok=false).
+func (c *Config) DeliverModelOverride(name string) (string, bool) {
+	sub, ok := c.DeliverSubstep(name)
+	if !ok || sub.Model == "" {
+		return "", false
 	}
-	return nil, false
+	return sub.Model, true
+}
+
+// ValidateMCPListAtPath valida a allowlist normalizada contra os servidores
+// configurados no engine informado usando path como prefixo do erro (ex.:
+// "stages.deliver.substeps.pr.mcp"). Erros citam apenas path e nome do servidor,
+// nunca headers/environment/URL.
+func ValidateMCPListAtPath(path, engineName string, ec EngineConfig, names []string) error {
+	for _, name := range names {
+		if _, ok := ec.MCP[name]; !ok {
+			return fmt.Errorf("%s: servidor %q não configurado em engines.%s.mcp", path, name, engineName)
+		}
+	}
+	return nil
 }
 
 // ValidateStageMCPList valida a allowlist normalizada contra os servidores
 // configurados no engine informado. Erros citam apenas path e nome do servidor,
 // nunca headers/environment/URL.
 func ValidateStageMCPList(stage, engineName string, ec EngineConfig, names []string) error {
-	for _, name := range names {
-		if _, ok := ec.MCP[name]; !ok {
-			return fmt.Errorf("stages.%s.mcp: servidor %q não configurado em engines.%s.mcp", stage, name, engineName)
-		}
-	}
-	return nil
+	return ValidateMCPListAtPath(fmt.Sprintf("stages.%s.mcp", stage), engineName, ec, names)
 }
 
 func (c *Config) StageEngine(stage string) string {

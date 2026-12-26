@@ -88,7 +88,7 @@ func TestResolveStageExecutionDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if impl.Agent != "" || impl.Profile != "default" || impl.Restricted || len(impl.MCP) != 1 || impl.MCP[0] != "allowed" {
+	if impl.Agent != "" || impl.Profile != "default" || !impl.Restricted || len(impl.MCP) != 0 {
 		t.Fatalf("implement = %+v", impl)
 	}
 
