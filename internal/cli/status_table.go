@@ -330,13 +330,10 @@ func formatStatusStackParent(parent *pipeline.StackParentState) string {
 }
 
 func statusErrorText(row statusRow) string {
-	if row.Status == "blocked" && strings.TrimSpace(row.BlockedReason) != "" {
-		return row.BlockedReason
-	}
 	if strings.TrimSpace(row.Error) != "" {
 		return row.Error
 	}
-	return row.BlockedReason
+	return ""
 }
 
 func statusHasAuthor(rows []statusRow) bool {
