@@ -69,8 +69,8 @@ func TestStageConfigAgentAndMCPNormalization(t *testing.T) {
 		t.Fatal("stage intake não deveria existir")
 	}
 	absent, restricted := cfg.StageMCPAllowlist("implement")
-	if restricted || absent != nil {
-		t.Fatalf("implement ausente = (%v, %v); esperado (nil,false)", absent, restricted)
+	if !restricted || absent == nil || len(absent) != 0 {
+		t.Fatalf("implement ausente = (%#v, %v); esperado lista vazia restrita", absent, restricted)
 	}
 	empty, restricted := cfg.StageMCPAllowlist("review")
 	if !restricted || len(empty) != 0 || empty == nil {
@@ -202,8 +202,8 @@ func TestStageProfileAndAgentResolution(t *testing.T) {
 		t.Fatalf("requirements allow = (%v, %v)", allow, restricted)
 	}
 	allow, restricted = cfg.StageMCPAllowlist("implement")
-	if restricted || allow != nil {
-		t.Fatalf("implement allow = (%v, %v); esperado nil,false", allow, restricted)
+	if !restricted || allow == nil || len(allow) != 0 {
+		t.Fatalf("implement allow = (%#v, %v); esperado lista vazia restrita", allow, restricted)
 	}
 }
 

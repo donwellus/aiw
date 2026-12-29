@@ -1,0 +1,11 @@
+{
+  "strategy": "full",
+  "original_bytes": 13,
+  "shown_bytes": 13,
+  "lines_total": 2,
+  "lines_shown": 2,
+  "truncated": false,
+  "text": "ok\nshort log\n",
+  "failure_index": [],
+  "omitted_ranges": []
+}

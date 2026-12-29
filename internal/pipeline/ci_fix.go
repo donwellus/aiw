@@ -343,8 +343,16 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 	// ao prompt via HumanFeedback, pois a remediação de CI roda no estágio deliver.
 	data := p.promptData(run)
 	data.CICheck = checkLabel
-	data.CIFailure = truncateForPrompt(logText, 60000)
-	data.CIFailurePath = p.workArtifact(run, logName)
+	logPath := p.workArtifact(run, logName)
+	digest := p.digestPromptLog(run, "ci_correct", logPath, logText, 60000)
+	data.CIFailure = digest.Text
+	data.CIFailurePath = logPath
+	data.CIFailureStrategy = string(digest.Strategy)
+	data.CIFailureShownBytes = digest.ShownBytes
+	data.CIFailureTotalBytes = digest.OriginalBytes
+	data.CIFailureTruncated = digest.Truncated || digest.Strategy != "full"
+	data.CIFailureFailureIndex = append([]string(nil), digest.FailureIndex...)
+	data.CIFailureOmittedRanges = append([]string(nil), digest.OmittedRanges...)
 	data.CIFixPath = fixPath
 	data.CIFixRound = state.Rounds
 	prompt, err := p.renderPrompt(run, "ci-correct", data)
@@ -439,10 +447,12 @@ func (p *Pipeline) runCIFixRound(ctx context.Context, run *RunState, trace telem
 			return false, err
 		}
 		if !ok {
+			logPath := p.promptLogPathForFailure(run, failureKind)
+			logBlock := p.digestLogBlock(run, "ci_fix.local_validation", logPath, localLog, 12000)
 			if failureKind == "lint" {
-				return false, p.pauseCIFix(run, checkLabel, "lint local falhou após a correção:\n"+truncateForPrompt(localLog, 12000), logText, reviewRound...)
+				return false, p.pauseCIFix(run, checkLabel, "lint local falhou após a correção:\n"+logBlock, logText, reviewRound...)
 			}
-			return false, p.pauseCIFix(run, checkLabel, "testes locais falharam após a correção:\n"+truncateForPrompt(localLog, 12000), logText, reviewRound...)
+			return false, p.pauseCIFix(run, checkLabel, "testes locais falharam após a correção:\n"+logBlock, logText, reviewRound...)
 		}
 		if _, err := p.snapshotDiff(run); err != nil {
 			return false, err
@@ -932,8 +942,14 @@ func (p *Pipeline) pauseCIFixKind(run *RunState, check, kind, reason, logText st
 	builder.WriteString("\n")
 	if strings.TrimSpace(logText) != "" {
 		builder.WriteString("## Log do CI\n\n")
+		ciLogPath := audit.LogPath
+		if ciLogPath != "" {
+			ciLogPath = p.workArtifact(run, filepath.Base(ciLogPath))
+		} else {
+			ciLogPath = p.workArtifact(run, p.ciLogFileName(run, check))
+		}
 		builder.WriteString("```\n")
-		builder.WriteString(truncateForPrompt(logText, 20000))
+		builder.WriteString(p.digestLogBlock(run, "ci_fix.blockers_log", ciLogPath, logText, 20000))
 		builder.WriteString("\n```\n")
 	}
 	p.writeWork(run, "ci-blockers.md", builder.String())

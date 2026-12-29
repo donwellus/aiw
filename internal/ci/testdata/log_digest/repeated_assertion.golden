@@ -1,0 +1,11 @@
+{
+  "strategy": "full",
+  "original_bytes": 82,
+  "shown_bytes": 82,
+  "lines_total": 6,
+  "lines_shown": 6,
+  "truncated": false,
+  "text": "Error Trace:\n    expected: 1\n    expected: 1\n    expected: 1\n    expected: 1\nDone\n",
+  "failure_index": [],
+  "omitted_ranges": []
+}

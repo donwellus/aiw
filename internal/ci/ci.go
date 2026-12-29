@@ -14,6 +14,7 @@ var (
 const (
 	DefaultMaxLogBytes = 64 * 1024
 	HardMaxLogBytes    = 256 * 1024
+	CaptureMaxLogBytes = 2 * 1024 * 1024
 )
 
 type LogRequest struct {

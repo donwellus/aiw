@@ -124,8 +124,7 @@ func (g *GitHubProvider) FetchFailureLog(ctx context.Context, req LogRequest) (L
 }
 
 func buildResult(req LogRequest, ref RunRef, logText, status string) LogResult {
-	redacted := RedactSecrets(logText)
-	out, truncated, original := TruncateLog(redacted, DefaultMaxLogBytes)
+	out, truncated, original := TruncateCaptureLog(logText, CaptureMaxLogBytes)
 	return LogResult{
 		Metadata:      metadataFor(req, ref, status),
 		Log:           out,

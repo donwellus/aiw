@@ -44,6 +44,17 @@ func (c *Config) normalizeStages() {
 			}
 			sc.MCP = normalized
 		}
+		for name, sub := range sc.Substeps {
+			sub.Agent = strings.TrimSpace(sub.Agent)
+			if sub.MCP != nil {
+				normalized := make([]string, len(sub.MCP))
+				for i, item := range sub.MCP {
+					normalized[i] = strings.TrimSpace(item)
+				}
+				sub.MCP = normalized
+			}
+			sc.Substeps[name] = sub
+		}
 		c.Stages[stage] = sc
 	}
 }

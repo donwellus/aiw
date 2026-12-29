@@ -1,0 +1,20 @@
+{
+  "strategy": "index",
+  "original_bytes": 291,
+  "shown_bytes": 177,
+  "lines_total": 5,
+  "lines_shown": 2,
+  "truncated": true,
+  "text": "golangci-lint: 5 issues em 1 arquivos\ninternal/foo/foo.go (5 issues)\n  govet (3)\n    [L1] erro de formato na chamada\n    [L3] erro de formato na chamada\n... (3 issues omitidas)\n",
+  "failure_index": [
+    "[L1] erro de formato na chamada",
+    "[L2] variavel nao usada",
+    "[L3] erro de formato na chamada",
+    "[L4] variavel nao usada",
+    "[L5] erro de formato na chamada"
+  ],
+  "omitted_ranges": [
+    "L2",
+    "L4-L5"
+  ]
+}

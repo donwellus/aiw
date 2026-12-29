@@ -1,0 +1,13 @@
+{
+  "strategy": "head_tail",
+  "original_bytes": 791,
+  "shown_bytes": 120,
+  "lines_total": 20,
+  "lines_shown": 2,
+  "truncated": true,
+  "text": "[L1] unknown output line with enough text 1\n[L2-L19] (18 linhas omitidas)\n[L20] unknown output line with enough text 20\n",
+  "failure_index": [],
+  "omitted_ranges": [
+    "L2-L19"
+  ]
+}

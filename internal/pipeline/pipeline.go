@@ -1568,11 +1568,17 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 		attempts++
 		st.Rounds = attempts
 		eventName := "tests.retry"
-		feedback := "Os testes falharam após a implementação. Corrija os problemas:\n\n" + truncateForPrompt(log, 30000)
+		use := "implement.tests_retry"
+		message := "Os testes falharam após a implementação. Corrija os problemas:\n\n"
 		if failure == "lint" {
 			eventName = "lint.retry"
-			feedback = "O lint local falhou após a implementação. Corrija os problemas:\n\n" +
-				truncateForPrompt(log, 30000) + "\n\nLog completo: .aiw-run/lint.log\n"
+			use = "implement.lint_retry"
+			message = "O lint local falhou após a implementação. Corrija os problemas:\n\n"
+		}
+		logPath := p.promptLogPathForFailure(run, failure)
+		feedback := message + p.digestLogBlock(run, use, logPath, log, 30000)
+		if failure == "lint" {
+			feedback += "\n\nLog completo: .aiw-run/lint.log\n"
 		}
 		appendEvent(p.runDir(run), eventName, map[string]any{
 			"attempt": attempts,
@@ -1596,10 +1602,10 @@ func (p *Pipeline) ensureTests(ctx context.Context, run *RunState, trace telemet
 }
 
 // testFailureFeedback monta o bloco de feedback com o log da última execução
-// vermelha, truncado no mesmo limite usado por ensureTests.
-func testFailureFeedback(log string) string {
+// vermelha usando o extrato determinístico no limite de ensureTests.
+func (p *Pipeline) testFailureFeedback(run *RunState, log string) string {
 	return "Os testes falharam após a correção. Corrija os problemas:\n\n" +
-		truncateForPrompt(log, 30000)
+		p.digestLogBlock(run, "validation.tests", p.workArtifact(run, "test.log"), log, 30000)
 }
 
 func (p *Pipeline) resolveReviewBlockers(run *RunState, round int, blocking []string) []string {
@@ -1904,7 +1910,7 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 				return err
 			}
 			ok, log, failure, err := p.runValidationWithRetry(ctx, run, trace, "correct", round, func(kind, failedLog string) error {
-				feedback := formatCorrectionFeedback(blocking) + "\n\n" + validationFailureFeedback(kind, failedLog)
+				feedback := formatCorrectionFeedback(blocking) + "\n\n" + p.validationFailureFeedback(run, kind, failedLog)
 				if err := p.correctWithFeedback(ctx, run, trace, feedback, len(blocking), round, budget); err != nil {
 					return err
 				}
@@ -1920,7 +1926,9 @@ func (p *Pipeline) reviewLoop(ctx context.Context, run *RunState, trace telemetr
 					message = "lint falhou após a correção da revisão"
 					section = "Lint"
 				}
-				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## "+section+"\n\n```\n"+truncateForPrompt(log, 20000)+"\n```\n")
+				logPath := p.promptLogPathForFailure(run, failure)
+				logBlock := p.digestLogBlock(run, "review.blockers_log", logPath, log, 20000)
+				p.writeWork(run, "review-blockers.md", "# Revisão bloqueada\n\n"+message+"\n\n## "+section+"\n\n```\n"+logBlock+"\n```\n")
 				p.persistReviewProgress(run, st, round, ReviewStepTests, 0, 0, blocking)
 				p.mirror(run)
 				return fmt.Errorf("%w: %s", ErrPaused, message)
@@ -3390,12 +3398,32 @@ type stageExecution struct {
 // o estágio/engine informado. Nomes ausentes ou desabilitados no engine
 // efetivo viram Unavailable sem falhar a run (ex.: override --engine).
 func (p *Pipeline) resolveStageExecution(stage, engineName string) (stageExecution, error) {
+	return p.resolveCallExecution(stage, "", engineName)
+}
+
+// resolveCallExecution resolve agente, perfil e allowlist efetiva de MCP para a
+// chamada. Estágios são restritos por padrão (mcp ausente = nenhum MCP). Quando
+// billingStage == "deliver" e displayName é um dos 5 substeps válidos, aplica os
+// overrides de substep com precedência substep > stages.deliver > default,
+// sem mudar engine nem profile (profile permanece default).
+func (p *Pipeline) resolveCallExecution(billingStage, displayName, engineName string) (stageExecution, error) {
+	useSubstep := billingStage == "deliver" && config.IsDeliverSubstep(displayName)
 	exec := stageExecution{
-		Agent:      p.Cfg.StageAgentForEngine(stage, engineName),
-		Profile:    config.StageProfile(stage),
+		Profile:    config.StageProfile(billingStage),
 		Restricted: false,
 	}
-	allow, restricted := p.Cfg.StageMCPAllowlist(stage)
+	if useSubstep {
+		exec.Agent = p.Cfg.DeliverAgentForEngine(displayName, engineName)
+	} else {
+		exec.Agent = p.Cfg.StageAgentForEngine(billingStage, engineName)
+	}
+	var allow []string
+	var restricted bool
+	if useSubstep {
+		allow, restricted = p.Cfg.DeliverMCPAllowlist(displayName)
+	} else {
+		allow, restricted = p.Cfg.StageMCPAllowlist(billingStage)
+	}
 	exec.Restricted = restricted
 	ec, err := p.Cfg.EngineConfig(engineName)
 	if err != nil {
@@ -3450,9 +3478,16 @@ func (p *Pipeline) callEngineNamed(ctx context.Context, run *RunState, trace tel
 	}
 	defer release()
 
-	exec, err := p.resolveStageExecution(billingStage, engineName)
+	exec, err := p.resolveCallExecution(billingStage, displayName, engineName)
 	if err != nil {
 		return engine.Result{}, err
+	}
+	// Override de model do substep de entrega (se definido) vence o model base
+	// resolvido por engineFor/estágio semântico, inclusive com --engine.
+	if billingStage == "deliver" {
+		if override, ok := p.Cfg.DeliverModelOverride(displayName); ok {
+			model = override
+		}
 	}
 	eng, err := p.Engines.Get(engineName)
 	if err != nil {

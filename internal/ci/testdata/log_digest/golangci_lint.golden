@@ -1,0 +1,16 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 269,
+  "shown_bytes": 318,
+  "lines_total": 4,
+  "lines_shown": 4,
+  "truncated": false,
+  "text": "golangci-lint: 4 issues em 2 arquivos\ninternal/foo/foo.go (2 issues)\n  govet (1)\n    [L1] erro de formato na chamada\n  unused (1)\n    [L2] variavel nao usada\ninternal/bar/bar.go (2 issues)\n  lll (1)\n    [L3] linha muito longa excede o limite configurado pela equipe\n  errcheck (1)\n    [L4] tratamento de erro ignorado\n",
+  "failure_index": [
+    "[L1] erro de formato na chamada",
+    "[L2] variavel nao usada",
+    "[L3] linha muito longa excede o limite configurado pela equipe",
+    "[L4] tratamento de erro ignorado"
+  ],
+  "omitted_ranges": []
+}

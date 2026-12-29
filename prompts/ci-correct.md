@@ -62,5 +62,9 @@ Feedback humano desta rodada:
 {{.HumanFeedback}}
 {{end}}
 
-Log do CI (pode estar truncado):
-{{.CIFailure}}
+{{if or (eq .CIFailureStrategy "") (and (eq .CIFailureStrategy "full") (not .CIFailureTruncated))}}Log do CI:
+{{.CIFailure}}{{else}}Log do CI (extrato: estratégia {{.CIFailureStrategy}}, {{.CIFailureShownBytes}} de {{.CIFailureTotalBytes}} bytes{{if .CIFailureOmittedRanges}}; faixas omitidas: {{range $i, $r := .CIFailureOmittedRanges}}{{if $i}}, {{end}}{{$r}}{{end}}{{end}}; linhas citadas [L<n>] referem-se ao log completo em {{.CIFailurePath}}, leia sob demanda apenas as faixas necessárias):
+{{.CIFailure}}{{if .CIFailureFailureIndex}}
+Índice de falhas:
+{{range .CIFailureFailureIndex}}- {{.}}
+{{end}}{{end}}{{end}}

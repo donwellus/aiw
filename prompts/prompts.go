@@ -80,6 +80,12 @@ type Data struct {
 	CICheck                    string
 	CIFailure                  string
 	CIFailurePath              string
+	CIFailureStrategy          string
+	CIFailureShownBytes        int
+	CIFailureTotalBytes        int
+	CIFailureTruncated         bool
+	CIFailureFailureIndex      []string
+	CIFailureOmittedRanges     []string
 	CIFixPath                  string
 	CIFixRound                 int
 	Attachments                []string
@@ -101,6 +107,9 @@ type Data struct {
 	TestLogTruncated           bool
 	TestLogShownBytes          int
 	TestLogTotalBytes          int
+	TestLogStrategy            string
+	TestLogFailureIndex        []string
+	TestLogOmittedRanges       []string
 	ReviewEvidence             []EvidenceItem
 	ReviewEvidenceShownBytes   int
 	ReviewEvidenceTotalBytes   int

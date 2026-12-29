@@ -1,0 +1,15 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 81,
+  "shown_bytes": 76,
+  "lines_total": 12,
+  "lines_shown": 6,
+  "truncated": true,
+  "text": "[L1-L6] (6 linhas omitidas)\n[L7-L11] (5 linhas repetidas) repeat\n[L12] FAIL\n",
+  "failure_index": [
+    "[L12] FAIL"
+  ],
+  "omitted_ranges": [
+    "L1-L6"
+  ]
+}

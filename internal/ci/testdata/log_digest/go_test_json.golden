@@ -1,0 +1,14 @@
+{
+  "strategy": "failure_window",
+  "original_bytes": 600,
+  "shown_bytes": 115,
+  "lines_total": 9,
+  "lines_shown": 5,
+  "truncated": false,
+  "text": "[L3] === RUN   TestA\n[L4]     a_test.go:12: erro\n[L5] --- FAIL: TestA\n[L7] === RUN   TestB\n[L9] FAIL example.com/p\n",
+  "failure_index": [
+    "[L5] --- FAIL: TestA",
+    "[L9] FAIL example.com/p"
+  ],
+  "omitted_ranges": []
+}
