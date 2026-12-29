@@ -1066,6 +1066,9 @@ func TestStatusDetailNextPoll(t *testing.T) {
 			if !strings.Contains(out, "próxima passagem: 2026-12-08T16:30:00Z") {
 				t.Fatalf("status sem próxima passagem:\n%s", out)
 			}
+			if !strings.Contains(out, pipeline.DeliveryStatusAwaitingReview) {
+				t.Fatalf("status sem estado normalizado awaiting_review:\n%s", out)
+			}
 		})
 	}
 }

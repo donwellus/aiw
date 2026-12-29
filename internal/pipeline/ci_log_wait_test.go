@@ -384,8 +384,8 @@ func TestDeliveryPollDelegatedTransientLogKeepsPRReview(t *testing.T) {
 		t.Fatalf("provider chamado %d vez(es), esperado 2", calls)
 	}
 	loaded := f.reload(t)
-	if loaded.Delivery.Status != DeliveryStatusPRReview {
-		t.Fatalf("delivery.status = %q, esperado pr_review", loaded.Delivery.Status)
+	if loaded.Delivery.Status != DeliveryStatusAwaitingReview {
+		t.Fatalf("delivery.status = %q, esperado awaiting_review", loaded.Delivery.Status)
 	}
 	if loaded.CIFix.CILogWaits["verify"].Attempts != 2 {
 		t.Fatalf("attempts = %d, esperado 2", loaded.CIFix.CILogWaits["verify"].Attempts)

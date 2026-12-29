@@ -109,6 +109,8 @@ func TestReportDeliveryStateMatrix(t *testing.T) {
 		{name: "ready_to_merge", status: pipeline.DeliveryStatusReadyToMerge, wantStatus: pipeline.DeliveryStatusReadyToMerge, wantOwner: pipeline.DeliveryOwnerHuman, reason: "PR aprovado com CI verde; pronto para merge manual"},
 		{name: "legacy_manual_review_pr", status: pipeline.DeliveryStatusManualReview, wantStatus: pipeline.DeliveryStatusAwaitingReview, wantOwner: pipeline.DeliveryOwnerReviewer, reason: "aguardando revisão do PR"},
 		{name: "legacy_manual_review_pr_pending", status: pipeline.DeliveryStatusManualReview, wantStatus: pipeline.DeliveryStatusNeedsDecision, wantOwner: pipeline.DeliveryOwnerHuman, reason: "feedback externo aguardando decisão humana", pending: []string{"review:R1"}},
+		{name: "legacy_pr_review_pr", status: pipeline.DeliveryStatusPRReview, wantStatus: pipeline.DeliveryStatusAwaitingReview, wantOwner: pipeline.DeliveryOwnerReviewer, reason: "aguardando revisão do PR"},
+		{name: "legacy_pr_review_pr_pending", status: pipeline.DeliveryStatusPRReview, wantStatus: pipeline.DeliveryStatusNeedsDecision, wantOwner: pipeline.DeliveryOwnerHuman, reason: "feedback externo aguardando decisão humana", pending: []string{"review:R1"}},
 		{name: "local_manual_review", status: pipeline.DeliveryStatusManualReview, mode: pipeline.DeliveryModeLocal, wantStatus: pipeline.DeliveryStatusManualReview, wantOwner: pipeline.DeliveryOwnerHuman, reason: "aguardando revisão local", local: true},
 	}
 	for _, tc := range cases {
@@ -184,6 +186,9 @@ func TestReportDeliveryStateMatrix(t *testing.T) {
 		ds := task.DeliveryState
 		if ds == nil {
 			t.Fatalf("%s: delivery_state ausente", tc.name)
+		}
+		if task.Delivery != tc.wantStatus {
+			t.Fatalf("%s: delivery plano = %q, esperado %q", tc.name, task.Delivery, tc.wantStatus)
 		}
 		if ds.Status != tc.wantStatus || ds.Owner != tc.wantOwner {
 			t.Fatalf("%s: status/owner = %+v; esperado %s/%s", tc.name, ds, tc.wantStatus, tc.wantOwner)

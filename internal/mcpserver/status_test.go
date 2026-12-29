@@ -132,6 +132,12 @@ func TestStatusDeliveryNextPollAt(t *testing.T) {
 			if got, _ := item["delivery_next_poll_at"].(string); got != "2026-12-08T16:30:00Z" {
 				t.Fatalf("status delivery_next_poll_at = %q", got)
 			}
+			if got, _ := item["delivery"].(string); got != pipeline.DeliveryStatusAwaitingReview {
+				t.Fatalf("status delivery = %q, esperado awaiting_review", got)
+			}
+			if ds, _ := item["delivery_state"].(map[string]any); ds == nil || ds["status"] != pipeline.DeliveryStatusAwaitingReview {
+				t.Fatalf("status delivery_state = %+v", item["delivery_state"])
+			}
 
 			situation := callToolResponse(t, server, "situation", "{}")
 			paused := situation["paused"].([]any)
@@ -142,6 +148,12 @@ func TestStatusDeliveryNextPollAt(t *testing.T) {
 				}
 				if got, _ := entry["delivery_next_poll_at"].(string); got != "2026-12-08T16:30:00Z" {
 					t.Fatalf("situation delivery_next_poll_at = %q", got)
+				}
+				if got, _ := entry["delivery"].(string); got != pipeline.DeliveryStatusAwaitingReview {
+					t.Fatalf("situation delivery = %q, esperado awaiting_review", got)
+				}
+				if ds, _ := entry["delivery_state"].(map[string]any); ds == nil || ds["status"] != pipeline.DeliveryStatusAwaitingReview {
+					t.Fatalf("situation delivery_state = %+v", entry["delivery_state"])
 				}
 				return
 			}

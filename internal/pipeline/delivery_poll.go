@@ -82,14 +82,15 @@ func DeliveryPollEligible(run *RunState, mergeMode string) (bool, string) {
 	if run.Delivery == nil {
 		return false, "run sem estado de delivery"
 	}
+	status := NormalizeDeliveryStatus(run)
+	if IsActiveDeliveryStatus(status) {
+		return true, ""
+	}
 	switch mergeMode {
 	case MergeModeManual:
-		if IsActiveDeliveryStatus(run.Delivery.Status) {
-			return true, ""
-		}
-		switch run.Delivery.Status {
-		case DeliveryStatusAwaitingReview, DeliveryStatusWaitingCI, DeliveryStatusReadyToMerge,
-			DeliveryStatusNeedsDecision, DeliveryStatusManualReview:
+		switch status {
+		case DeliveryStatusAwaitingReview, DeliveryStatusWaitingCI,
+			DeliveryStatusReadyToMerge, DeliveryStatusNeedsDecision:
 			return true, ""
 		case DeliveryStatusMerged:
 			if run.PRMerged {
@@ -97,14 +98,11 @@ func DeliveryPollEligible(run *RunState, mergeMode string) (bool, string) {
 			}
 			return false, "delivery.merged sem PRMerged"
 		default:
-			return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
+			return false, fmt.Sprintf("delivery.status %q não permite passagem", status)
 		}
 	case MergeModeDelegated:
-		if IsActiveDeliveryStatus(run.Delivery.Status) {
-			return true, ""
-		}
-		switch run.Delivery.Status {
-		case DeliveryStatusPRReview, DeliveryStatusAutoMergeEnabled,
+		switch status {
+		case DeliveryStatusAwaitingReview, DeliveryStatusAutoMergeEnabled,
 			DeliveryStatusWaitingCI, DeliveryStatusNeedsDecision:
 			return true, ""
 		case DeliveryStatusMerged:
@@ -113,7 +111,7 @@ func DeliveryPollEligible(run *RunState, mergeMode string) (bool, string) {
 			}
 			return false, "delivery.merged sem PRMerged"
 		default:
-			return false, fmt.Sprintf("delivery.status %q não permite passagem", run.Delivery.Status)
+			return false, fmt.Sprintf("delivery.status %q não permite passagem", status)
 		}
 	default:
 		return false, fmt.Sprintf("delivery.merge %q não permite passagem periódica", mergeMode)
@@ -363,7 +361,7 @@ func (p *Pipeline) applyManualRestingState(run *RunState, out prPassOutcome, pas
 		raw = run.Delivery.Status
 	}
 	current := NormalizeDeliveryStatus(run)
-	legacyManual := raw == DeliveryStatusManualReview && isPRDeliveryRun(run)
+	legacyManual := (raw == DeliveryStatusManualReview || raw == DeliveryStatusPRReview) && isPRDeliveryRun(run)
 	needsDecisionAlias := legacyManual && current == DeliveryStatusNeedsDecision
 	if needsDecisionAlias {
 		reason := truncateReason(firstNonEmptyReason(out.Reason, errorReason(passErr), externalDecisionPendingReason, defaultNeedsDecisionReason), 120)
@@ -495,7 +493,7 @@ func (p *Pipeline) restoreManualReview(run *RunState) {
 		return
 	}
 	if p.delegatedMerge() {
-		if run.Delivery != nil && run.Delivery.Status == DeliveryStatusPRReview {
+		if run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusAwaitingReview {
 			if run.Delivery.WorktreeInUse || run.Delivery.WorktreeReason != "" {
 				run.Delivery.WorktreeInUse = false
 				run.Delivery.WorktreeReason = ""

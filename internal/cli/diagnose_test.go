@@ -321,16 +321,72 @@ func TestDiagnoseScenarios(t *testing.T) {
 				writeDiagnoseEvents(t, cfg, run.ID)
 				return cfg, run
 			},
-			wantText:   []string{"manual_review", "owner/repo/pull/9", "external_id=9"},
+			wantText:   []string{"awaiting_review", "owner/repo/pull/9", "external_id=9"},
 			wantAction: "merge",
 			validate: func(t *testing.T, report map[string]any) {
 				summary := report["summary"].(map[string]any)
 				delivery := summary["delivery"].(map[string]any)
-				if delivery["provider"] != "github" || delivery["status"] != "manual_review" {
+				if delivery["provider"] != "github" || delivery["status"] != "awaiting_review" {
 					t.Fatalf("delivery inesperado: %+v", delivery)
 				}
 				if summary["pr_url"] != "https://github.example/owner/repo/pull/9" {
 					t.Fatalf("pr_url inesperado: %v", summary["pr_url"])
+				}
+			},
+		},
+		{
+			name: "delivery legacy pr review",
+			build: func(t *testing.T, root, worktree string) (*config.Config, *pipeline.RunState) {
+				run := diagnoseRun("run-legacy-pr-review", worktree)
+				run.Status = "paused"
+				run.Stage = "deliver"
+				run.PRURL = "https://github.example/owner/repo/pull/9"
+				run.Delivery = &pipeline.DeliveryState{
+					Provider:   "github",
+					Kind:       "pull_request",
+					Status:     "pr_review",
+					URL:        run.PRURL,
+					ExternalID: "9",
+				}
+				cfg := saveDiagnoseRun(t, root, run)
+				writeDiagnoseEvents(t, cfg, run.ID)
+				return cfg, run
+			},
+			wantText:   []string{"awaiting_review", "owner/repo/pull/9", "external_id=9"},
+			wantAction: "merge",
+			validate: func(t *testing.T, report map[string]any) {
+				summary := report["summary"].(map[string]any)
+				delivery := summary["delivery"].(map[string]any)
+				if delivery["status"] != "awaiting_review" {
+					t.Fatalf("delivery inesperado: %+v", delivery)
+				}
+			},
+		},
+		{
+			name: "delivery needs decision",
+			build: func(t *testing.T, root, worktree string) (*config.Config, *pipeline.RunState) {
+				run := diagnoseRun("run-needs-decision", worktree)
+				run.Status = "paused"
+				run.Stage = "deliver"
+				run.PRURL = "https://github.example/owner/repo/pull/9"
+				run.Delivery = &pipeline.DeliveryState{
+					Provider:   "github",
+					Kind:       "pull_request",
+					Status:     "needs_decision",
+					URL:        run.PRURL,
+					ExternalID: "9",
+				}
+				cfg := saveDiagnoseRun(t, root, run)
+				writeDiagnoseEvents(t, cfg, run.ID)
+				return cfg, run
+			},
+			wantText:   []string{"needs_decision", "owner/repo/pull/9"},
+			wantAction: "",
+			validate: func(t *testing.T, report map[string]any) {
+				summary := report["summary"].(map[string]any)
+				delivery := summary["delivery"].(map[string]any)
+				if delivery["status"] != "needs_decision" {
+					t.Fatalf("delivery inesperado: %+v", delivery)
 				}
 			},
 		},

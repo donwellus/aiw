@@ -34,10 +34,12 @@ Ao receber um pedido de fluxo de desenvolvimento, responda literalmente
 
 ## Runs `delivery.merge: manual|delegated|auto`
 
-Runs manuais em `awaiting_review`/`waiting_ci`/`ready_to_merge`/`needs_decision` (e
-`manual_review` legado) e delegated em `pr_review`/`auto_merge_enabled` avançam
-sozinhas pelo daemon a cada `delivery.poll_interval` (default `5m`; `0`
-desliga). No manual a passagem processa feedback externo e CI, mas nunca arma
+Runs em `awaiting_review` — estado único de espera de revisão nos modos `manual`
+e `delegated` — avançam sozinhas pelo daemon a cada `delivery.poll_interval`
+(default `5m`; `0` desliga); `manual` mantém `waiting_ci`/`ready_to_merge`/
+`needs_decision` e `delegated` mantém `awaiting_review`/`auto_merge_enabled`.
+Aliases legados de leitura `pr_review` e `manual_review` de PR são normalizados
+para `awaiting_review`. No manual a passagem processa feedback externo e CI, mas nunca arma
 auto-merge nem mergeia: o merge continua humano no host. No delegated o daemon
 arma/rearma o auto-merge e conclui a run com write-back quando o host mergeia;
 `auto_merge_enabled` não é conclusão. `resume` força uma passagem imediata;

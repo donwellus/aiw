@@ -277,8 +277,11 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
 - PRs empilhados por dependências ficam travados: `delivery.merge` não executa `gh pr merge`/auto-merge enquanto houver `stack_parent`, `stack_retarget_base` ou `stack_sync_pending`; após o merge do pai e o sync, a run volta ao poll (ou resume automático no `auto`).
 - Em `delivery.merge: delegated`, o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga): arma/rearma o auto-merge
-  nativo e conclui a run com write-back quando o host mergeia. O repouso é
-  `pr_review`/`auto_merge_enabled`; `delivery_state` expõe status, owner, round,
+  nativo e conclui a run com write-back quando o host mergeia. O repouso de
+  revisão é `awaiting_review`, comum a `manual` e `delegated` (aliases legados
+  `pr_review` e `manual_review` de PR são lidos como `awaiting_review`); no
+  `delegated`, depois da aprovação o repouso é `auto_merge_enabled` e a
+  conclusão só ocorre em `merged`; `delivery_state` expõe status, owner, round,
   `review_origin`, motivo e uso do worktree: `auto_merge_enabled`/`waiting_ci`
   têm `owner=ci`, os estados ativos (`fixing`/`answering`/`remediating`/
   `syncing`/`resolving_conflict`/`merging`) têm `owner=aiw` e

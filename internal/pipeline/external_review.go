@@ -574,10 +574,7 @@ func (p *Pipeline) transitionExternalRestAfterFailure(run *RunState, reason stri
 		round = run.ExternalReview.Rounds
 	}
 	target := DeliveryStatusAwaitingReview
-	switch p.mergeMode() {
-	case MergeModeDelegated:
-		target = DeliveryStatusPRReview
-	case MergeModeAuto:
+	if p.mergeMode() == MergeModeAuto {
 		target = DeliveryStatusWaitingCI
 	}
 	p.transitionDeliveryState(run, DeliveryTransition{

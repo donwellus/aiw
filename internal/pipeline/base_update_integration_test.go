@@ -234,7 +234,7 @@ func TestBaseUpdatePollDeliveryIntegration(t *testing.T) {
 		f, stub, _ := setupBaseUpdatePRFixture(t, "on_advance", "true")
 		f.cfg.Delivery.Merge = MergeModeDelegated
 		run := f.reload(t)
-		run.Delivery.Status = DeliveryStatusPRReview
+		run.Delivery.Status = DeliveryStatusAwaitingReview
 		if err := SaveRun(f.cfg, run); err != nil {
 			t.Fatal(err)
 		}

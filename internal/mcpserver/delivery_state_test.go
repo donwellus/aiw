@@ -144,6 +144,8 @@ func TestDeliveryStateAcrossAllStatesAndSurfaces(t *testing.T) {
 		{name: "auto_merge_enabled", status: pipeline.DeliveryStatusAutoMergeEnabled, deliveryMode: pipeline.DeliveryModePR, prURL: "https://github.com/o/r/pull/1", wantStatus: pipeline.DeliveryStatusAutoMergeEnabled, wantOwner: pipeline.DeliveryOwnerCI, reason: "auto-merge armado; aguardando host/CI"},
 		{name: "legacy_manual_review_pr", status: pipeline.DeliveryStatusManualReview, wantStatus: pipeline.DeliveryStatusAwaitingReview, wantOwner: pipeline.DeliveryOwnerReviewer, reason: "aguardando revisão do PR"},
 		{name: "legacy_manual_review_pr_pending", status: pipeline.DeliveryStatusManualReview, wantStatus: pipeline.DeliveryStatusNeedsDecision, wantOwner: pipeline.DeliveryOwnerHuman, reason: "feedback externo aguardando decisão humana", pending: []string{"review:R1"}},
+		{name: "legacy_pr_review_pr", status: pipeline.DeliveryStatusPRReview, wantStatus: pipeline.DeliveryStatusAwaitingReview, wantOwner: pipeline.DeliveryOwnerReviewer, reason: "aguardando revisão do PR"},
+		{name: "legacy_pr_review_pr_pending", status: pipeline.DeliveryStatusPRReview, wantStatus: pipeline.DeliveryStatusNeedsDecision, wantOwner: pipeline.DeliveryOwnerHuman, reason: "feedback externo aguardando decisão humana", pending: []string{"review:R1"}},
 		{name: "local_manual_review", status: pipeline.DeliveryStatusManualReview, deliveryMode: pipeline.DeliveryModeLocal, wantStatus: pipeline.DeliveryStatusManualReview, wantOwner: pipeline.DeliveryOwnerHuman, reason: "aguardando revisão local", local: true},
 	}
 	for _, tc := range cases {
@@ -217,6 +219,23 @@ func TestDeliveryStateAcrossAllStatesAndSurfaces(t *testing.T) {
 		}
 		if ds["status"] != tc.wantStatus || ds["owner"] != tc.wantOwner {
 			t.Fatalf("%s/%s status/owner = %+v; esperado %s/%s", tc.name, label, ds, tc.wantStatus, tc.wantOwner)
+		}
+		if label == "run_show" {
+			runObj, ok := entry["run"].(map[string]any)
+			if !ok {
+				t.Fatalf("%s/%s sem run: %+v", tc.name, label, entry)
+			}
+			deliveryObj, ok := runObj["delivery"].(map[string]any)
+			if !ok {
+				t.Fatalf("%s/%s sem run.delivery: %+v", tc.name, label, runObj)
+			}
+			if deliveryObj["status"] != tc.wantStatus {
+				t.Fatalf("%s/%s run.delivery.status = %v; esperado %s", tc.name, label, deliveryObj["status"], tc.wantStatus)
+			}
+		} else if flat, ok := entry["delivery"].(string); ok {
+			if flat != tc.wantStatus {
+				t.Fatalf("%s/%s delivery = %q; esperado %q", tc.name, label, flat, tc.wantStatus)
+			}
 		}
 		worktree, _ := ds["worktree_in_use"].(bool)
 		if worktree != tc.wantWorktree {

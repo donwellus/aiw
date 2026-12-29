@@ -139,7 +139,7 @@ func isPRDeliveryRun(run *RunState) bool {
 }
 
 // NormalizeDeliveryStatus devolve o estado normalizado para leitura. Runs
-// antigas de PR em manual_review são lidas como awaiting_review (ou
+// antigas de PR em manual_review ou pr_review são lidas como awaiting_review (ou
 // needs_decision quando há PendingDecision); a entrega local mantém
 // manual_review.
 func NormalizeDeliveryStatus(run *RunState) string {
@@ -147,7 +147,7 @@ func NormalizeDeliveryStatus(run *RunState) string {
 		return ""
 	}
 	status := strings.TrimSpace(run.Delivery.Status)
-	if status != DeliveryStatusManualReview {
+	if status != DeliveryStatusManualReview && status != DeliveryStatusPRReview {
 		return status
 	}
 	if !isPRDeliveryRun(run) {
@@ -455,11 +455,7 @@ func RecoverOrphanDeliveryState(cfg *config.Config, runID string) (bool, error) 
 	if !IsActiveDeliveryStatus(previousStatus) || !isPRDeliveryRun(run) {
 		return false, nil
 	}
-	mode := NormalizeDeliveryPollMode(cfg.Delivery.Merge)
 	target := DeliveryStatusAwaitingReview
-	if mode == MergeModeDelegated {
-		target = DeliveryStatusPRReview
-	}
 	p := &Pipeline{
 		Cfg: cfg,
 		Log: slog.New(slog.NewTextHandler(discardWriter{}, &slog.HandlerOptions{Level: slog.LevelError})),
@@ -498,7 +494,7 @@ func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 // sync_branch liberam o fluxo. Todas as categorias são avaliadas sem retorno
 // antecipado.
 func (p *Pipeline) shouldHoldNeedsDecisionOnPoll(run *RunState, status prStatus) bool {
-	if run == nil || run.Delivery == nil || strings.TrimSpace(run.Delivery.Status) != DeliveryStatusNeedsDecision {
+	if run == nil || run.Delivery == nil || NormalizeDeliveryStatus(run) != DeliveryStatusNeedsDecision {
 		return false
 	}
 	held := false

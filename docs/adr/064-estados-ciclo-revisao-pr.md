@@ -9,7 +9,7 @@
 Com o PR aberto, a run atravessa revisão, correção, respostas, CI e sincronização
 várias vezes, mas o estado observável em `delivery.status` quase não mudava:
 durante revisão externa, correção de CI e `sync_branch` a run continuava em
-`manual_review`/`pr_review`, ou sem estado próprio. Consultas (`run_show`, `runs`,
+`manual_review`/`pr_review` (nomes legados), ou sem estado próprio. Consultas (`run_show`, `runs`,
 `status`, `report`, `situation`, `aiw status`) não mostravam rodada, origem da
 revisão, início do estado, responsável nem se o worktree estava em uso pelo aiw.
 
@@ -21,7 +21,7 @@ O estágio `deliver` é mantido e o ciclo é representado em `delivery.status`:
 
 | Estado | `owner` | Quando |
 |---|---|---|
-| `awaiting_review` | `reviewer` | PR aberto sem feedback pendente nem aprovação; repouso em `manual` |
+| `awaiting_review` | `reviewer` | PR aberto sem feedback pendente nem aprovação; repouso de revisão em `manual` e `delegated` (inclui legados de leitura) |
 | `fixing` | `aiw` | chamada única do corretor de review (tria e corrige) |
 | `answering` | `aiw` | commit, push, respostas e novo pedido de revisão |
 | `waiting_ci` | `ci` | CI pendente/em execução ou aguardando o PR refletir o head |
@@ -32,10 +32,12 @@ O estágio `deliver` é mantido e o ciclo é representado em `delivery.status`:
 | `needs_decision` | `human` | feedback `CONFLICT`/`NEEDS_CLARIFICATION`, limite de rodadas, CI sem correção, sync bloqueado |
 | `ready_to_merge` | `human` | aprovado e CI verde em `delivery.merge: manual` |
 
-`delegated` preserva os repousos `pr_review`, `auto_merge_enabled` e `merged` e
-nunca emite `awaiting_review`/`ready_to_merge` como repouso. `manual_review` não é
-mais emitido em runs novas do fluxo de PR; a entrega local sem PR mantém
-`manual_review`.
+`awaiting_review` é o único repouso de revisão de PR nos dois modos. O que
+distingue `delegated` depois da aprovação é o repouso pós-aprovação
+`auto_merge_enabled` (contra `ready_to_merge` no `manual`) e a conclusão em
+`merged`. `manual_review` fica só na entrega local sem PR; `pr_review` é alias
+legado de leitura (assim como `manual_review` de PR), normalizado para
+`awaiting_review` ou `needs_decision` com `PendingDecision`.
 
 ### Metadados e transições
 
@@ -82,28 +84,31 @@ Falhas bloqueantes fora dos gatilhos (`testes falhando após correção` e
 
 ### Elegibilidade e recuperação
 
-`DeliveryPollEligible` aceita em `manual`: `awaiting_review`, `waiting_ci`,
-`ready_to_merge`, `needs_decision`, o legado `manual_review` de PR, os estados
-ativos (`fixing`, `answering`, `syncing`, `resolving_conflict`, `remediating`,
-`merging`) e `merged` com `PRMerged=true`; em `delegated` aceita `pr_review`,
-`auto_merge_enabled`, `waiting_ci`, `needs_decision`, os ativos e `merged` com
-`PRMerged=true`. `merged` sem `PRMerged` continua inelegível, preservando a
-recuperação de crash pós-merge.
+`DeliveryPollEligible` normaliza o status via `NormalizeDeliveryStatus` e aceita
+nos dois modos `awaiting_review` (incluindo legados `pr_review` e
+`manual_review` de PR), `waiting_ci`, `needs_decision`, os estados ativos
+(`fixing`, `answering`, `syncing`, `resolving_conflict`, `remediating`,
+`merging`) e `merged` com `PRMerged=true`; `manual` mantém `ready_to_merge` e
+`delegated` mantém `auto_merge_enabled`. `merged` sem `PRMerged` continua
+inelegível, preservando a recuperação de crash pós-merge. `DeliveryReconcileEligible`
+herda a mesma checagem via `DeliveryPollEligible`.
 
 Estado ativo órfão (sem operação `queued`/`running` viva ou lease válido) é
-recuperado na próxima passagem/startup para `awaiting_review` (`manual`) ou
-`pr_review` (`delegated`), com `worktree_in_use=false`, evento
-`delivery.recovery.interrupted` e sem reset/clean/checkout: alterações do
-worktree e `PendingDecision`/`Processed` são preservados. Estado ativo com
+recuperado na próxima passagem/startup para `awaiting_review` nos dois modos, com
+`worktree_in_use=false`, evento `delivery.recovery.interrupted` com
+`status=awaiting_review` e sem reset/clean/checkout: alterações do worktree e
+`PendingDecision`/`Processed` são preservados. Estado ativo com
 operação/lease vivo não é sobrescrito.
 
 ### Compatibilidade
 
 Campos novos são `omitempty`. Runs antigas carregam sem migração manual:
-`manual_review` de PR é lido/aliasado como `awaiting_review` (ou
-`needs_decision` se `PendingDecision` não vazio); `review_origin` vazio é
-derivado `external` quando `ExternalReview.Rounds > 0`. A passagem seguinte
-classifica a run antiga e emite as transições.
+`manual_review` e `pr_review` de PR são lidos/aliasados como `awaiting_review`
+(ou `needs_decision` se `PendingDecision` não vazio); `review_origin` vazio é
+derivado `external` quando `ExternalReview.Rounds > 0`. O evento
+`delivery.pr_review` mantém o nome legado por compatibilidade de auditoria,
+mesmo com `delivery.status=awaiting_review`. A passagem seguinte classifica a
+run antiga e emite as transições.
 
 ## Consequências
 

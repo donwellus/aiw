@@ -181,7 +181,7 @@ func newCIFixPushEnv(t *testing.T, runID string, ciFixChecks, requiredChecks []s
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
 	run.PRURL = "https://github.com/owner/repo/pull/224"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}

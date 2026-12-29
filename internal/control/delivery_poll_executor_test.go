@@ -24,7 +24,7 @@ func TestControlDeliveryPollDispatch(t *testing.T) {
 					Result:         pipeline.DeliveryPollWaitingApproval,
 					Reason:         "PR aguardando aprovação",
 					RunStatus:      "paused",
-					DeliveryStatus: pipeline.DeliveryStatusPRReview,
+					DeliveryStatus: pipeline.DeliveryStatusAwaitingReview,
 					PRURL:          run.PRURL,
 				}
 			},

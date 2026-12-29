@@ -32,10 +32,12 @@ func TestEnqueueDeliveryReconcileMatrix(t *testing.T) {
 		{name: "open", status: pipeline.DeliveryStatusOpen, want: "reconcile"},
 		{name: "empty", status: "", want: "reconcile"},
 		{name: "merged_sem_prmerged", status: pipeline.DeliveryStatusMerged, want: "reconcile"},
-		{name: "incompatible_manual_pr_review", mode: "manual", status: pipeline.DeliveryStatusPRReview, want: "reconcile"},
-		{name: "incompatible_delegated_manual_review", status: pipeline.DeliveryStatusManualReview, want: "reconcile"},
+		{name: "incompatible_manual_pr_review", mode: "manual", status: pipeline.DeliveryStatusPRReview, want: "poll"},
+		{name: "incompatible_delegated_manual_review", status: pipeline.DeliveryStatusManualReview, want: "poll"},
 		{name: "poll_manual_review_manual", mode: "manual", status: pipeline.DeliveryStatusManualReview, want: "poll"},
 		{name: "poll_pr_review_delegated", status: pipeline.DeliveryStatusPRReview, want: "poll"},
+		{name: "poll_awaiting_review_manual", mode: "manual", status: pipeline.DeliveryStatusAwaitingReview, want: "poll"},
+		{name: "poll_awaiting_review_delegated", status: pipeline.DeliveryStatusAwaitingReview, want: "poll"},
 		{name: "poll_auto_merge_delegated", status: pipeline.DeliveryStatusAutoMergeEnabled, want: "poll"},
 		{name: "poll_merged_recovery", status: pipeline.DeliveryStatusMerged, want: "poll", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.PRMerged = true

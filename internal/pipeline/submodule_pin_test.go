@@ -525,7 +525,7 @@ func TestCIFixBlocksPushThatRevertsSubmodulePin(t *testing.T) {
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
 	run.PRURL = "https://github.com/owner/repo/pull/90"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	run.BaseCommit = strings.TrimSpace(runGitTest(t, repo, "rev-parse", "main"))
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)

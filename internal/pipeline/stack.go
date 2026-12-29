@@ -449,7 +449,7 @@ func (p *Pipeline) loadRunsSorted() []*RunState {
 }
 
 // updateDeliveryAfterStackSync aplica a transição de delivery após o sync de
-// um PR empilhado: manual volta a awaiting_review, delegated a pr_review (sem
+// um PR empilhado: manual e delegated voltam a awaiting_review (delegated sem
 // auto-merge), auto fica waiting_ci e marca StackResumePending quando já
 // desempilhado.
 func (p *Pipeline) updateDeliveryAfterStackSync(run *RunState) {
@@ -477,7 +477,7 @@ func (p *Pipeline) updateDeliveryAfterStackSync(run *RunState) {
 		delivery.AutoMergeMethod = ""
 		delivery.AutoMergeEnabledAt = time.Time{}
 		if !p.transitionDeliveryState(run, DeliveryTransition{
-			Status: DeliveryStatusPRReview,
+			Status: DeliveryStatusAwaitingReview,
 			Reason: "aguardando revisão do PR",
 		}) {
 			p.save(run, p.runDir(run))

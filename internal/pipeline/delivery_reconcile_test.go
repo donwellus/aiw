@@ -94,8 +94,8 @@ func TestDeliveryReconcileEligibleMatrix(t *testing.T) {
 		{name: "merging", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "merging" }, eligible: false},
 		{name: "open", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "open" }, eligible: true},
 		{name: "empty", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = "" }, eligible: true},
-		{name: "pr_review_manual", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusPRReview }, eligible: true},
-		{name: "manual_review_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusManualReview }, eligible: true},
+		{name: "pr_review_manual", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusPRReview }, eligible: false},
+		{name: "manual_review_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusManualReview }, eligible: false},
 		{name: "merged_sem_prmerged", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusMerged }, eligible: true},
 		{name: "manual_review_manual", mode: MergeModeManual, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusManualReview }, eligible: false},
 		{name: "pr_review_delegated", mode: MergeModeDelegated, mutate: func(r *RunState) { r.Delivery.Status = DeliveryStatusPRReview }, eligible: false},
@@ -159,8 +159,6 @@ func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
 		{name: "conflict", mode: MergeModeDelegated, status: "conflict"},
 		{name: "open", mode: MergeModeDelegated, status: "open"},
 		{name: "empty", mode: MergeModeDelegated, status: ""},
-		{name: "pr_review_manual", mode: MergeModeManual, status: DeliveryStatusPRReview},
-		{name: "manual_review_delegated", mode: MergeModeDelegated, status: DeliveryStatusManualReview},
 		{name: "merged_sem_prmerged", mode: MergeModeDelegated, status: DeliveryStatusMerged},
 		{name: "auto_paused", mode: MergeModeAuto, status: "paused"},
 		{name: "auto_waiting_ci", mode: MergeModeAuto, status: DeliveryStatusWaitingCI},
@@ -227,6 +225,39 @@ func TestReconcileMergedPRConcludesPausedRun(t *testing.T) {
 			}
 			if len(entries) != 1 {
 				t.Fatalf("nova run criada: %d diretórios", len(entries))
+			}
+		})
+	}
+}
+
+func TestPollDeliveryConcludesLegacyReviewStatuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		status string
+	}{
+		{name: "pr_review_manual", mode: MergeModeManual, status: DeliveryStatusPRReview},
+		{name: "manual_review_delegated", mode: MergeModeDelegated, status: DeliveryStatusManualReview},
+		{name: "pr_review_delegated", mode: MergeModeDelegated, status: DeliveryStatusPRReview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t, "run-poll-legacy-"+tc.name, tc.mode, tc.status)
+			f.stub.Status = prStatus{State: "MERGED", Mergeable: "UNKNOWN"}
+			result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
+			if err != nil {
+				t.Fatalf("PollDelivery: %v", err)
+			}
+			if result.Result != DeliveryPollMerged || !result.Merged || result.Skipped {
+				t.Fatalf("resultado = %+v", result)
+			}
+			loaded := f.reload(t)
+			if loaded.Status != "succeeded" || !loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusMerged {
+				t.Fatalf("run não concluída: %+v %+v", loaded, loaded.Delivery)
+			}
+			counts := eventCounts(t, f.cfg.Root, f.run.ID)
+			if counts["delivery.merged"] != 1 || counts["delivery.reconcile"] != 0 {
+				t.Fatalf("eventos = %+v", counts)
 			}
 		})
 	}
@@ -410,7 +441,7 @@ func TestReconcileMergedPRClosedNoop(t *testing.T) {
 				DeliveryMode: DeliveryModePR,
 				StackParent:  &StackParentState{TaskID: f.run.Task.ExternalID, RunID: f.run.ID},
 				PRURL:        "https://github.com/owner/repo/pull/43",
-				Delivery:     &DeliveryState{Provider: "github", Kind: "pull_request", Status: DeliveryStatusPRReview},
+				Delivery:     &DeliveryState{Provider: "github", Kind: "pull_request", Status: DeliveryStatusAwaitingReview},
 				Gates:        map[string]string{"spec": "approved", "plan": "approved"},
 				Artifacts:    map[string]string{},
 				CreatedAt:    time.Now().UTC(),
@@ -628,8 +659,15 @@ func TestReconcileMergedPRSelectionExclusions(t *testing.T) {
 				f.cfg.Delivery.Merge = MergeModeManual
 				f.run.Delivery.Status = DeliveryStatusManualReview
 			}},
+			{name: "pr_review_manual", mutate: func(f *deliveryPollFixture) {
+				f.cfg.Delivery.Merge = MergeModeManual
+				f.run.Delivery.Status = DeliveryStatusPRReview
+			}},
 			{name: "pr_review_delegated", mutate: func(f *deliveryPollFixture) {
 				f.run.Delivery.Status = DeliveryStatusPRReview
+			}},
+			{name: "manual_review_delegated", mutate: func(f *deliveryPollFixture) {
+				f.run.Delivery.Status = DeliveryStatusManualReview
 			}},
 			{name: "auto_merge_delegated", mutate: func(f *deliveryPollFixture) {
 				f.run.Delivery.Status = DeliveryStatusAutoMergeEnabled

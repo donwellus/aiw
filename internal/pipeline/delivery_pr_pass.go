@@ -411,8 +411,8 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 
 	// Bloqueios sem correção automática (check obrigatório falho ou PR não
 	// mergeável) são classificados como needs_decision antes do gate de
-	// aprovação: em PR ainda não aprovado eles não podem virar awaiting_review/
-	// pr_review nem waiting_ci.
+	// aprovação: em PR ainda não aprovado eles não podem virar awaiting_review
+	// nem waiting_ci.
 	if p.classifyPRBlockingNeedsDecision(run, status, &out) {
 		return out, nil
 	}
