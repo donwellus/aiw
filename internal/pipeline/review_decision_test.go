@@ -27,12 +27,15 @@ type reviewDecisionFixture struct {
 	workDir string
 }
 
-func reviewDecisionScripts(t *testing.T, dir string) (string, string) {
+func reviewDecisionScripts(t *testing.T, dir, runJSON string) (string, string) {
 	t.Helper()
 	correctBody := `#!/bin/sh
 dir='` + dir + `'
+runjson='` + runJSON + `'
 n=$(( $(cat "$dir/correct.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$dir/correct.count"
+if [ -f "$runjson" ]; then cp "$runjson" "$dir/run-during-correct-$n.json" 2>/dev/null || true; fi
+if [ -f "$dir/correct.fail" ]; then echo 'falha simulada do corretor' >&2; exit 1; fi
 printf '%s' "$1" > "$dir/correct-prompt-$n"
 case "$1" in
   *"JSON estrito"*)
@@ -54,8 +57,11 @@ esac
 `
 	reviewBody := `#!/bin/sh
 dir='` + dir + `'
+runjson='` + runJSON + `'
 n=$(( $(cat "$dir/review.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$dir/review.count"
+if [ -f "$runjson" ]; then cp "$runjson" "$dir/run-during-review-$n.json" 2>/dev/null || true; fi
+if [ -f "$dir/review.fail" ]; then echo 'falha simulada da revisão' >&2; exit 1; fi
 printf '%s' "$1" > "$dir/review-prompt-$n"
 cat "$dir/review.verdict"
 `
@@ -64,10 +70,16 @@ cat "$dir/review.verdict"
 
 func newReviewDecisionFixture(t *testing.T, runID string) *reviewDecisionFixture {
 	t.Helper()
-	h := newHoldFixture(t, MergeModeDelegated, runID)
+	return newReviewDecisionFixtureWithMode(t, MergeModeDelegated, runID)
+}
+
+func newReviewDecisionFixtureWithMode(t *testing.T, merge, runID string) *reviewDecisionFixture {
+	t.Helper()
+	h := newHoldFixture(t, merge, runID)
 	dir := t.TempDir()
 	f := &reviewDecisionFixture{holdFixture: h, workDir: dir}
-	correctBody, reviewBody := reviewDecisionScripts(t, dir)
+	runJSON := filepath.Join(h.cfg.RunsDir(), runID, "run.json")
+	correctBody, reviewBody := reviewDecisionScripts(t, dir, runJSON)
 	writeTestFile(t, filepath.Join(dir, "correct.sh"), correctBody)
 	writeTestFile(t, filepath.Join(dir, "review.sh"), reviewBody)
 	_ = os.Chmod(filepath.Join(dir, "correct.sh"), 0o755)
@@ -176,6 +188,119 @@ func readEventsNamed(t *testing.T, cfg *config.Config, runID, name string) []map
 		}
 	}
 	return out
+}
+
+const oldDecisionDeliveryReason = "motivo antigo da decisão"
+
+func (f *reviewDecisionFixture) seedDecisionDelivery(t *testing.T, mutate func(d *DeliveryState)) time.Time {
+	t.Helper()
+	run := f.reload(t)
+	if run.Delivery == nil {
+		run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", Branch: run.Branch}
+	}
+	mutate(run.Delivery)
+	if err := SaveRun(f.cfg, run); err != nil {
+		t.Fatalf("save seeded delivery: %v", err)
+	}
+	return run.Delivery.StartedAt
+}
+
+func (f *reviewDecisionFixture) applyAccepted(t *testing.T) {
+	t.Helper()
+	run := f.reload(t)
+	preview, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, f.acceptedInput())
+	if err != nil {
+		t.Fatalf("PreviewReviewDecision: %v", err)
+	}
+	if _, err := f.pipeline.ApplyReviewDecision(context.Background(), run.ID, preview.PreviewID); err != nil {
+		t.Fatalf("ApplyReviewDecision: %v", err)
+	}
+}
+
+func (f *reviewDecisionFixture) seedOldNeedsDecision(t *testing.T) time.Time {
+	t.Helper()
+	oldStarted := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	f.seedDecisionDelivery(t, func(d *DeliveryState) {
+		d.Status = DeliveryStatusNeedsDecision
+		d.ReviewOrigin = ReviewOriginExternal
+		d.Reason = oldDecisionDeliveryReason
+		d.DecisionBlocker = DecisionBlockerExternal
+		d.WorktreeInUse = false
+		d.WorktreeReason = ""
+		d.StartedAt = oldStarted
+	})
+	return oldStarted
+}
+
+func readCapturedRunJSON(t *testing.T, path string) *RunState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("lendo run.json capturado %s: %v", path, err)
+	}
+	var run RunState
+	if err := json.Unmarshal(data, &run); err != nil {
+		t.Fatalf("decodificando run.json capturado %s: %v", path, err)
+	}
+	return &run
+}
+
+func assertDecisionResumeFixingCapture(t *testing.T, captured *RunState, oldStarted time.Time) {
+	t.Helper()
+	if captured == nil || captured.Delivery == nil {
+		t.Fatal("captura sem delivery")
+	}
+	d := captured.Delivery
+	if d.Status != DeliveryStatusFixing || d.ReviewOrigin != ReviewOriginExternal || !d.WorktreeInUse {
+		t.Fatalf("delivery durante retomada = %+v; esperado fixing/external/worktree", d)
+	}
+	if strings.TrimSpace(d.Reason) == "" || strings.TrimSpace(d.WorktreeReason) == "" {
+		t.Fatalf("delivery fixing sem reason/worktree_reason: %+v", d)
+	}
+	if d.Reason == oldDecisionDeliveryReason || !strings.Contains(d.Reason, "decisão") {
+		t.Fatalf("reason de fixing deveria ser próprio da retomada: %q", d.Reason)
+	}
+	if !d.StartedAt.After(oldStarted) {
+		t.Fatalf("started_at de fixing = %v; esperado posterior a %v", d.StartedAt, oldStarted)
+	}
+	if d.DecisionBlocker != "" {
+		t.Fatalf("fixing não pode manter decision_blocker: %+v", d)
+	}
+	view := DeriveDeliveryStateView(captured)
+	if view == nil || view.Status != DeliveryStatusFixing || view.Owner != DeliveryOwnerAIW || !view.WorktreeInUse || view.ReviewOrigin != ReviewOriginExternal {
+		t.Fatalf("view durante retomada = %+v; esperado fixing/aiw/worktree", view)
+	}
+}
+
+func assertDecisionResumeBlockedDelivery(t *testing.T, f *reviewDecisionFixture, runID string, oldStarted time.Time, code string) {
+	t.Helper()
+	loaded := f.reloadByID(t, runID)
+	d := loaded.Delivery
+	if d == nil {
+		t.Fatal("delivery ausente após bloqueio")
+	}
+	if d.Status != DeliveryStatusNeedsDecision || d.DecisionBlocker != DecisionBlockerExternal ||
+		d.ReviewOrigin != ReviewOriginExternal || d.WorktreeInUse || d.WorktreeReason != "" {
+		t.Fatalf("delivery após bloqueio = %+v; esperado needs_decision/external/inativo", d)
+	}
+	if strings.TrimSpace(d.Reason) == "" || !strings.Contains(d.Reason, code) || d.Reason == oldDecisionDeliveryReason {
+		t.Fatalf("reason do bloqueio = %q; esperado conter %q e diferir do motivo antigo", d.Reason, code)
+	}
+	if !d.StartedAt.After(oldStarted) {
+		t.Fatalf("started_at do bloqueio = %v; esperado posterior a %v", d.StartedAt, oldStarted)
+	}
+	view := DeriveDeliveryStateView(loaded)
+	if view == nil || view.Status != DeliveryStatusNeedsDecision || view.Owner != DeliveryOwnerHuman || view.WorktreeInUse || view.Reason != d.Reason {
+		t.Fatalf("view após bloqueio = %+v; delivery=%+v", view, d)
+	}
+	statuses := deliveryStateStartedStatuses(t, f.cfg, runID)
+	if !containsSubsequence(statuses, []string{DeliveryStatusFixing, DeliveryStatusNeedsDecision}) {
+		t.Fatalf("sequência sem fixing -> needs_decision: %v", statuses)
+	}
+	started := deliveryTransitionEvent(t, f.cfg, runID, "delivery.state.started", DeliveryStatusFixing, DeliveryStatusNeedsDecision, -1)
+	if started["review_origin"] != ReviewOriginExternal || started["worktree_in_use"] != false || started["owner"] != DeliveryOwnerHuman {
+		t.Fatalf("started needs_decision = %+v", started)
+	}
 }
 
 func TestReviewDecisionPreviewApplyExactResumeAndPreserveWorktree(t *testing.T) {
@@ -706,6 +831,7 @@ func TestReviewDecisionBlocksNewDecisionsWhileActive(t *testing.T) {
 func TestReviewDecisionCorrectionBlockedAndExplicitResume(t *testing.T) {
 	f := newReviewDecisionFixture(t, "run-rd-blocked")
 	f.cfg.Delivery.MaxFixRounds = 0
+	oldStarted := f.seedOldNeedsDecision(t)
 	f.setVerdict(t, "DECISION: FIXED", "COMMIT: fix(review): ajuste", "ITEM_REPLY: review:R1 | FIXED | corrigido")
 	// Sem ITEM_REPLY FIXED? Tem. Vamos remover para bloquear por replies incompletos.
 	f.setVerdict(t, "DECISION: FIXED", "COMMIT: fix(review): ajuste")
@@ -725,6 +851,8 @@ func TestReviewDecisionCorrectionBlockedAndExplicitResume(t *testing.T) {
 	if st.DecisionResume == nil || st.DecisionResume.Phase != DecisionResumePhaseCorrectionBlocked || st.DecisionResume.LastError != "incomplete_item_replies" {
 		t.Fatalf("decision_resume = %+v", st.DecisionResume)
 	}
+	validateDeliveryStateTransitions(t, f.cfg, run.ID)
+	assertDecisionResumeBlockedDelivery(t, f, run.ID, oldStarted, "incomplete_item_replies")
 	if len(st.Decisions) != 1 || st.Decisions[0].Status != ReviewDecisionStatusAcceptedPendingCorrection {
 		t.Fatalf("status ACCEPT deveria continuar pendente: %+v", st.Decisions)
 	}
@@ -761,10 +889,14 @@ func TestReviewDecisionCorrectionBlockedAndExplicitResume(t *testing.T) {
 	if st.Rounds != 0 {
 		t.Fatalf("Rounds não pode aumentar: %d", st.Rounds)
 	}
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusFixing {
+		t.Fatalf("entrega não pode permanecer em fixing após sucesso: %+v", loaded.Delivery)
+	}
 }
 
 func TestReviewDecisionProportionalBlockedAndResume(t *testing.T) {
 	f := newReviewDecisionFixture(t, "run-rd-proportional")
+	oldStarted := f.seedOldNeedsDecision(t)
 	f.setReviewVerdict(t, "DECISION: BLOCKED\nBLOCKING: falta cobrir caso de erro")
 	run := f.reload(t)
 	headBeforeBlock := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
@@ -781,6 +913,9 @@ func TestReviewDecisionProportionalBlockedAndResume(t *testing.T) {
 	if st.DecisionResume == nil || st.DecisionResume.Phase != DecisionResumePhaseProportionalBlocked || st.DecisionResume.ProportionalAttempts != 1 || st.DecisionResume.LastError != "review_blocked" {
 		t.Fatalf("decision_resume = %+v", st.DecisionResume)
 	}
+	validateDeliveryStateTransitions(t, f.cfg, run.ID)
+	assertDecisionResumeBlockedDelivery(t, f, run.ID, oldStarted, "review_blocked")
+	blockedStarted := loaded.Delivery.StartedAt
 	if len(f.reviewer.calls) != 0 {
 		t.Fatalf("bloqueio proporcional não pode responder ACCEPT: %+v", f.reviewer.calls)
 	}
@@ -809,10 +944,18 @@ func TestReviewDecisionProportionalBlockedAndResume(t *testing.T) {
 	// Resume explícito: nova tentativa apenas da validação, sem corretor.
 	f.setReviewVerdict(t, "DECISION: APPROVED")
 	_, _ = f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
+	resumedReview := readCapturedRunJSON(t, filepath.Join(f.workDir, "run-during-review-2.json"))
+	assertDecisionResumeFixingCapture(t, resumedReview, oldStarted)
+	if !resumedReview.Delivery.StartedAt.After(blockedStarted) {
+		t.Fatalf("started_at da retomada = %v; esperado posterior ao bloqueio %v", resumedReview.Delivery.StartedAt, blockedStarted)
+	}
 	loaded = f.reload(t)
 	st = loaded.ExternalReview
 	if st.DecisionResume != nil {
 		t.Fatalf("decision_resume deveria limpar após aprovação: %+v", st.DecisionResume)
+	}
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusFixing {
+		t.Fatalf("entrega não pode permanecer em fixing após aprovação: %+v", loaded.Delivery)
 	}
 	if st.Decisions[0].Status != ReviewDecisionStatusFixed || st.Decisions[0].FixedSHA == "" {
 		t.Fatalf("decisão não concluiu: %+v", st.Decisions)
@@ -886,6 +1029,7 @@ func TestReviewDecisionCorrectionVerdictsBlock(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newReviewDecisionFixture(t, "run-rd-verdict")
+			oldStarted := f.seedOldNeedsDecision(t)
 			f.setVerdict(t, tc.lines...)
 			run := f.reload(t)
 			preview, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, f.acceptedInput())
@@ -926,6 +1070,8 @@ func TestReviewDecisionCorrectionVerdictsBlock(t *testing.T) {
 			if len(blocked) != 1 || blocked[0]["reason"] != tc.reason {
 				t.Fatalf("eventos blocked = %+v", blocked)
 			}
+			validateDeliveryStateTransitions(t, f.cfg, run.ID)
+			assertDecisionResumeBlockedDelivery(t, f, run.ID, oldStarted, tc.reason)
 			if tc.reason == "commit_invalid" && f.correctCalls(t) != 3 {
 				t.Fatalf("retry único de commit deveria chamar corretor 2 vezes na rodada (preview+correção+retry): %d", f.correctCalls(t))
 			}
@@ -1185,70 +1331,118 @@ func TestReviewDecisionBlocksNewDecisionsAcrossActivePhasesAndAfterCleanup(t *te
 }
 
 func TestReviewDecisionPartialAcceptKeepsDeliveryPending(t *testing.T) {
-	f := newReviewDecisionFixture(t, "run-rd-partial-accept")
-	run := f.reload(t)
-	run.ExternalReview.PendingDecision = []string{"review:R1", "review:R2"}
-	if err := SaveRun(f.cfg, run); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name  string
+		merge string
+		runID string
+	}{
+		{"delegated", MergeModeDelegated, "run-rd-partial-accept"},
+		{"manual", MergeModeManual, "run-rd-partial-accept-manual"},
 	}
-	f.reviewer.review.Feedback = append(f.reviewer.review.Feedback, source.PullRequestFeedback{
-		ID: "review:R2", Kind: "review", Author: "bia", Body: "Outro ponto.", URL: "u2",
-	})
-	preview, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, f.acceptedInput())
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewDecisionFixtureWithMode(t, tc.merge, tc.runID)
+			oldStarted := f.seedOldNeedsDecision(t)
+			run := f.reload(t)
+			run.ExternalReview.PendingDecision = []string{"review:R1", "review:R2"}
+			if err := SaveRun(f.cfg, run); err != nil {
+				t.Fatal(err)
+			}
+			f.reviewer.review.Feedback = append(f.reviewer.review.Feedback, source.PullRequestFeedback{
+				ID: "review:R2", Kind: "review", Author: "bia", Body: "Outro ponto.", URL: "u2",
+			})
+			preview, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, f.acceptedInput())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := f.pipeline.ApplyReviewDecision(context.Background(), run.ID, preview.PreviewID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.NeedsResume || len(result.PendingDecision) != 1 || result.PendingDecision[0] != "review:R2" {
+				t.Fatalf("result = %+v", result)
+			}
+			if _, err := f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("resume deveria concluir com entrega pendente: %v", err)
+			}
+			corrected := readCapturedRunJSON(t, filepath.Join(f.workDir, "run-during-correct-2.json"))
+			assertDecisionResumeFixingCapture(t, corrected, oldStarted)
+			loaded := f.reload(t)
+			st := loaded.ExternalReview
+			if st.DecisionResume != nil || len(st.Decisions) != 1 || st.Decisions[0].Status != ReviewDecisionStatusFixed {
+				t.Fatalf("retomada ACCEPT não concluiu corretamente: %+v", st)
+			}
+			if len(st.PendingDecision) != 1 || st.PendingDecision[0] != "review:R2" {
+				t.Fatalf("pending_decision = %+v", st.PendingDecision)
+			}
+			assertPendingDecisionDelivery(t, f, loaded, oldStarted, corrected.Delivery.StartedAt)
+			callsBefore := f.correctCalls(t)
+			headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
+			if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollNeedsDecision || !strings.Contains(poll.Reason, holdReason) {
+				t.Fatalf("poll = %+v err=%v", poll, err)
+			}
+			if f.correctCalls(t) != callsBefore {
+				t.Fatal("poll não pode chamar corretor com decisão parcial")
+			}
+			f.assertNotArmed(t)
+			afterPoll := f.reload(t)
+			assertPendingDecisionDelivery(t, f, afterPoll, oldStarted, corrected.Delivery.StartedAt)
+			if _, err := f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("resume explícito deveria permanecer pendente: %v", err)
+			}
+			if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
+				t.Fatalf("resume com pendência não pode criar commit: %s -> %s", headBefore, headAfter)
+			}
+			afterResume := f.reload(t)
+			assertPendingDecisionDelivery(t, f, afterResume, oldStarted, corrected.Delivery.StartedAt)
+			preview2, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, ReviewDecisionPreviewInput{
+				Origin:    "cli",
+				Decisions: []ReviewDecisionInput{{ItemID: "review:R2", Decision: "REJECT", Reason: "fora"}},
+			})
+			if err != nil {
+				t.Fatalf("preview restante: %v", err)
+			}
+			if _, err := f.pipeline.ApplyReviewDecision(context.Background(), run.ID, preview2.PreviewID); err != nil {
+				t.Fatal(err)
+			}
+			final := f.reload(t)
+			if final.ExternalReview.DecisionResume != nil || len(final.ExternalReview.PendingDecision) != 0 || len(final.ExternalReview.Decisions) != 2 {
+				t.Fatalf("estado final = %+v", final.ExternalReview)
+			}
+		})
 	}
-	result, err := f.pipeline.ApplyReviewDecision(context.Background(), run.ID, preview.PreviewID)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func assertPendingDecisionDelivery(t *testing.T, f *reviewDecisionFixture, loaded *RunState, oldStarted, resumeStarted time.Time) {
+	t.Helper()
+	d := loaded.Delivery
+	if d == nil {
+		t.Fatal("delivery ausente na decisão parcial")
 	}
-	if !result.NeedsResume || len(result.PendingDecision) != 1 || result.PendingDecision[0] != "review:R2" {
-		t.Fatalf("result = %+v", result)
+	if d.Status != DeliveryStatusNeedsDecision || d.DecisionBlocker != DecisionBlockerExternal ||
+		d.ReviewOrigin != ReviewOriginExternal || d.WorktreeInUse || d.WorktreeReason != "" {
+		t.Fatalf("delivery na decisão parcial = %+v; esperado needs_decision/external/inativo", d)
 	}
-	if _, err := f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("resume deveria concluir com entrega pendente: %v", err)
+	if strings.TrimSpace(d.Reason) == "" || !strings.Contains(d.Reason, holdReason) {
+		t.Fatalf("reason na decisão parcial = %q; esperado conter %q", d.Reason, holdReason)
 	}
-	loaded := f.reload(t)
-	st := loaded.ExternalReview
-	if st.DecisionResume != nil || len(st.Decisions) != 1 || st.Decisions[0].Status != ReviewDecisionStatusFixed {
-		t.Fatalf("retomada ACCEPT não concluiu corretamente: %+v", st)
+	if !d.StartedAt.After(oldStarted) || !d.StartedAt.After(resumeStarted) {
+		t.Fatalf("started_at da decisão parcial = %v; esperado posterior a %v e a %v", d.StartedAt, oldStarted, resumeStarted)
 	}
-	if len(st.PendingDecision) != 1 || st.PendingDecision[0] != "review:R2" {
-		t.Fatalf("pending_decision = %+v", st.PendingDecision)
+	view := DeriveDeliveryStateView(loaded)
+	if view == nil || view.Status != DeliveryStatusNeedsDecision || view.Owner != DeliveryOwnerHuman || view.WorktreeInUse {
+		t.Fatalf("view na decisão parcial = %+v; esperado needs_decision/human/inativo", view)
 	}
-	callsBefore := f.correctCalls(t)
-	headBefore := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD"))
-	if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollNeedsDecision || !strings.Contains(poll.Reason, holdReason) {
-		t.Fatalf("poll = %+v err=%v", poll, err)
+	statuses := deliveryStateStartedStatuses(t, f.cfg, loaded.ID)
+	if !containsSubsequence(statuses, []string{DeliveryStatusFixing, DeliveryStatusNeedsDecision}) {
+		t.Fatalf("sequência sem fixing -> needs_decision: %v", statuses)
 	}
-	if f.correctCalls(t) != callsBefore {
-		t.Fatal("poll não pode chamar corretor com decisão parcial")
-	}
-	f.assertNotArmed(t)
-	if _, err := f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("resume explícito deveria permanecer pendente: %v", err)
-	}
-	if headAfter := strings.TrimSpace(runTestGit(t, run.Worktree, "rev-parse", "HEAD")); headAfter != headBefore {
-		t.Fatalf("resume com pendência não pode criar commit: %s -> %s", headBefore, headAfter)
-	}
-	preview2, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, ReviewDecisionPreviewInput{
-		Origin:    "cli",
-		Decisions: []ReviewDecisionInput{{ItemID: "review:R2", Decision: "REJECT", Reason: "fora"}},
-	})
-	if err != nil {
-		t.Fatalf("preview restante: %v", err)
-	}
-	if _, err := f.pipeline.ApplyReviewDecision(context.Background(), run.ID, preview2.PreviewID); err != nil {
-		t.Fatal(err)
-	}
-	final := f.reload(t)
-	if final.ExternalReview.DecisionResume != nil || len(final.ExternalReview.PendingDecision) != 0 || len(final.ExternalReview.Decisions) != 2 {
-		t.Fatalf("estado final = %+v", final.ExternalReview)
-	}
+	validateDeliveryStateTransitions(t, f.cfg, loaded.ID)
 }
 
 func TestReviewDecisionProportionalRedTestsNoCorrectorOnResume(t *testing.T) {
 	f := newReviewDecisionFixture(t, "run-rd-prop-red")
+	oldStarted := f.seedOldNeedsDecision(t)
 	f.cfg.Defaults.MaxTestRetries = 0
 	f.cfg.Codebase.TestCommands = []string{"test -f allow-tests.txt"}
 	run := f.reload(t)
@@ -1284,6 +1478,9 @@ func TestReviewDecisionProportionalRedTestsNoCorrectorOnResume(t *testing.T) {
 	if f.reviewCalls(t) != 0 {
 		t.Fatalf("revisão proporcional não deveria rodar com testes vermelhos: %d", f.reviewCalls(t))
 	}
+	validateDeliveryStateTransitions(t, f.cfg, run.ID)
+	assertDecisionResumeBlockedDelivery(t, f, run.ID, oldStarted, "tests_failed")
+	firstBlockStarted := loaded.Delivery.StartedAt
 	correctBefore := f.correctCalls(t)
 	if poll, err := f.pipeline.PollDelivery(context.Background(), run.ID); err != nil || poll.Result != DeliveryPollChecksFailed || !strings.Contains(poll.Reason, "proportional_blocked") {
 		t.Fatalf("poll = %+v err=%v", poll, err)
@@ -1315,6 +1512,11 @@ func TestReviewDecisionProportionalRedTestsNoCorrectorOnResume(t *testing.T) {
 	if len(blockedEvents) != 2 || blockedEvents[0]["attempt"] != float64(1) || blockedEvents[1]["attempt"] != float64(2) || blockedEvents[1]["reason"] != "tests_failed" {
 		t.Fatalf("eventos proportional_blocked = %+v", blockedEvents)
 	}
+	assertDecisionResumeBlockedDelivery(t, f, run.ID, oldStarted, "tests_failed")
+	loaded = f.reload(t)
+	if !loaded.Delivery.StartedAt.After(firstBlockStarted) {
+		t.Fatalf("started_at do segundo bloqueio = %v; esperado posterior a %v", loaded.Delivery.StartedAt, firstBlockStarted)
+	}
 	// Corrigindo o worktree, o resume passa e conclui a entrega.
 	writeTestFile(t, filepath.Join(run.Worktree, "allow-tests.txt"), "ok\n")
 	_, _ = f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true})
@@ -1322,6 +1524,9 @@ func TestReviewDecisionProportionalRedTestsNoCorrectorOnResume(t *testing.T) {
 	st = loaded.ExternalReview
 	if st.DecisionResume != nil || st.Decisions[0].Status != ReviewDecisionStatusFixed || st.Decisions[0].FixedSHA == "" {
 		t.Fatalf("estado final = %+v", st)
+	}
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusFixing {
+		t.Fatalf("entrega não pode permanecer em fixing após sucesso: %+v", loaded.Delivery)
 	}
 	if f.reviewCalls(t) != 1 {
 		t.Fatalf("revisão proporcional deveria rodar 1 vez: %d", f.reviewCalls(t))
@@ -1333,6 +1538,7 @@ func TestReviewDecisionProportionalRedTestsNoCorrectorOnResume(t *testing.T) {
 
 func TestReviewDecisionProportionalInvalidReviewVerdictBlocks(t *testing.T) {
 	f := newReviewDecisionFixture(t, "run-rd-prop-invalid")
+	oldStarted := f.seedOldNeedsDecision(t)
 	f.setReviewVerdict(t, "DECISION: MAYBE")
 	run := f.reload(t)
 	preview, err := f.pipeline.PreviewReviewDecision(context.Background(), run.ID, f.acceptedInput())
@@ -1364,6 +1570,8 @@ func TestReviewDecisionProportionalInvalidReviewVerdictBlocks(t *testing.T) {
 	if got := readEventsNamed(t, f.cfg, run.ID, "external_review.proportional_blocked"); len(got) != 1 || got[0]["reason"] != "invalid_review_verdict" {
 		t.Fatalf("eventos = %+v", got)
 	}
+	validateDeliveryStateTransitions(t, f.cfg, run.ID)
+	assertDecisionResumeBlockedDelivery(t, f, run.ID, oldStarted, "invalid_review_verdict")
 }
 
 func TestReviewDecisionPRApprovalCommentDoesNotDecide(t *testing.T) {
@@ -1463,6 +1671,228 @@ func TestReviewDecisionCommitRetryVerdictChangedBlocks(t *testing.T) {
 			if got := readEventsNamed(t, f.cfg, run.ID, "external_review.decision_correction_blocked"); len(got) != 1 || got[0]["reason"] != tc.reason {
 				t.Fatalf("eventos = %+v", got)
 			}
+		})
+	}
+}
+
+func TestReviewDecisionResumeShowsFixingDuringCorrectionAndValidation(t *testing.T) {
+	f := newReviewDecisionFixture(t, "run-rd-fixing")
+	oldStarted := f.seedOldNeedsDecision(t)
+	run := f.reload(t)
+	marker := filepath.Join(f.workDir, "run-during-validation.json")
+	runJSON := filepath.Join(f.cfg.RunsDir(), run.ID, "run.json")
+	f.cfg.Codebase.TestCommands = []string{"cp '" + runJSON + "' '" + marker + "'"}
+	f.applyAccepted(t)
+	if _, err := f.pipeline.Resume(context.Background(), run.ID, Options{AutoApprove: true, DisableWriteBack: true}); err != nil && !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("Resume: %v", err)
+	}
+	correction := readCapturedRunJSON(t, filepath.Join(f.workDir, "run-during-correct-2.json"))
+	assertDecisionResumeFixingCapture(t, correction, oldStarted)
+	validation := readCapturedRunJSON(t, marker)
+	assertDecisionResumeFixingCapture(t, validation, oldStarted)
+	review := readCapturedRunJSON(t, filepath.Join(f.workDir, "run-during-review-1.json"))
+	assertDecisionResumeFixingCapture(t, review, oldStarted)
+	if !correction.Delivery.StartedAt.Equal(validation.Delivery.StartedAt) || !correction.Delivery.StartedAt.Equal(review.Delivery.StartedAt) {
+		t.Fatalf("started_at deveria ser único na retomada: corretor=%v teste=%v revisão=%v",
+			correction.Delivery.StartedAt, validation.Delivery.StartedAt, review.Delivery.StartedAt)
+	}
+	loaded := f.reload(t)
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusFixing {
+		t.Fatalf("entrega não pode permanecer em fixing após sucesso: %+v", loaded.Delivery)
+	}
+	if loaded.ExternalReview.DecisionResume != nil {
+		t.Fatalf("decision_resume deveria ser limpo: %+v", loaded.ExternalReview.DecisionResume)
+	}
+	if len(loaded.ExternalReview.Decisions) != 1 || loaded.ExternalReview.Decisions[0].Status != ReviewDecisionStatusFixed || loaded.ExternalReview.Decisions[0].FixedSHA == "" {
+		t.Fatalf("decisão não concluiu: %+v", loaded.ExternalReview.Decisions)
+	}
+	if loaded.ExternalReview.Rounds != 0 {
+		t.Fatalf("Rounds não deveria mudar: %d", loaded.ExternalReview.Rounds)
+	}
+	if len(readEventsNamed(t, f.cfg, run.ID, "external_review.proportional_approved")) != 1 {
+		t.Fatal("evento proportional_approved ausente")
+	}
+	validateDeliveryStateTransitions(t, f.cfg, run.ID)
+}
+
+func TestReviewDecisionResumePauseAndEngineErrorLeaveNonActiveDelivery(t *testing.T) {
+	cases := []struct {
+		name          string
+		setup         func(t *testing.T, f *reviewDecisionFixture, runID string)
+		wantRunStatus string
+		wantPause     bool
+	}{
+		{
+			name: "pausa durante correção",
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				sw := newPauseSwitch(t, "run", f.cfg, runID)
+				probeCalls(f.pipeline).during("stage.external-review#1", sw.on)
+			},
+			wantRunStatus: "paused",
+			wantPause:     true,
+		},
+		{
+			name: "pausa durante validação",
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				sw := newPauseSwitch(t, "run", f.cfg, runID)
+				probeCalls(f.pipeline).during("stage.test#1", sw.on)
+			},
+			wantRunStatus: "paused",
+			wantPause:     true,
+		},
+		{
+			name: "erro do corretor",
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				writeTestFile(t, filepath.Join(f.workDir, "correct.fail"), "1\n")
+			},
+			wantRunStatus: "failed",
+		},
+		{
+			name: "erro da revisão proporcional",
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				writeTestFile(t, filepath.Join(f.workDir, "review.fail"), "1\n")
+			},
+			wantRunStatus: "failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewDecisionFixture(t, "run-rd-pause-error")
+			oldStarted := f.seedOldNeedsDecision(t)
+			f.applyAccepted(t)
+			tc.setup(t, f, "run-rd-pause-error")
+			_, err := f.pipeline.Resume(context.Background(), "run-rd-pause-error", Options{AutoApprove: true, DisableWriteBack: true})
+			if err == nil {
+				t.Fatal("Resume deveria falhar")
+			}
+			if tc.wantPause && !errors.Is(err, ErrPauseRequested) {
+				t.Fatalf("erro = %v; esperado ErrPauseRequested", err)
+			}
+			loaded := f.reload(t)
+			if loaded.Status != tc.wantRunStatus {
+				t.Fatalf("status da run = %q; esperado %q", loaded.Status, tc.wantRunStatus)
+			}
+			d := loaded.Delivery
+			if d == nil {
+				t.Fatal("delivery ausente após interrupção")
+			}
+			if IsActiveDeliveryStatus(d.Status) || d.Status != DeliveryStatusNeedsDecision {
+				t.Fatalf("delivery após interrupção = %+v; esperado needs_decision não ativo", d)
+			}
+			if d.WorktreeInUse || d.WorktreeReason != "" {
+				t.Fatalf("worktree deveria estar fora de uso: %+v", d)
+			}
+			if d.Reason != oldDecisionDeliveryReason || !d.StartedAt.Equal(oldStarted) {
+				t.Fatalf("snapshot anterior deveria ser restaurado: delivery=%+v antigo=%v/%q", d, oldStarted, oldDecisionDeliveryReason)
+			}
+			view := DeriveDeliveryStateView(loaded)
+			if view == nil || view.Status != DeliveryStatusNeedsDecision || view.Owner != DeliveryOwnerHuman || view.WorktreeInUse {
+				t.Fatalf("view após interrupção = %+v", view)
+			}
+			validateDeliveryStateTransitions(t, f.cfg, loaded.ID)
+		})
+	}
+}
+
+func TestReviewDecisionResumeFallbackWhenSnapshotMissingOrActive(t *testing.T) {
+	oldFixingStarted := time.Date(2025, 2, 2, 8, 0, 0, 0, time.UTC)
+	seedActiveFixing := func(t *testing.T, f *reviewDecisionFixture) time.Time {
+		t.Helper()
+		f.seedDecisionDelivery(t, func(d *DeliveryState) {
+			d.Status = DeliveryStatusFixing
+			d.ReviewOrigin = ReviewOriginExternal
+			d.Reason = "fixing antigo"
+			d.DecisionBlocker = ""
+			d.WorktreeInUse = true
+			d.WorktreeReason = "fixing antigo"
+			d.StartedAt = oldFixingStarted
+		})
+		return oldFixingStarted
+	}
+	seedNilDelivery := func(t *testing.T, f *reviewDecisionFixture) time.Time {
+		t.Helper()
+		run := f.reload(t)
+		run.Delivery = nil
+		if err := SaveRun(f.cfg, run); err != nil {
+			t.Fatalf("save nil delivery: %v", err)
+		}
+		return time.Time{}
+	}
+	cases := []struct {
+		name          string
+		seed          func(t *testing.T, f *reviewDecisionFixture) time.Time
+		setup         func(t *testing.T, f *reviewDecisionFixture, runID string)
+		wantRunStatus string
+		wantPause     bool
+	}{
+		{
+			name: "snapshot fixing com pausa",
+			seed: seedActiveFixing,
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				sw := newPauseSwitch(t, "run", f.cfg, runID)
+				probeCalls(f.pipeline).during("stage.external-review#1", sw.on)
+			},
+			wantRunStatus: "paused",
+			wantPause:     true,
+		},
+		{
+			name: "snapshot fixing com erro de engine",
+			seed: seedActiveFixing,
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				writeTestFile(t, filepath.Join(f.workDir, "correct.fail"), "1\n")
+			},
+			wantRunStatus: "failed",
+		},
+		{
+			name: "delivery ausente com erro de engine",
+			seed: seedNilDelivery,
+			setup: func(t *testing.T, f *reviewDecisionFixture, runID string) {
+				writeTestFile(t, filepath.Join(f.workDir, "correct.fail"), "1\n")
+			},
+			wantRunStatus: "failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewDecisionFixture(t, "run-rd-fallback")
+			oldStarted := tc.seed(t, f)
+			f.applyAccepted(t)
+			tc.setup(t, f, "run-rd-fallback")
+			_, err := f.pipeline.Resume(context.Background(), "run-rd-fallback", Options{AutoApprove: true, DisableWriteBack: true})
+			if err == nil {
+				t.Fatal("Resume deveria falhar")
+			}
+			if tc.wantPause && !errors.Is(err, ErrPauseRequested) {
+				t.Fatalf("erro = %v; esperado ErrPauseRequested", err)
+			}
+			loaded := f.reload(t)
+			if loaded.Status != tc.wantRunStatus {
+				t.Fatalf("status da run = %q; esperado %q", loaded.Status, tc.wantRunStatus)
+			}
+			d := loaded.Delivery
+			if d == nil {
+				t.Fatal("delivery ausente após fallback")
+			}
+			if d.Status != DeliveryStatusNeedsDecision || d.DecisionBlocker != DecisionBlockerExternal || d.WorktreeInUse || d.WorktreeReason != "" {
+				t.Fatalf("delivery de fallback = %+v; esperado needs_decision/external/inativo", d)
+			}
+			if strings.TrimSpace(d.Reason) == "" || d.Reason == "fixing antigo" || d.Reason == oldDecisionDeliveryReason {
+				t.Fatalf("reason de fallback inválido: %q", d.Reason)
+			}
+			if !oldStarted.IsZero() && !d.StartedAt.After(oldStarted) {
+				t.Fatalf("started_at de fallback = %v; esperado posterior a %v", d.StartedAt, oldStarted)
+			}
+			if IsActiveDeliveryStatus(d.Status) {
+				t.Fatalf("fallback não pode permanecer ativo: %+v", d)
+			}
+			view := DeriveDeliveryStateView(loaded)
+			if view == nil || view.Status != DeliveryStatusNeedsDecision || view.Owner != DeliveryOwnerHuman || view.WorktreeInUse {
+				t.Fatalf("view de fallback = %+v", view)
+			}
+			if loaded.ExternalReview == nil || loaded.ExternalReview.DecisionResume == nil || loaded.ExternalReview.DecisionResume.Phase == DecisionResumePhaseCompleted {
+				t.Fatalf("fase da retomada deveria permanecer preservada: %+v", loaded.ExternalReview)
+			}
+			validateDeliveryStateTransitions(t, f.cfg, loaded.ID)
 		})
 	}
 }
