@@ -26,6 +26,97 @@ func decisionResumeActiveError(run *RunState) error {
 	return fmt.Errorf("%w: %s", ErrDeliveryPending, decisionResumePendingReason(run))
 }
 
+const decisionResumeFixingReason = "corrigindo itens aceitos na decisão"
+
+// decisionResumeBlockedError distingue estruturalmente um bloqueio persistido
+// da retomada (que já transicionou a entrega para needs_decision) de pausa ou
+// erro comum de engine/validação/commit, sem depender apenas de
+// errors.Is(err, ErrDeliveryPending).
+type decisionResumeBlockedError struct {
+	err error
+}
+
+func (e *decisionResumeBlockedError) Error() string {
+	if e == nil || e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e *decisionResumeBlockedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+func isDecisionResumeBlockedError(err error) bool {
+	var blocked *decisionResumeBlockedError
+	return errors.As(err, &blocked)
+}
+
+func decisionResumeBlockedTransitionReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "bloqueio na retomada de decisão"
+	}
+	return "retomada de decisão bloqueada: " + reason
+}
+
+func (p *Pipeline) enterDecisionResumeFixing(run *RunState) {
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:         DeliveryStatusFixing,
+		ReviewOrigin:   ReviewOriginExternal,
+		Reason:         decisionResumeFixingReason,
+		WorktreeInUse:  true,
+		WorktreeReason: decisionResumeFixingReason,
+	})
+}
+
+func (p *Pipeline) transitionDecisionResumeBlocked(run *RunState, reason string) {
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:          DeliveryStatusNeedsDecision,
+		ReviewOrigin:    ReviewOriginExternal,
+		Reason:          decisionResumeBlockedTransitionReason(reason),
+		DecisionBlocker: DecisionBlockerExternal,
+	})
+}
+
+// restoreDecisionResumeDelivery desfaz a entrada em fixing quando a retomada é
+// interrompida por pausa/erro comum. Restaura o snapshot apenas se ele for não
+// ativo; snapshot ausente/ativo cai no fallback needs_decision para nunca
+// deixar a run parada em um estado ativo.
+func (p *Pipeline) restoreDecisionResumeDelivery(run *RunState, snapshot *DeliveryState) {
+	if snapshot != nil && strings.TrimSpace(snapshot.Status) != "" && !IsActiveDeliveryStatus(snapshot.Status) {
+		p.restoreDeliverySnapshot(run, snapshot, "")
+		return
+	}
+	reason := decisionResumePendingReason(run)
+	if strings.TrimSpace(reason) == "" {
+		reason = externalDecisionPendingReason
+	}
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:          DeliveryStatusNeedsDecision,
+		ReviewOrigin:    ReviewOriginExternal,
+		Reason:          reason,
+		DecisionBlocker: DecisionBlockerExternal,
+	})
+}
+
+// settleDecisionResumePendingDelivery garante que uma retomada concluída com
+// itens ainda pendentes de decisão humana não fique persistida em fixing.
+func (p *Pipeline) settleDecisionResumePendingDelivery(run *RunState) {
+	if run == nil || run.ExternalReview == nil || len(run.ExternalReview.PendingDecision) == 0 {
+		return
+	}
+	p.transitionDeliveryState(run, DeliveryTransition{
+		Status:          DeliveryStatusNeedsDecision,
+		ReviewOrigin:    ReviewOriginExternal,
+		Reason:          externalDecisionPendingReason,
+		DecisionBlocker: DecisionBlockerExternal,
+	})
+}
+
 func batchDecisionsForResume(run *RunState, dr *ExternalReviewDecisionResume) []ExternalReviewDecision {
 	if run == nil || run.ExternalReview == nil || dr == nil {
 		return nil
@@ -114,18 +205,28 @@ func (p *Pipeline) runDecisionResume(ctx context.Context, run *RunState, trace t
 	if dr.Phase == DecisionResumePhaseCompleted {
 		run.ExternalReview.DecisionResume = nil
 		p.save(run, p.runDir(run))
+		p.settleDecisionResumePendingDelivery(run)
 		return true, nil
 	}
 	if !isActiveDecisionResumePhase(dr.Phase) {
 		return false, nil
 	}
 
+	previousDelivery := snapshotDeliveryState(run)
+	p.enterDecisionResumeFixing(run)
+
+	handleErr := func(err error) (bool, error) {
+		if !isDecisionResumeBlockedError(err) {
+			p.restoreDecisionResumeDelivery(run, previousDelivery)
+		}
+		return true, err
+	}
+
 	resumedFromProportionalBlocked := dr.Phase == DecisionResumePhaseProportionalBlocked
+	var resumeErr error
 	switch dr.Phase {
 	case DecisionResumePhasePendingCorrection, DecisionResumePhaseCorrectionBlocked:
-		if err := p.runDecisionCorrectionRound(ctx, run, dr, trace, budget); err != nil {
-			return true, err
-		}
+		resumeErr = p.runDecisionCorrectionRound(ctx, run, dr, trace, budget)
 	case DecisionResumePhaseValidating:
 		// segue para a validação proporcional abaixo.
 	case DecisionResumePhaseProportionalBlocked:
@@ -135,15 +236,19 @@ func (p *Pipeline) runDecisionResume(ctx context.Context, run *RunState, trace t
 			"amendment_id": dr.AmendmentID,
 		})
 	default:
-		return true, fmt.Errorf("%w: fase de decision_resume desconhecida: %s", ErrDeliveryPending, dr.Phase)
+		resumeErr = fmt.Errorf("%w: fase de decision_resume desconhecida: %s", ErrDeliveryPending, dr.Phase)
+	}
+	if resumeErr != nil {
+		return handleErr(resumeErr)
 	}
 	if dr.Phase == DecisionResumePhaseValidating || dr.Phase == DecisionResumePhaseProportionalBlocked {
 		// Retomada explícita de proportional_blocked não chama o corretor:
 		// apenas reexecuta a validação proporcional sobre o worktree atual.
 		if err := p.runDecisionProportionalValidation(ctx, run, dr, trace, budget, !resumedFromProportionalBlocked); err != nil {
-			return true, err
+			return handleErr(err)
 		}
 	}
+	p.settleDecisionResumePendingDelivery(run)
 	return true, nil
 }
 
@@ -346,8 +451,9 @@ func (p *Pipeline) blockDecisionCorrection(run *RunState, dr *ExternalReviewDeci
 		"items":         append([]string(nil), dr.AcceptedItemIDs...),
 		"artifact_path": dr.ArtifactPath,
 	})
+	p.transitionDecisionResumeBlocked(run, reason)
 	p.mirror(run)
-	return fmt.Errorf("%w: rodada de decisão bloqueada (%s); veja %s", ErrDeliveryPending, reason, dr.ArtifactPath)
+	return &decisionResumeBlockedError{err: fmt.Errorf("%w: rodada de decisão bloqueada (%s); veja %s", ErrDeliveryPending, reason, dr.ArtifactPath)}
 }
 
 func parseProportionalReview(text string) (string, []string) {
@@ -407,8 +513,9 @@ func (p *Pipeline) blockDecisionProportional(run *RunState, dr *ExternalReviewDe
 		meta["detail"] = detail
 	}
 	appendEvent(p.runDir(run), "external_review.proportional_blocked", meta)
+	p.transitionDecisionResumeBlocked(run, reason)
 	p.mirror(run)
-	return fmt.Errorf("%w: validação proporcional bloqueada (%s); veja %s", ErrDeliveryPending, reason, dr.ArtifactPath)
+	return &decisionResumeBlockedError{err: fmt.Errorf("%w: validação proporcional bloqueada (%s); veja %s", ErrDeliveryPending, reason, dr.ArtifactPath)}
 }
 
 func (p *Pipeline) runDecisionProportionalValidation(ctx context.Context, run *RunState, dr *ExternalReviewDecisionResume, trace telemetry.Trace, budget float64, allowCorrectionRetry bool) error {
