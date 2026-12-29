@@ -38,7 +38,7 @@ func buildSummary(run *pipeline.RunState, events []Event, opts Options) Summary 
 		summary.Delivery = &DeliverySummary{
 			Provider:   run.Delivery.Provider,
 			Kind:       run.Delivery.Kind,
-			Status:     run.Delivery.Status,
+			Status:     pipeline.NormalizeDeliveryStatus(run),
 			URL:        run.Delivery.URL,
 			ExternalID: run.Delivery.ExternalID,
 		}
@@ -205,11 +205,12 @@ func gateEscalated(run *pipeline.RunState, events []Event) bool {
 }
 
 func deliveryMergePending(run *pipeline.RunState) bool {
-	if run.Delivery == nil {
+	if run == nil || run.Delivery == nil {
 		return false
 	}
-	status := strings.ToLower(strings.TrimSpace(run.Delivery.Status))
-	if status != "manual_review" && status != "pr_review" {
+	status := pipeline.NormalizeDeliveryStatus(run)
+	if status != pipeline.DeliveryStatusAwaitingReview &&
+		status != pipeline.DeliveryStatusManualReview {
 		return false
 	}
 	if run.PRMerged || !run.MergedAt.IsZero() || !run.Delivery.MergedAt.IsZero() {

@@ -20,7 +20,9 @@ const (
 	MergeModeAuto      = "auto"
 	MergeModeDelegated = "delegated"
 
-	DeliveryStatusOpen              = "open"
+	DeliveryStatusOpen = "open"
+	// DeliveryStatusPRReview é constante legada de leitura: runs antigas podem
+	// persistir pr_review, normalizado para awaiting_review em PR.
 	DeliveryStatusPRReview          = "pr_review"
 	DeliveryStatusAutoMergeEnabled  = "auto_merge_enabled"
 	DeliveryStatusManualReview      = "manual_review"
@@ -169,11 +171,26 @@ func (p *Pipeline) ensurePRReviewWithReason(run *RunState, reason string) {
 		return
 	}
 	delivery := p.ensurePRDelivery(run)
-	if delivery.Status == DeliveryStatusPRReview {
+	raw := strings.TrimSpace(delivery.Status)
+	normalized := NormalizeDeliveryStatus(run)
+	// Idempotente para o estado novo e para legados equivalentes: não regrava
+	// nem reemite evento só por reparar a run.
+	if normalized == DeliveryStatusAwaitingReview {
 		return
 	}
-	p.transitionDeliveryState(run, DeliveryTransition{Status: DeliveryStatusPRReview, Reason: reason})
-	appendEvent(p.runDir(run), "delivery.pr_review", map[string]any{"pr_url": run.PRURL})
+	// Preserva needs_decision originado de status legado de revisão de PR com
+	// PendingDecision (fora do escopo desta tarefa); needs_decision bruto
+	// mantém o comportamento atual.
+	if normalized == DeliveryStatusNeedsDecision && raw != DeliveryStatusNeedsDecision {
+		return
+	}
+	changed := p.transitionDeliveryState(run, DeliveryTransition{
+		Status: DeliveryStatusAwaitingReview,
+		Reason: reason,
+	})
+	if changed {
+		appendEvent(p.runDir(run), "delivery.pr_review", map[string]any{"pr_url": run.PRURL})
+	}
 }
 
 // deliveryMerged informa se a run já registra o merge do PR.

@@ -7,8 +7,8 @@
 ## Contexto
 
 O bloco `delivery` já aceitava `merge: manual|auto|delegated`, mas `delegated`
-era tratado como `manual`: o pipeline apenas marcava `manual_review` e retornava
-`ErrDeliveryPending`. Além disso:
+era tratado como `manual`: o pipeline apenas marcava `manual_review` (hoje
+`awaiting_review`) e retornava `ErrDeliveryPending`. Além disso:
 
 - o review externo (`external_review: consume|require`) só era lido dentro de
   `awaitAndMergePR`, portanto só funcionava no modo `auto`;
@@ -46,22 +46,26 @@ gh pr merge <pr-url> --auto --squash   # ou --merge / --rebase
 Com `reviewDecision: APPROVED`, `MERGEABLE` e (quando `require_ci`) checks
 obrigatórios verdes, o AIW arma o auto-merge e deixa o host concluir. Sem
 aprovação, com `CHANGES_REQUESTED`, CI falhando/pendente ou conflito resolvido na
-mesma passagem, a run permanece em `pr_review` e retorna `ErrDeliveryPending`.
+mesma passagem, a run permanece em `awaiting_review` (legado `pr_review` é lido
+como `awaiting_review`) e retorna `ErrDeliveryPending`.
 Não há `--admin`, bypass de branch protection nem fallback para merge direto.
 
 ### 3. `manual` vira reconcile-only no `aiw merge`
 
 - `resume` em `manual` processa feedback/CI e nunca arma auto-merge nem mergeia;
-  termina em `manual_review` e pendente.
+  termina em `awaiting_review` e pendente (`manual_review` fica só na entrega
+  local/histórico).
 - `aiw merge` em `manual` só reconcilia PR já `MERGED`; PR aberto retorna erro
   claro e `CLOSED` informa que não há merge a reconciliar.
 
 ### 4. Abertura não bloqueante
 
-Em `delegated`, a criação do PR grava `pr_review`, emite `delivery.pr_review` e
-retorna `ErrDeliveryPending` imediatamente, sem consultar CI, reviewer ou
-`gh pr merge`. A retomada padrão é a passagem periódica do daemon contínuo
-(seção 9); `resume` e `aiw merge` forçam uma passagem imediata.
+Em `delegated`, a criação do PR grava `awaiting_review`, emite
+`delivery.pr_review` (nome legado do evento de entrada em revisão, mantido por
+compatibilidade de auditoria) e retorna `ErrDeliveryPending` imediatamente, sem
+consultar CI, reviewer ou `gh pr merge`. A retomada padrão é a passagem
+periódica do daemon contínuo (seção 9); `resume` e `aiw merge` forçam uma
+passagem imediata.
 
 ### 5. Host é fonte de verdade
 
@@ -107,8 +111,10 @@ efetivo, independentemente do `merge`.
 O daemon contínuo inicia um ticker dedicado quando
 `delivery.poll_interval` (default `5m`; `0` desliga) é positivo. A cada tick,
 `EnqueueDeliveryPolls` considera apenas runs `paused`, `delivery.merge:
-delegated`, modo PR e `delivery.status` em `pr_review`/`auto_merge_enabled` (mais
-`merged` + `PRMerged` para recuperação de crash), respeitando pausa global,
+delegated`, modo PR e `delivery.status` normalizado em
+`awaiting_review`/`auto_merge_enabled` (mais `merged` + `PRMerged` para
+recuperação de crash; `pr_review` legado é aceito na leitura via
+`NormalizeDeliveryStatus`), respeitando pausa global,
 drain, `PAUSE` da run e `aiw:hold`. O enfileiramento usa
 `OperationStore.EnqueueIfIdle` com lease por run, que deduplica a passagem entre
 ticker, MCP e daemon e grava `delivery.next_poll_at` no `prepare`, antes de a
@@ -165,8 +171,8 @@ O review externo (`external_review: consume|require`) era obtido pela interface
 `source.PullRequestReviewer` da **source da tarefa**, mas apenas o driver GitHub
 de source a implementava. Com source Linear, Jira, Trello ou folder, toda
 passagem caía em `ErrDeliveryPending`, então a run nunca avançava; em
-`delivery.merge: delegated`, a run ficava parada em `pr_review` mesmo com o PR
-aberto em um codebase GitHub. O doctor também não mostrava de onde vinha o
+`delivery.merge: delegated`, a run ficava parada em `pr_review` (nome histórico;
+atual `awaiting_review`) mesmo com o PR aberto em um codebase GitHub. O doctor também não mostrava de onde vinha o
 reviewer nem validava as permissões do `gh`.
 
 ### Decisão
@@ -206,10 +212,14 @@ reviewer nem validava as permissões do `gh`.
 
 ## Atualização #124 — passagem periódica no manual
 
+> Nota: os nomes de status desta seção são históricos; o estado único de espera
+> de revisão nos dois modos é `awaiting_review` (ver Atualização #260).
+
 ### Contexto
 
 O modo `delivery.merge: manual` já abria o PR, gravava
-`delivery.status=manual_review` e retornava pendente; a retomada executava
+`delivery.status=manual_review` (nome histórico; atual `awaiting_review`) e
+retornava pendente; a retomada executava
 `prReviewPass`, mas nada disparava essa passagem periodicamente. Cada rodada de
 comentários exigia `resume` manual, e um PR mergeado por uma pessoa só concluía
 a run via `aiw merge`. A elegibilidade da passagem (`DeliveryPollEligible`) e o
@@ -255,7 +265,8 @@ enfileiramento (`EnqueueDeliveryPolls`) aceitavam apenas `delegated` e os status
    `aiw doctor` passa a citar `manual` e `delegated`.
 8. O modo `delegated` permanece inalterado: elegibilidade, resultados
    (`auto_merge_enabled` continua sendo o resultado de `Ready`), auto-merge
-   nativo, `reviewDecision` e recuperação mantêm o contrato anterior.
+   nativo, `reviewDecision` e recuperação mantêm o contrato anterior (o repouso
+   de revisão citado como `pr_review` é hoje `awaiting_review`).
 
 ### Consequências
 
@@ -277,7 +288,9 @@ enfileiramento (`EnqueueDeliveryPolls`) aceitavam apenas `delegated` e os status
 
 A passagem periódica existente só seleciona runs `paused` em
 `manual_review` (modo `manual`), `pr_review`/`auto_merge_enabled` (modo
-`delegated`) ou `merged` + `PRMerged` (recuperação de crash). Runs pausadas em
+`delegated`) ou `merged` + `PRMerged` (recuperação de crash). (Nomes históricos;
+o estado de espera de revisão dos dois modos é `awaiting_review`, com
+`manual_review` de PR e `pr_review` aceitos como aliases legados de leitura.) Runs pausadas em
 `deliver` em outros estados de `delivery.status` (`paused`, `waiting_ci`,
 `conflict`, `resolving_conflict`, `remediating`, `merging`, `open`, vazio ou
 status de modo incompatível) nunca eram consultadas novamente; se o PR fosse
@@ -389,3 +402,44 @@ rodasse independentemente do modo.
   continuam desabilitados em `auto`; apenas a varredura leve roda no loop.
 - `bogus` continua inelegível em todas as camadas e
   `manual|delegated` mantêm o comportamento anterior.
+
+## Atualização #260 — estado único de espera de revisão
+
+### Contexto
+
+`awaiting_review` (`manual`, ADR 064) e `pr_review` (`delegated`, este ADR)
+representavam o mesmo ponto do ciclo de entrega com PR: PR aberto, vez do
+revisor. O modo escolhia o nome gravado, então alternar `delivery.merge` entre
+`manual` e `delegated` tornava a run inelegível à passagem periódica e as
+superfícies de leitura divergiam entre status bruto e derivado em runs antigas.
+
+### Decisão
+
+1. O único estado persistido de espera de revisão de PR nos dois modos é
+   `awaiting_review`. `DeliveryStatusPRReview` permanece declarada apenas como
+   constante legada de leitura; abertura, recuperação de órfão, falha de review
+   externo, sync de pilha e passagem periódica gravam `awaiting_review`.
+2. `NormalizeDeliveryStatus` lê `pr_review` e `manual_review` de PR como
+   `awaiting_review` (ou `needs_decision` quando `ExternalReview.PendingDecision`
+   não está vazio); `manual_review` de entrega local permanece `manual_review`.
+   Não há migração de `run.json`.
+3. `DeliveryPollEligible`, `restoreManualReview`, `applyManualRestingState`,
+   `shouldHoldNeedsDecisionOnPoll`, diagnóstico (`deliveryMergePending` e
+   `summary.Delivery.Status`) e superfícies de leitura (`report`/`situation`/
+   `status` MCP, `runs`, `run_show`, `aiw status`) usam o estado normalizado.
+   `DeliveryReconcileEligible` herda a elegibilidade do poll.
+4. O comportamento pós-aprovação não muda: `manual` mantém `ready_to_merge` sem
+   auto-merge; `delegated` mantém `auto_merge_enabled` e conclui só em `merged`
+   + `PRMerged`; `auto` e entrega local ficam intactos.
+5. O evento `delivery.pr_review` mantém o nome legado por compatibilidade de
+   auditoria, emitido pelo caminho de entrada em revisão do `delegated` com
+   `delivery.status=awaiting_review`.
+
+### Consequências
+
+- Runs legadas em `pr_review`/`manual_review` de PR funcionam sem migração
+  manual e permanecem elegíveis ao poll nos dois modos.
+- Trocar `delivery.merge` entre `manual` e `delegated` não remove a run em
+  espera de revisão da passagem periódica.
+- A documentação e os templates descrevem um único estado de revisão, com
+  `pr_review` e `delivery.pr_review` registrados como nomes legados.

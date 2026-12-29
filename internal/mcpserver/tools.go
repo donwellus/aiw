@@ -2279,7 +2279,7 @@ type runSummary struct {
 
 func deliveryStatus(run *pipeline.RunState) string {
 	if run != nil && run.Delivery != nil {
-		return run.Delivery.Status
+		return pipeline.NormalizeDeliveryStatus(run)
 	}
 	return ""
 }
@@ -2379,7 +2379,15 @@ func (s *Server) toolRunShow(ctx context.Context, raw json.RawMessage) (any, *rp
 	if len(events) > limit {
 		events = events[len(events)-limit:]
 	}
-	view := runShowView{RunState: run, GuidanceSummary: pipeline.BuildGuidanceSummary(run)}
+	displayRun := run
+	if run.Delivery != nil {
+		copyRun := *run
+		copyDelivery := *run.Delivery
+		copyDelivery.Status = pipeline.NormalizeDeliveryStatus(run)
+		copyRun.Delivery = &copyDelivery
+		displayRun = &copyRun
+	}
+	view := runShowView{RunState: displayRun, GuidanceSummary: pipeline.BuildGuidanceSummary(run)}
 	payload := map[string]any{
 		"run":            view,
 		"delivery_state": pipeline.DeriveDeliveryStateView(run),

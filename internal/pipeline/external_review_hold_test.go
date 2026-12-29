@@ -629,7 +629,7 @@ func TestHoldGitHubThreadAnsweredByAIW(t *testing.T) {
 			cfg.Stages = map[string]config.StageConfig{"correct": {Engine: "conflict-fixer"}}
 			cfg.Delivery.ExternalReply = "auto"
 			stub.Status.ReviewDecision = "APPROVED"
-			run.Delivery.Status = DeliveryStatusPRReview
+			run.Delivery.Status = DeliveryStatusAwaitingReview
 			if err := SaveRun(cfg, run); err != nil {
 				t.Fatal(err)
 			}

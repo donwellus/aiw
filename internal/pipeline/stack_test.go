@@ -79,12 +79,10 @@ type stackedPair struct {
 
 func deliveryStatusForMerge(merge string) string {
 	switch merge {
-	case MergeModeDelegated:
-		return DeliveryStatusPRReview
 	case MergeModeAuto:
 		return "waiting_ci"
 	default:
-		return DeliveryStatusManualReview
+		return DeliveryStatusAwaitingReview
 	}
 }
 
@@ -317,7 +315,7 @@ func TestStackMergeLockPreventsMergeAllModes(t *testing.T) {
 					run.PRURL = "https://github.com/owner/repo/pull/77"
 					run.CodebaseRemote = "origin"
 					run.CodebaseProvider = "github"
-					run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusManualReview}
+					run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 					stub = &stubCIProvider{Status: prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}}
 					p = New(cfg)
 					p.Telemetry = telemetry.NewRecorder()
@@ -327,7 +325,7 @@ func TestStackMergeLockPreventsMergeAllModes(t *testing.T) {
 					p, cfg, run, seam, stub = newMergeModeFixture(t, merge, "run-lock-"+merge+"-"+variant.name)
 					stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED"}
 					if merge == MergeModeDelegated {
-						run.Delivery.Status = DeliveryStatusPRReview
+						run.Delivery.Status = DeliveryStatusAwaitingReview
 					}
 				}
 				_ = cfg
@@ -363,8 +361,8 @@ func TestStackMergeLockPreventsMergeAllModes(t *testing.T) {
 				if loaded.PRMerged || loaded.Status == "succeeded" {
 					t.Fatalf("run não poderia concluir com pilha ativa: %+v", loaded)
 				}
-				if merge == MergeModeDelegated && loaded.Delivery != nil && loaded.Delivery.Status != DeliveryStatusPRReview {
-					t.Fatalf("delegated deveria manter pr_review: %+v", loaded.Delivery)
+				if merge == MergeModeDelegated && loaded.Delivery != nil && loaded.Delivery.Status != DeliveryStatusAwaitingReview {
+					t.Fatalf("delegated deveria manter awaiting_review: %+v", loaded.Delivery)
 				}
 				if merge == MergeModeManual && loaded.Delivery != nil && loaded.Delivery.Status != DeliveryStatusWaitingCI {
 					t.Fatalf("manual com pilha bloqueada deveria aguardar CI: %+v", loaded.Delivery)
@@ -568,7 +566,7 @@ func TestStackedSyncBranchMergePushAndDeliveryTransition(t *testing.T) {
 					t.Fatalf("manual não elegível: %s", reason)
 				}
 			case MergeModeDelegated:
-				if local.Delivery.Status != DeliveryStatusPRReview || local.Delivery.AutoMergeEnabled || local.Delivery.AutoMergeMethod != "" || !local.Delivery.AutoMergeEnabledAt.IsZero() {
+				if local.Delivery.Status != DeliveryStatusAwaitingReview || local.Delivery.AutoMergeEnabled || local.Delivery.AutoMergeMethod != "" || !local.Delivery.AutoMergeEnabledAt.IsZero() {
 					t.Fatalf("delegated delivery = %+v", local.Delivery)
 				}
 				if ok, reason := DeliveryPollEligible(local, MergeModeDelegated); !ok {
@@ -637,7 +635,7 @@ func TestCompleteStackPropagationDeliveryTransitions(t *testing.T) {
 		wantEligible bool
 	}{
 		{MergeModeManual, "waiting_ci", DeliveryStatusAwaitingReview, false, true},
-		{MergeModeDelegated, "pr_review", DeliveryStatusPRReview, false, true},
+		{MergeModeDelegated, "awaiting_review", DeliveryStatusAwaitingReview, false, true},
 		{MergeModeAuto, "waiting_ci", "waiting_ci", true, false},
 	} {
 		t.Run(tc.merge, func(t *testing.T) {

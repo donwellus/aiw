@@ -641,7 +641,7 @@ func TestEnvFilePollDeliveryConflictPropagatesViaPrReviewPass(t *testing.T) {
 	f.cfg.Delivery.ExternalReview = "ignore"
 	f.cfg.Delivery.RequireCI = boolPtr(false)
 	f.run.DeliveryMode = DeliveryModePR
-	f.run.Delivery.Status = DeliveryStatusPRReview
+	f.run.Delivery.Status = DeliveryStatusAwaitingReview
 	f.run.PRURL = f.run.Delivery.URL
 	if err := SaveRun(f.cfg, f.run); err != nil {
 		t.Fatal(err)

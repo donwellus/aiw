@@ -418,7 +418,8 @@ Regras:
   ciclo de `delivery.poll_interval`, sem passagem periódica nem auto-merge de
   `OPEN`); `manual` abre PR para review no host, avança sozinho em
   feedback/CI e `aiw_merge` só reconcilia PR já `MERGED`; `delegated` mantém a
-  task em `pr_review`/`auto_merge_enabled` e avança sozinho.
+  task em `awaiting_review`/`auto_merge_enabled` e avança sozinho (o repouso de
+  revisão `awaiting_review` é comum aos dois modos).
 - Em `manual` e `delegated`, o daemon faz uma passagem leve a cada
   `delivery.poll_interval` (default `5m`; `0` desliga) e conclui a run com
   write-back quando o host mergeia. No `manual` a passagem processa feedback
@@ -463,12 +464,14 @@ Regras:
 - Branches de run podem ser `aiw/<run-id>` ou `<tipo>/<run-id>` (por exemplo
   `fix/<run-id>`); clean, adopt e merge reconhecem ambas.
 - Em `delivery.status=awaiting_review`, `ready_to_merge`, `needs_decision`,
-  `waiting_ci`, `manual_review` (local) ou `pr_review`, use `aiw_diff` para
-  mostrar o diff e só chame `aiw_merge` após confirmação humana.
+  `waiting_ci` ou `manual_review` (local), use `aiw_diff` para mostrar o diff e
+  só chame `aiw_merge` após confirmação humana. `pr_review` e `manual_review`
+  de PR são aliases legados de leitura normalizados para `awaiting_review`.
 - O ciclo de revisão do PR aparece em `delivery_state` (`status`, `owner`,
   `round`, `review_origin`, `started_at`, `reason`, `worktree_in_use`,
   `worktree_reason`) em `situation`, `runs`, `run_show`, `status` e `report`:
-  `awaiting_review`/`pr_review`→`reviewer`; `fixing`/`answering`/`remediating`/
+  `awaiting_review`→`reviewer` (legados `pr_review`/`manual_review` de PR
+  normalizados); `fixing`/`answering`/`remediating`/
   `syncing`/`resolving_conflict`/`merging`→`aiw` com worktree em uso (não é run
   parada); `waiting_ci`/`auto_merge_enabled`→`ci`; `needs_decision`/
   `ready_to_merge`→`human`. `needs_decision` pede decisão humana (sem novidade a

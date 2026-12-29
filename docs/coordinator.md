@@ -809,7 +809,9 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - **Trava de merge**: enquanto houver `stack_parent`, `stack_retarget_base` ou
   `stack_sync_pending`, `delivery.merge` (manual, delegated ou auto) não executa
   `gh pr merge` nem arma auto-merge do PR empilhado, mantendo a run elegível ao
-  poll (`awaiting_review`/`ready_to_merge`/`needs_decision`/`waiting_ci` ou `pr_review`) ou preparando resume automático no `auto`.
+  poll (`awaiting_review`/`ready_to_merge`/`needs_decision`/`waiting_ci`; `awaiting_review`
+  é comum a `manual` e `delegated`, com legados `pr_review`/`manual_review` de PR
+  normalizados) ou preparando resume automático no `auto`.
   Runs pausadas com PR conhecido fora desses estados (e, em `auto`, qualquer
   run pausada com PR conhecido) seguem a reconciliação de PR mergeado do ciclo
   de delivery, que conclui pelo caminho terminal apenas se o host já tiver
@@ -913,7 +915,7 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   a resposta traz `transient=true` e `retry_after_seconds`; não insista em loop
   no coordinator.
 - `clean_apply` também exige `confirm=true` no MCP.
-- `awaiting_review`, `ready_to_merge`, `needs_decision`, `waiting_ci`, `manual_review` (local) e `pr_review` exigem `aiw_diff` antes de `aiw_merge`. `push_failed` não é
+- `awaiting_review`, `ready_to_merge`, `needs_decision`, `waiting_ci` e `manual_review` (local) exigem `aiw_diff` antes de `aiw_merge`. `pr_review` e `manual_review` de PR são aliases legados de leitura normalizados para `awaiting_review`. `push_failed` não é
   conclusão: a task continua fora de done e o merge pode ser tentado novamente.
 - A entrega é decidida pelo **modo persistido na run** (`delivery_mode`,
   resolvido de `delivery.mode` + codebase/provider): `pr` abre PR no GitHub,
@@ -980,7 +982,8 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - `delivery_state` (`status`, `owner`, `round`, `review_origin`, `started_at`,
   `reason`, `worktree_in_use`, `worktree_reason`) aparece em `run_show`,
   `runs`, `status`, `report`, `situation` e `aiw status`. Responsáveis:
-  `awaiting_review`/`pr_review`→`reviewer`; `fixing`/`answering`/`remediating`/
+  `awaiting_review`→`reviewer` (legados `pr_review`/`manual_review` de PR
+  normalizados); `fixing`/`answering`/`remediating`/
   `syncing`/`resolving_conflict`/`merging`→`aiw` (worktree em uso);
   `waiting_ci`/`auto_merge_enabled`→`ci`; `needs_decision`/`ready_to_merge`→
   `human`. Em `needs_decision`, sem feedback novo a passagem periódica mantém o
@@ -988,7 +991,7 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   novo reentra o ciclo automaticamente, e itens removidos/resolvidos do PR
   permitem reclassificar. Em `ready_to_merge` (manual), feedback novo volta ao
   ciclo com nova rodada. Estado ativo órfão (sem operação/lease vivo) é
-  recuperado para `awaiting_review`/`pr_review` sem tocar no worktree.
+  recuperado para `awaiting_review` nos dois modos sem tocar no worktree.
 - PR já mergeado em run `paused` com PR conhecido (em `manual`/`delegated`,
   fora dos estados da passagem periódica, ex.: `paused`, `conflict`, `open`,
   vazio, `merged` sem `PRMerged` ou status de modo incompatível; em `auto`,

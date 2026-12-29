@@ -380,7 +380,7 @@ func newCIFixCommitScenario(t *testing.T, runID, decision string, alwaysInvalid 
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
 	run.PRURL = "https://github.com/owner/repo/pull/90"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}

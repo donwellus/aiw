@@ -359,7 +359,7 @@ func applyRun(row *Task, run *pipeline.RunState) {
 	row.RunID = run.ID
 	row.Stage = run.Stage
 	if run.Delivery != nil {
-		row.Delivery = run.Delivery.Status
+		row.Delivery = pipeline.NormalizeDeliveryStatus(run)
 		row.DeliveryState = pipeline.DeriveDeliveryStateView(run)
 		row.DeliveryNextPollAt = run.Delivery.NextPollAt
 	}

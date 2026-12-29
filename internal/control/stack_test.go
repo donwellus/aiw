@@ -359,7 +359,7 @@ func TestExecutorReconcilesStackTaskRecords(t *testing.T) {
 		if err := pipeline.SaveRun(cfg, loadedChild); err != nil {
 			t.Fatal(err)
 		}
-		return &pipeline.DeliveryPollResult{TaskID: loadedParent.Task.ExternalID, Result: pipeline.DeliveryPollClosed, RunStatus: "needs_input", DeliveryStatus: pipeline.DeliveryStatusPRReview}, nil
+		return &pipeline.DeliveryPollResult{TaskID: loadedParent.Task.ExternalID, Result: pipeline.DeliveryPollClosed, RunStatus: "needs_input", DeliveryStatus: pipeline.DeliveryStatusAwaitingReview}, nil
 	}
 	operation, err := ops.Enqueue(ActionDeliveryPoll, parent.ID, nil)
 	if err != nil {

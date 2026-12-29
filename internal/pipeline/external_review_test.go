@@ -540,8 +540,8 @@ func TestExternalReviewCommitInvalidBlocks(t *testing.T) {
 	if loaded.ExternalReview.ConflictPath == "" {
 		t.Fatal("ConflictPath vazio")
 	}
-	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusNeedsDecision || loaded.Delivery.Status != DeliveryStatusPRReview {
-		t.Fatalf("delivery = %+v; esperado PRReview sem needs_decision", loaded.Delivery)
+	if loaded.Delivery == nil || loaded.Delivery.Status == DeliveryStatusNeedsDecision || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
+		t.Fatalf("delivery = %+v; esperado awaiting_review sem needs_decision", loaded.Delivery)
 	}
 	if len(loaded.ExternalReview.PendingDecision) != 0 {
 		t.Fatalf("PendingDecision = %v; esperado vazio", loaded.ExternalReview.PendingDecision)
@@ -726,7 +726,7 @@ func TestExternalReviewFixedFailsWhenSHAUnavailable(t *testing.T) {
 		loaded.Delivery.WorktreeInUse || loaded.Delivery.WorktreeReason != "" {
 		t.Fatalf("erro após answering deixou estado ativo preso: %+v", loaded.Delivery)
 	}
-	if view := DeriveDeliveryStateView(loaded); view == nil || view.Status != DeliveryStatusPRReview ||
+	if view := DeriveDeliveryStateView(loaded); view == nil || view.Status != DeliveryStatusAwaitingReview ||
 		view.WorktreeInUse || view.WorktreeReason != "" || view.Reason == "" {
 		t.Fatalf("delivery_state após falha de SHA = %+v", view)
 	}

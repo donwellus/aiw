@@ -128,7 +128,7 @@ func TestRecordPRMergedIdempotent(t *testing.T) {
 	cfg.Delivery.Merge = "delegated"
 	run, _ := seedDeliveryRun(t, cfg, task, ref, "run-record-merged", DeliveryModePR)
 	run.PRURL = "https://github.com/owner/repo/pull/10"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestDelegatedPRCreationReturnsPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Delivery == nil || run.Delivery.Status != DeliveryStatusPRReview {
+	if run.Delivery == nil || run.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("delivery = %+v", run.Delivery)
 	}
 	if run.ExternalReview != nil && len(run.ExternalReview.Processed) != 0 {
@@ -357,6 +357,79 @@ func TestDelegatedPRCreationReturnsPending(t *testing.T) {
 	event := lastEvent(t, cfg.Root, run.ID, "delivery.pr_review")
 	if event["pr_url"] != run.PRURL {
 		t.Fatalf("evento = %+v", event)
+	}
+}
+
+func TestEnsurePRReviewIdempotentForLegacyStates(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		status      string
+		pending     bool
+		wantRaw     string
+		wantEvent   bool
+		wantStarted string
+	}{
+		{name: "awaiting_review", status: DeliveryStatusAwaitingReview, wantRaw: DeliveryStatusAwaitingReview},
+		{name: "legacy_pr_review", status: DeliveryStatusPRReview, wantRaw: DeliveryStatusPRReview},
+		{name: "legacy_manual_review", status: DeliveryStatusManualReview, wantRaw: DeliveryStatusManualReview},
+		{name: "legacy_pr_review_pending", status: DeliveryStatusPRReview, pending: true, wantRaw: DeliveryStatusPRReview},
+		{name: "legacy_manual_review_pending", status: DeliveryStatusManualReview, pending: true, wantRaw: DeliveryStatusManualReview},
+		{name: "open", status: DeliveryStatusOpen, wantRaw: DeliveryStatusAwaitingReview, wantEvent: true, wantStarted: DeliveryStatusAwaitingReview},
+		{name: "raw_needs_decision", status: DeliveryStatusNeedsDecision, wantRaw: DeliveryStatusAwaitingReview, wantEvent: true, wantStarted: DeliveryStatusAwaitingReview},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Root: t.TempDir()}
+			run := &RunState{
+				ID:           "run-ensure-review-" + tc.name,
+				DeliveryMode: DeliveryModePR,
+				PRURL:        "https://github.com/o/r/pull/1",
+				Status:       "paused",
+				Delivery: &DeliveryState{
+					Provider: "github",
+					Kind:     "pull_request",
+					URL:      "https://github.com/o/r/pull/1",
+					Status:   tc.status,
+				},
+			}
+			if tc.pending {
+				run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"c1"}}
+			}
+			if err := SaveRun(cfg, run); err != nil {
+				t.Fatal(err)
+			}
+			p := New(cfg)
+			p.ensurePRReviewWithReason(run, "motivo")
+			loaded, err := LoadRun(cfg, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Delivery.Status != tc.wantRaw {
+				t.Fatalf("delivery.status = %q, esperado %q", loaded.Delivery.Status, tc.wantRaw)
+			}
+			events := readCIFixEvents(t, cfg.Root, run.ID)
+			prReviewEvents := 0
+			startedAwaiting := false
+			for _, ev := range events {
+				if ev["name"] == "delivery.pr_review" {
+					prReviewEvents++
+				}
+				if ev["name"] == "delivery.state.started" && ev["status"] == DeliveryStatusAwaitingReview {
+					startedAwaiting = true
+				}
+			}
+			if tc.wantEvent {
+				if prReviewEvents != 1 {
+					t.Fatalf("delivery.pr_review emitido %d vez(es), esperado 1", prReviewEvents)
+				}
+				if !startedAwaiting {
+					t.Fatal("transição para awaiting_review não emitida")
+				}
+			} else if prReviewEvents != 0 || len(events) != 0 {
+				t.Fatalf("estado idempotente não deveria emitir eventos: %+v", events)
+			}
+		})
 	}
 }
 
@@ -416,7 +489,7 @@ func TestDelegatedRequiresApproval(t *testing.T) {
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusPRReview || loaded.PRMerged {
+			if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusAwaitingReview || loaded.PRMerged {
 				t.Fatalf("delivery = %+v pr_merged=%v", loaded.Delivery, loaded.PRMerged)
 			}
 		})
@@ -447,7 +520,7 @@ func TestDelegatedChangesRequestedProcessesFeedback(t *testing.T) {
 	if loaded.ExternalReview == nil || len(loaded.ExternalReview.Processed) != 1 || loaded.ExternalReview.Processed[0] != "review:1" {
 		t.Fatalf("feedback não processado: %+v", loaded.ExternalReview)
 	}
-	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusPRReview {
+	if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("delivery = %+v", loaded.Delivery)
 	}
 	if len(seam.mergeCalls()) != 0 {
@@ -566,7 +639,7 @@ func TestDelegatedAutoMergeCommandFailure(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusPRReview {
+	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("falha não deveria mergear direto: %+v %+v", loaded, loaded.Delivery)
 	}
 }
@@ -581,7 +654,7 @@ func TestDelegatedResumeEnablesAutoMerge(t *testing.T) {
 	run.PRURL = "https://github.com/owner/repo/pull/77"
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +769,7 @@ func TestDelegatedArmedButUnapprovedStaysReview(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusPRReview {
+	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("run deveria continuar em review: %+v %+v", loaded, loaded.Delivery)
 	}
 }
@@ -724,7 +797,7 @@ func TestDelegatedOpenPRNonResumeDoesNotArm(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusPRReview {
+	if loaded.PRMerged || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 		t.Fatalf("delivery = %+v pr_merged=%v", loaded.Delivery, loaded.PRMerged)
 	}
 }
@@ -756,7 +829,7 @@ func TestDelegatedCIFixPushesThenNextPassEnables(t *testing.T) {
 	run.PRURL = "https://github.com/owner/repo/pull/90"
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +871,7 @@ func TestDelegatedCIFixPushesThenNextPassEnables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.PRMerged || first.Delivery.Status != DeliveryStatusPRReview || first.Delivery.AutoMergeEnabled {
+	if first.PRMerged || first.Delivery.Status != DeliveryStatusAwaitingReview || first.Delivery.AutoMergeEnabled {
 		t.Fatalf("primeira passagem deveria terminar em review: %+v %+v", first, first.Delivery)
 	}
 	if first.CIFix == nil || first.CIFix.Rounds != 1 {

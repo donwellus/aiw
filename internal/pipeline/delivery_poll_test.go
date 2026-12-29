@@ -90,7 +90,7 @@ func newDeliveryPollFixture(t *testing.T, runID string) *deliveryPollFixture {
 		Kind:     "pull_request",
 		URL:      run.PRURL,
 		Branch:   run.Branch,
-		Status:   DeliveryStatusPRReview,
+		Status:   DeliveryStatusAwaitingReview,
 	}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func newManualDeliveryPollFixture(t *testing.T, runID string) *deliveryPollFixtu
 	t.Helper()
 	f := newDeliveryPollFixture(t, runID)
 	f.cfg.Delivery.Merge = MergeModeManual
-	f.run.Delivery.Status = DeliveryStatusManualReview
+	f.run.Delivery.Status = DeliveryStatusAwaitingReview
 	if err := SaveRun(f.cfg, f.run); err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +516,7 @@ func TestDeliveryPollDoesNotSyncBase(t *testing.T) {
 		Kind:     "pull_request",
 		URL:      "https://github.com/owner/repo/pull/77",
 		Branch:   run.Branch,
-		Status:   DeliveryStatusPRReview,
+		Status:   DeliveryStatusAwaitingReview,
 	}
 	run.PRURL = run.Delivery.URL
 	runTestGit(t, wt.Path, "push", "-u", "origin", run.Branch)
@@ -666,7 +666,7 @@ func TestDeliveryPollEligibleManualDelegatedAuto(t *testing.T) {
 		{name: "merged_sem_prmerged_manual", mode: MergeModeManual, mutate: func(run *RunState) {
 			run.Delivery.Status = DeliveryStatusMerged
 		}},
-		{name: "pr_review_manual", mode: MergeModeManual, mutate: func(run *RunState) {
+		{name: "pr_review_manual", mode: MergeModeManual, eligible: true, mutate: func(run *RunState) {
 			run.Delivery.Status = DeliveryStatusPRReview
 		}},
 		{name: "auto_merge_manual", mode: MergeModeManual, mutate: func(run *RunState) {
@@ -715,8 +715,8 @@ func TestDeliveryPollEligibleManualDelegatedAuto(t *testing.T) {
 		{name: "merged_sem_prmerged_delegated", mode: MergeModeDelegated, mutate: func(run *RunState) {
 			run.Delivery.Status = DeliveryStatusMerged
 		}},
-		{name: "manual_review_delegated", mode: MergeModeDelegated},
-		{name: "awaiting_review_delegated", mode: MergeModeDelegated, mutate: func(run *RunState) {
+		{name: "manual_review_delegated", mode: MergeModeDelegated, eligible: true},
+		{name: "awaiting_review_delegated", mode: MergeModeDelegated, eligible: true, mutate: func(run *RunState) {
 			run.Delivery.Status = DeliveryStatusAwaitingReview
 		}},
 		{name: "ready_to_merge_delegated", mode: MergeModeDelegated, mutate: func(run *RunState) {
@@ -742,6 +742,33 @@ func TestDeliveryPollEligibleManualDelegatedAuto(t *testing.T) {
 	}
 	if eligible, _ := DeliveryPollEligible(nil, MergeModeManual); eligible {
 		t.Fatal("run nil deveria ser inelegível")
+	}
+}
+
+func TestDeliveryPollEligibleReviewWaitAcrossModeSwitch(t *testing.T) {
+	t.Parallel()
+	statuses := []string{
+		DeliveryStatusAwaitingReview,
+		DeliveryStatusPRReview,
+		DeliveryStatusManualReview,
+	}
+	for _, status := range statuses {
+		for _, mode := range []string{MergeModeManual, MergeModeDelegated} {
+			t.Run(status+"/"+mode, func(t *testing.T) {
+				run := &RunState{
+					Status:       "paused",
+					DeliveryMode: DeliveryModePR,
+					PRURL:        "https://github.com/owner/repo/pull/1",
+					Delivery:     &DeliveryState{Kind: "pull_request", Status: status},
+				}
+				if eligible, reason := DeliveryPollEligible(run, mode); !eligible {
+					t.Fatalf("poll deveria aceitar %s em %s: %s", status, mode, reason)
+				}
+				if reconcile, _ := DeliveryReconcileEligible(run, mode); reconcile {
+					t.Fatalf("reconcile deveria deixar %s em %s para o poll", status, mode)
+				}
+			})
+		}
 	}
 }
 
@@ -1271,7 +1298,7 @@ func TestDeliveryPollManualSkipped(t *testing.T) {
 		name   string
 		mutate func(*deliveryPollFixture)
 	}{
-		{name: "pr_review", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusPRReview }},
+		{name: "auto_merge_manual", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusAutoMergeEnabled }},
 		{name: "succeeded", mutate: func(f *deliveryPollFixture) { f.run.Status = "succeeded" }},
 		{name: "delivery_open", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusOpen }},
 		{name: "merged_sem_prmerged", mutate: func(f *deliveryPollFixture) { f.run.Delivery.Status = DeliveryStatusMerged }},
@@ -1490,6 +1517,10 @@ func TestPollNeedsDecisionPendingRemovedRequiresHumanDecision(t *testing.T) {
 func TestPollLegacyManualReviewPRClassifiedWithEvents(t *testing.T) {
 	t.Parallel()
 	f := newManualDeliveryPollFixture(t, "run-poll-legacy-classify")
+	f.run.Delivery.Status = DeliveryStatusManualReview
+	if err := SaveRun(f.cfg, f.run); err != nil {
+		t.Fatal(err)
+	}
 	f.stub.Status = prStatus{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED"}
 	result, err := f.pipeline.PollDelivery(context.Background(), f.run.ID)
 	if err != nil {
@@ -1995,7 +2026,7 @@ func TestPollNeedsDecisionTerminalStateBypassesHold(t *testing.T) {
 	})
 }
 
-func TestDelegatedNeedsDecisionResolvedReturnsToPRReview(t *testing.T) {
+func TestDelegatedNeedsDecisionResolvedReturnsToAwaitingReview(t *testing.T) {
 	t.Parallel()
 	f := newDeliveryPollFixture(t, "run-delegated-needs-resolved")
 	f.cfg.Delivery.RequireCI = boolPtr(true)
@@ -2021,8 +2052,8 @@ func TestDelegatedNeedsDecisionResolvedReturnsToPRReview(t *testing.T) {
 		t.Fatalf("PollDelivery: %v", err)
 	}
 	loaded := f.reload(t)
-	if loaded.Delivery.Status != DeliveryStatusPRReview {
-		t.Fatalf("delivery.status = %+v, esperado pr_review (result=%+v)", loaded.Delivery, result)
+	if loaded.Delivery.Status != DeliveryStatusAwaitingReview {
+		t.Fatalf("delivery.status = %+v, esperado awaiting_review (result=%+v)", loaded.Delivery, result)
 	}
 	view := DeriveDeliveryStateView(loaded)
 	if view == nil || view.Owner != DeliveryOwnerReviewer || view.WorktreeInUse || strings.TrimSpace(view.Reason) == "" {
@@ -2031,12 +2062,12 @@ func TestDelegatedNeedsDecisionResolvedReturnsToPRReview(t *testing.T) {
 	foundTransition := false
 	for _, ev := range readCIFixEvents(t, f.cfg.Root, f.run.ID)[eventsBefore:] {
 		name, _ := ev["name"].(string)
-		if name == "delivery.state.started" && ev["status"] == DeliveryStatusPRReview {
+		if name == "delivery.state.started" && ev["status"] == DeliveryStatusAwaitingReview {
 			foundTransition = true
 		}
 	}
 	if !foundTransition {
-		t.Fatal("transição para pr_review não emitida")
+		t.Fatal("transição para awaiting_review não emitida")
 	}
 }
 
@@ -2101,13 +2132,15 @@ func TestPollLegacyManualReviewPendingDecisionPersistsOnBothPasses(t *testing.T)
 func TestRestoreManualReviewDelegated(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name  string
-		setup func(*RunState)
+		name           string
+		setup          func(*RunState)
+		wantRaw        string
+		wantTransition bool
 	}{
-		{name: "resolving_conflict", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusResolvingConflict }},
-		{name: "remediating", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusRemediating }},
-		{name: "manual_review", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusManualReview }},
-		{name: "pr_review", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusPRReview }},
+		{name: "resolving_conflict", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusResolvingConflict }, wantRaw: DeliveryStatusAwaitingReview, wantTransition: true},
+		{name: "remediating", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusRemediating }, wantRaw: DeliveryStatusAwaitingReview, wantTransition: true},
+		{name: "manual_review", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusManualReview }, wantRaw: DeliveryStatusManualReview},
+		{name: "pr_review", setup: func(run *RunState) { run.Delivery.Status = DeliveryStatusPRReview }, wantRaw: DeliveryStatusPRReview},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2120,8 +2153,11 @@ func TestRestoreManualReviewDelegated(t *testing.T) {
 			tc.setup(f.run)
 			eventsBefore := len(readCIFixEvents(t, f.cfg.Root, f.run.ID))
 			f.pipeline.restoreManualReview(f.run)
-			if f.run.Delivery.Status != DeliveryStatusPRReview {
-				t.Fatalf("delivery = %+v, esperado pr_review", f.run.Delivery)
+			if f.run.Delivery.Status != tc.wantRaw {
+				t.Fatalf("delivery = %+v, esperado %s", f.run.Delivery, tc.wantRaw)
+			}
+			if NormalizeDeliveryStatus(f.run) != DeliveryStatusAwaitingReview {
+				t.Fatalf("estado normalizado = %q, esperado awaiting_review", NormalizeDeliveryStatus(f.run))
 			}
 			if f.run.Delivery.Reason != "motivo preservado" ||
 				f.run.Delivery.Round != 2 ||
@@ -2129,16 +2165,26 @@ func TestRestoreManualReviewDelegated(t *testing.T) {
 				f.run.Delivery.WorktreeInUse || f.run.Delivery.WorktreeReason != "" {
 				t.Fatalf("metadados não preservados: %+v", f.run.Delivery)
 			}
-			if tc.name != "pr_review" {
-				found := false
-				for _, ev := range readCIFixEvents(t, f.cfg.Root, f.run.ID)[eventsBefore:] {
-					name, _ := ev["name"].(string)
-					if name == "delivery.state.started" && ev["status"] == DeliveryStatusPRReview {
-						found = true
+			found := false
+			for _, ev := range readCIFixEvents(t, f.cfg.Root, f.run.ID)[eventsBefore:] {
+				name, _ := ev["name"].(string)
+				if name == "delivery.state.started" {
+					found = true
+				}
+			}
+			if found != tc.wantTransition {
+				t.Fatalf("transição emitida = %v, esperado %v", found, tc.wantTransition)
+			}
+			if tc.wantTransition {
+				events := readCIFixEvents(t, f.cfg.Root, f.run.ID)[eventsBefore:]
+				startedAwaiting := false
+				for _, ev := range events {
+					if ev["name"] == "delivery.state.started" && ev["status"] == DeliveryStatusAwaitingReview {
+						startedAwaiting = true
 					}
 				}
-				if !found {
-					t.Fatal("transição para pr_review não emitida")
+				if !startedAwaiting {
+					t.Fatal("transição para awaiting_review não emitida")
 				}
 			}
 		})

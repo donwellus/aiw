@@ -344,6 +344,9 @@ func TestReportDeliveryNextPollAt(t *testing.T) {
 			if !found.DeliveryNextPollAt.Equal(next) {
 				t.Fatalf("delivery_next_poll_at = %v, esperado %v", found.DeliveryNextPollAt, next)
 			}
+			if found.Delivery != pipeline.DeliveryStatusAwaitingReview {
+				t.Fatalf("delivery = %q, esperado awaiting_review", found.Delivery)
+			}
 		})
 	}
 }

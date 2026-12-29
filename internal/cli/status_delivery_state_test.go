@@ -142,21 +142,27 @@ func TestStatusRowsDistinguishReviewDecisionReady(t *testing.T) {
 	}
 }
 
-func TestStatusRowsNormalizeLegacyManualReviewForPR(t *testing.T) {
-	run := &pipeline.RunState{
-		ID:           "run-legacy-manual",
-		Status:       "paused",
-		Stage:        "deliver",
-		DeliveryMode: pipeline.DeliveryModePR,
-		PRURL:        "https://github.com/o/r/pull/1",
-		Delivery:     &pipeline.DeliveryState{Kind: "pull_request", Status: pipeline.DeliveryStatusManualReview},
-	}
-	rows := statusRowsFromTasks([]state.TaskRecord{{ID: "legacy", Status: "paused", RunID: run.ID}}, map[string]*pipeline.RunState{run.ID: run})
-	if rows[0].Delivery != pipeline.DeliveryStatusAwaitingReview {
-		t.Fatalf("delivery = %q", rows[0].Delivery)
-	}
-	if rows[0].DeliveryState == nil || rows[0].DeliveryState.Owner != pipeline.DeliveryOwnerReviewer {
-		t.Fatalf("delivery_state = %+v", rows[0].DeliveryState)
+func TestStatusRowsNormalizeLegacyReviewStatusesForPR(t *testing.T) {
+	for _, status := range []string{pipeline.DeliveryStatusManualReview, pipeline.DeliveryStatusPRReview} {
+		t.Run(status, func(t *testing.T) {
+			run := &pipeline.RunState{
+				ID:           "run-legacy-" + status,
+				Status:       "paused",
+				Stage:        "deliver",
+				DeliveryMode: pipeline.DeliveryModePR,
+				PRURL:        "https://github.com/o/r/pull/1",
+				Delivery:     &pipeline.DeliveryState{Kind: "pull_request", Status: status},
+			}
+			rows := statusRowsFromTasks([]state.TaskRecord{{ID: "legacy", Status: "paused", RunID: run.ID}}, map[string]*pipeline.RunState{run.ID: run})
+			if rows[0].Delivery != pipeline.DeliveryStatusAwaitingReview {
+				t.Fatalf("delivery = %q", rows[0].Delivery)
+			}
+			if rows[0].DeliveryState == nil ||
+				rows[0].DeliveryState.Status != pipeline.DeliveryStatusAwaitingReview ||
+				rows[0].DeliveryState.Owner != pipeline.DeliveryOwnerReviewer {
+				t.Fatalf("delivery_state = %+v", rows[0].DeliveryState)
+			}
+		})
 	}
 }
 

@@ -214,7 +214,7 @@ func TestControlDeliveryReconcileDispatch(t *testing.T) {
 			return &pipeline.DeliveryPollResult{
 				Result:         pipeline.DeliveryPollWaitingApproval,
 				RunStatus:      "paused",
-				DeliveryStatus: pipeline.DeliveryStatusPRReview,
+				DeliveryStatus: pipeline.DeliveryStatusAwaitingReview,
 			}, nil
 		}
 		f.executor.execute(context.Background(), claimed)

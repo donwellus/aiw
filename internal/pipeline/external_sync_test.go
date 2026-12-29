@@ -66,7 +66,7 @@ func newExternalSyncFixture(t *testing.T, runID, mergeMode string) *externalSync
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
 	run.BaseBranch = "main"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestExternalSyncPreconditionsNoRemoteBranch(t *testing.T) {
 	run.CodebaseRemote = "origin"
 	run.CodebaseProvider = "github"
 	run.BaseBranch = "main"
-	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusPRReview}
+	run.Delivery = &DeliveryState{Provider: "github", Kind: "pull_request", URL: run.PRURL, Branch: run.Branch, Status: DeliveryStatusAwaitingReview}
 	if err := SaveRun(cfg, run); err != nil {
 		t.Fatal(err)
 	}

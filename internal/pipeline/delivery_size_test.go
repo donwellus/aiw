@@ -497,7 +497,7 @@ func TestDeliverRechecksSizeBeforePR(t *testing.T) {
 			ExternalID: "123",
 			URL:        run.PRURL,
 			Branch:     run.Branch,
-			Status:     DeliveryStatusPRReview,
+			Status:     DeliveryStatusAwaitingReview,
 		}
 		if err := SaveRun(cfg, run); err != nil {
 			t.Fatal(err)
@@ -529,7 +529,7 @@ func TestDeliverRechecksSizeBeforePR(t *testing.T) {
 		if remoteSHA, err := worktreeRemoteSHA(t, run.Repo, "origin", run.Branch); err != nil || remoteSHA != "" {
 			t.Fatalf("push não deveria existir: sha=%q err=%v", remoteSHA, err)
 		}
-		if run.Delivery == nil || run.Delivery.Status != DeliveryStatusPRReview {
+		if run.Delivery == nil || run.Delivery.Status != DeliveryStatusAwaitingReview {
 			t.Fatalf("delivery mudou: %+v", run.Delivery)
 		}
 		if run.PRURL != "https://github.com/owner/repo/pull/123" {

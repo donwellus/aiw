@@ -133,7 +133,7 @@ func TestRecoverOrphanActiveDeliveryStatePreservesWorktree(t *testing.T) {
 	}
 }
 
-func TestRecoverOrphanDelegatedRestoresPRReview(t *testing.T) {
+func TestRecoverOrphanDelegatedRestoresAwaitingReview(t *testing.T) {
 	cfg, store, ops, run, _ := newOrphanRecoveryFixture(t, pipeline.DeliveryStatusAnswering)
 	cfg.Delivery.Merge = "delegated"
 	if _, err := RecoverOrphanActiveDeliveryStates(context.Background(), cfg, store, ops, time.Now().UTC()); err != nil {
@@ -143,8 +143,21 @@ func TestRecoverOrphanDelegatedRestoresPRReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Delivery.Status != pipeline.DeliveryStatusPRReview || loaded.Delivery.WorktreeInUse {
+	if loaded.Delivery.Status != pipeline.DeliveryStatusAwaitingReview || loaded.Delivery.WorktreeInUse || loaded.Delivery.WorktreeReason != "" {
 		t.Fatalf("delivery = %+v", loaded.Delivery)
+	}
+	events := readEventsRaw(t, filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl"))
+	found := false
+	for _, ev := range events {
+		if ev["name"] == "delivery.recovery.interrupted" {
+			if ev["status"] != pipeline.DeliveryStatusAwaitingReview {
+				t.Fatalf("evento recovery = %+v", ev)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("delivery.recovery.interrupted ausente: %+v", events)
 	}
 }
 

@@ -740,7 +740,7 @@ func TestExternalSyncDeliverCleanDirtyAndPostCommitDeferral(t *testing.T) {
 func TestExternalSyncDirtyPollDelegatedAndAutoIneligible(t *testing.T) {
 	t.Run("poll_delegated_dirty", func(t *testing.T) {
 		f := newExternalSyncFixture(t, "run-ext-poll-dirty-deleg", "delegated")
-		f.run.Delivery.Status = DeliveryStatusPRReview
+		f.run.Delivery.Status = DeliveryStatusAwaitingReview
 		if err := SaveRun(f.cfg, f.run); err != nil {
 			t.Fatal(err)
 		}
@@ -755,7 +755,7 @@ func TestExternalSyncDirtyPollDelegatedAndAutoIneligible(t *testing.T) {
 			t.Fatalf("result = %+v", result)
 		}
 		loaded := f.reload()
-		if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusPRReview {
+		if loaded.Delivery == nil || loaded.Delivery.Status != DeliveryStatusAwaitingReview {
 			t.Fatalf("delivery status deveria seguir elegível: %+v", loaded.Delivery)
 		}
 		if head := f.head(); head != before {
@@ -787,7 +787,7 @@ func TestExternalSyncDirtyPollDelegatedAndAutoIneligible(t *testing.T) {
 
 	t.Run("poll_auto_inelegivel", func(t *testing.T) {
 		f := newExternalSyncFixture(t, "run-ext-poll-auto", "auto")
-		f.run.Delivery.Status = DeliveryStatusPRReview
+		f.run.Delivery.Status = DeliveryStatusAwaitingReview
 		if err := SaveRun(f.cfg, f.run); err != nil {
 			t.Fatal(err)
 		}
@@ -841,10 +841,8 @@ func prepareExternalSyncEntryFixture(t *testing.T, entry externalSyncEntryCase, 
 	case "deliver_dirty":
 		writeTestFile(t, filepath.Join(f.wt.Path, "local-dirty.txt"), "local dirty\n")
 		f.writePRJSON("feat(test): commit local")
-	case "poll_manual", "merge_manual":
-		f.run.Delivery.Status = DeliveryStatusManualReview
-	case "poll_delegated", "merge_delegated":
-		f.run.Delivery.Status = DeliveryStatusPRReview
+	case "poll_manual", "merge_manual", "poll_delegated", "merge_delegated":
+		f.run.Delivery.Status = DeliveryStatusAwaitingReview
 	}
 	if entry.name == "deliver_dirty" || entry.name == "poll_manual" || entry.name == "poll_delegated" || entry.name == "merge_manual" || entry.name == "merge_delegated" {
 		if err := SaveRun(f.cfg, f.run); err != nil {
@@ -1380,10 +1378,7 @@ func TestExternalSyncPendingPublicationAfterTestsFailedAllEntries(t *testing.T) 
 }
 
 func deliveryStatusForMode(mode string) string {
-	if mode == MergeModeManual {
-		return DeliveryStatusManualReview
-	}
-	return DeliveryStatusPRReview
+	return DeliveryStatusAwaitingReview
 }
 
 func TestExternalSyncReconcileHeadAbsorbedAndPushed(t *testing.T) {

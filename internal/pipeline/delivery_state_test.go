@@ -31,7 +31,8 @@ func TestDeriveDeliveryStateViewOwnersAndLegacy(t *testing.T) {
 		{DeliveryStatusMerging, DeliveryStatusMerging, DeliveryOwnerAIW, true},
 		{DeliveryStatusNeedsDecision, DeliveryStatusNeedsDecision, DeliveryOwnerHuman, false},
 		{DeliveryStatusReadyToMerge, DeliveryStatusReadyToMerge, DeliveryOwnerHuman, false},
-		{DeliveryStatusPRReview, DeliveryStatusPRReview, DeliveryOwnerReviewer, false},
+		{DeliveryStatusManualReview, DeliveryStatusAwaitingReview, DeliveryOwnerReviewer, false},
+		{DeliveryStatusPRReview, DeliveryStatusAwaitingReview, DeliveryOwnerReviewer, false},
 		{DeliveryStatusAutoMergeEnabled, DeliveryStatusAutoMergeEnabled, DeliveryOwnerCI, false},
 		{DeliveryStatusMerged, DeliveryStatusMerged, "", false},
 	}
@@ -70,6 +71,22 @@ func TestDeriveDeliveryStateViewOwnersAndLegacy(t *testing.T) {
 	view = DeriveDeliveryStateView(legacy)
 	if view.Status != DeliveryStatusNeedsDecision || view.Owner != DeliveryOwnerHuman || view.Reason == "" {
 		t.Fatalf("legado manual_review com pending = %+v", view)
+	}
+
+	legacyPR := &RunState{
+		DeliveryMode:   DeliveryModePR,
+		PRURL:          "https://github.com/o/r/pull/1",
+		Delivery:       &DeliveryState{Kind: "pull_request", Status: DeliveryStatusPRReview},
+		ExternalReview: &ExternalReviewState{Rounds: 1},
+	}
+	view = DeriveDeliveryStateView(legacyPR)
+	if view.Status != DeliveryStatusAwaitingReview || view.Owner != DeliveryOwnerReviewer {
+		t.Fatalf("legado pr_review PR = %+v", view)
+	}
+	legacyPR.ExternalReview.PendingDecision = []string{"c1"}
+	view = DeriveDeliveryStateView(legacyPR)
+	if view.Status != DeliveryStatusNeedsDecision || view.Owner != DeliveryOwnerHuman || view.Reason == "" {
+		t.Fatalf("legado pr_review com pending = %+v", view)
 	}
 	local := &RunState{
 		DeliveryMode: DeliveryModeLocal,
@@ -358,6 +375,67 @@ func TestDeliveryStateLegacyJSONLoads(t *testing.T) {
 	view := DeriveDeliveryStateView(&run)
 	if view == nil || view.Status != DeliveryStatusAwaitingReview || view.Owner != DeliveryOwnerReviewer {
 		t.Fatalf("alias legado = %+v", view)
+	}
+
+	prLegacy := []byte(`{"id":"legacy-pr","status":"paused","stage":"deliver","delivery_mode":"pr","pr_url":"https://github.com/o/r/pull/2","delivery":{"provider":"github","kind":"pull_request","status":"pr_review"}}`)
+	var runPR RunState
+	if err := json.Unmarshal(prLegacy, &runPR); err != nil {
+		t.Fatalf("run antiga pr_review não carregou: %v", err)
+	}
+	if got := NormalizeDeliveryStatus(&runPR); got != DeliveryStatusAwaitingReview {
+		t.Fatalf("normalização pr_review = %q", got)
+	}
+	view = DeriveDeliveryStateView(&runPR)
+	if view == nil || view.Status != DeliveryStatusAwaitingReview || view.Owner != DeliveryOwnerReviewer {
+		t.Fatalf("alias legado pr_review = %+v", view)
+	}
+}
+
+func TestNormalizeDeliveryStatus(t *testing.T) {
+	t.Parallel()
+	prBase := func(status string) *RunState {
+		return &RunState{
+			DeliveryMode: DeliveryModePR,
+			PRURL:        "https://github.com/o/r/pull/1",
+			Delivery:     &DeliveryState{Kind: "pull_request", Status: status},
+		}
+	}
+	local := &RunState{
+		DeliveryMode: DeliveryModeLocal,
+		Delivery:     &DeliveryState{Kind: "local", Status: DeliveryStatusManualReview},
+	}
+	cases := []struct {
+		name string
+		run  *RunState
+		want string
+	}{
+		{name: "pr pr_review", run: prBase(DeliveryStatusPRReview), want: DeliveryStatusAwaitingReview},
+		{name: "pr manual_review", run: prBase(DeliveryStatusManualReview), want: DeliveryStatusAwaitingReview},
+		{name: "pr awaiting_review", run: prBase(DeliveryStatusAwaitingReview), want: DeliveryStatusAwaitingReview},
+		{name: "local manual_review", run: local, want: DeliveryStatusManualReview},
+		{name: "nil run", run: nil, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeDeliveryStatus(tc.run); got != tc.want {
+				t.Fatalf("NormalizeDeliveryStatus = %q, esperado %q", got, tc.want)
+			}
+		})
+	}
+	for _, status := range []string{DeliveryStatusPRReview, DeliveryStatusManualReview} {
+		t.Run(status+"/pending", func(t *testing.T) {
+			run := prBase(status)
+			run.ExternalReview = &ExternalReviewState{PendingDecision: []string{"c1"}}
+			if got := NormalizeDeliveryStatus(run); got != DeliveryStatusNeedsDecision {
+				t.Fatalf("NormalizeDeliveryStatus com pending = %q, esperado needs_decision", got)
+			}
+		})
+	}
+	nonPR := &RunState{
+		Delivery: &DeliveryState{Kind: "local", Status: DeliveryStatusPRReview},
+	}
+	if got := NormalizeDeliveryStatus(nonPR); got != DeliveryStatusPRReview {
+		t.Fatalf("não-PR pr_review não deveria normalizar: %q", got)
 	}
 }
 
@@ -1126,7 +1204,7 @@ func TestTransitionExternalRestAfterFailureByMergeMode(t *testing.T) {
 		wantOwner string
 	}{
 		{MergeModeManual, DeliveryStatusAwaitingReview, DeliveryOwnerReviewer},
-		{MergeModeDelegated, DeliveryStatusPRReview, DeliveryOwnerReviewer},
+		{MergeModeDelegated, DeliveryStatusAwaitingReview, DeliveryOwnerReviewer},
 		{MergeModeAuto, DeliveryStatusWaitingCI, DeliveryOwnerCI},
 	}
 	for _, tc := range cases {

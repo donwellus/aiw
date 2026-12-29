@@ -71,6 +71,12 @@ func TestRunShowExposesExternalSync(t *testing.T) {
 	if !ok {
 		t.Fatalf("run ausente: %+v", result)
 	}
+	if delivery, _ := run["delivery"].(map[string]any); delivery == nil || delivery["status"] != pipeline.DeliveryStatusAwaitingReview {
+		t.Fatalf("run.delivery deveria estar normalizado: %+v", run["delivery"])
+	}
+	if ds, _ := result["delivery_state"].(map[string]any); ds == nil || ds["status"] != pipeline.DeliveryStatusAwaitingReview {
+		t.Fatalf("delivery_state deveria estar normalizado: %+v", result["delivery_state"])
+	}
 	got, ok := run["external_sync"].(map[string]any)
 	if !ok {
 		t.Fatalf("run.external_sync ausente: %+v", run)

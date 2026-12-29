@@ -199,6 +199,36 @@ func TestNextStepRules(t *testing.T) {
 	gateEvent := base("paused")
 	delivery := base("paused")
 	delivery.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: "manual_review"}
+	deliveryAwaiting := base("paused")
+	deliveryAwaiting.DeliveryMode = pipeline.DeliveryModePR
+	deliveryAwaiting.PRURL = "https://github.com/o/r/pull/1"
+	deliveryAwaiting.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: pipeline.DeliveryStatusAwaitingReview}
+	deliveryPRLegacy := base("paused")
+	deliveryPRLegacy.DeliveryMode = pipeline.DeliveryModePR
+	deliveryPRLegacy.PRURL = "https://github.com/o/r/pull/1"
+	deliveryPRLegacy.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: pipeline.DeliveryStatusPRReview}
+	deliveryLocal := base("paused")
+	deliveryLocal.DeliveryMode = pipeline.DeliveryModeLocal
+	deliveryLocal.Delivery = &pipeline.DeliveryState{Kind: "local", Status: pipeline.DeliveryStatusManualReview}
+	deliveryNeedsDecision := base("paused")
+	deliveryNeedsDecision.DeliveryMode = pipeline.DeliveryModePR
+	deliveryNeedsDecision.PRURL = "https://github.com/o/r/pull/1"
+	deliveryNeedsDecision.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: pipeline.DeliveryStatusNeedsDecision}
+	deliveryLegacyPending := base("paused")
+	deliveryLegacyPending.DeliveryMode = pipeline.DeliveryModePR
+	deliveryLegacyPending.PRURL = "https://github.com/o/r/pull/1"
+	deliveryLegacyPending.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: pipeline.DeliveryStatusPRReview}
+	deliveryLegacyPending.ExternalReview = &pipeline.ExternalReviewState{Rounds: 1, PendingDecision: []string{"c1"}}
+	deliveryPRMerged := base("paused")
+	deliveryPRMerged.DeliveryMode = pipeline.DeliveryModePR
+	deliveryPRMerged.PRURL = "https://github.com/o/r/pull/1"
+	deliveryPRMerged.PRMerged = true
+	deliveryPRMerged.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: pipeline.DeliveryStatusAwaitingReview}
+	deliveryMergedAt := base("paused")
+	deliveryMergedAt.DeliveryMode = pipeline.DeliveryModePR
+	deliveryMergedAt.PRURL = "https://github.com/o/r/pull/1"
+	deliveryMergedAt.MergedAt = time.Now().UTC()
+	deliveryMergedAt.Delivery = &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: pipeline.DeliveryStatusAwaitingReview}
 	succeededCI := base("succeeded")
 	succeededCI.CIFix = &pipeline.CIFixState{LastError: "old"}
 
@@ -217,6 +247,13 @@ func TestNextStepRules(t *testing.T) {
 		{"gate spec", gateSpec, nil, "refine"},
 		{"gate plan event", gateEvent, []Event{{"name": "gate.escalated", "gate": "plan"}}, "refine"},
 		{"delivery manual review", delivery, nil, "merge"},
+		{"delivery awaiting review", deliveryAwaiting, nil, "merge"},
+		{"delivery legacy pr review", deliveryPRLegacy, nil, "merge"},
+		{"delivery local manual review", deliveryLocal, nil, "merge"},
+		{"delivery needs decision", deliveryNeedsDecision, nil, ""},
+		{"delivery legacy pending decision", deliveryLegacyPending, nil, ""},
+		{"delivery pr merged", deliveryPRMerged, nil, ""},
+		{"delivery merged at", deliveryMergedAt, nil, ""},
 		{"failed", base("failed"), nil, "resume"},
 		{"paused neutral", base("paused"), nil, ""},
 		{"succeeded suppresses ci", succeededCI, nil, ""},
@@ -225,6 +262,48 @@ func TestNextStepRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := nextStep(tc.run, tc.events).Action; got != tc.want {
 				t.Fatalf("action = %q; esperado %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildSummaryNormalizesLegacyDeliveryStatus(t *testing.T) {
+	t.Parallel()
+	base := func(status string) *pipeline.RunState {
+		return &pipeline.RunState{
+			ID:           "run-summary-" + status,
+			Status:       "paused",
+			Stage:        "deliver",
+			DeliveryMode: pipeline.DeliveryModePR,
+			PRURL:        "https://github.com/o/r/pull/1",
+			Delivery:     &pipeline.DeliveryState{Provider: "github", Kind: "pull_request", Status: status},
+		}
+	}
+	cases := []struct {
+		name    string
+		run     *pipeline.RunState
+		want    string
+		nextAct string
+	}{
+		{name: "legacy pr_review", run: base(pipeline.DeliveryStatusPRReview), want: pipeline.DeliveryStatusAwaitingReview, nextAct: "merge"},
+		{name: "legacy manual_review", run: base(pipeline.DeliveryStatusManualReview), want: pipeline.DeliveryStatusAwaitingReview, nextAct: "merge"},
+	}
+	pending := base(pipeline.DeliveryStatusManualReview)
+	pending.ExternalReview = &pipeline.ExternalReviewState{Rounds: 1, PendingDecision: []string{"c1"}}
+	cases = append(cases, struct {
+		name    string
+		run     *pipeline.RunState
+		want    string
+		nextAct string
+	}{name: "legacy pending", run: pending, want: pipeline.DeliveryStatusNeedsDecision, nextAct: ""})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			summary := buildSummary(tc.run, nil, Options{})
+			if summary.Delivery == nil || summary.Delivery.Status != tc.want {
+				t.Fatalf("summary.delivery = %+v, esperado %s", summary.Delivery, tc.want)
+			}
+			if summary.NextStep.Action != tc.nextAct {
+				t.Fatalf("next_step.action = %q, esperado %q", summary.NextStep.Action, tc.nextAct)
 			}
 		})
 	}
