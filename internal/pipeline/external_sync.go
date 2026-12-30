@@ -865,6 +865,11 @@ func (p *Pipeline) postAbsorb(ctx context.Context, run *RunState, wt *worktree.W
 		p.Log.Warn("falha ao resolver base após absorção externa", "error", berr)
 	}
 	wt.BaseCommit = run.BaseCommit
+	// A detecção usa o head externo (remoteHead), não o HEAD local já absorvido:
+	// em estratégias como merge, newHead pode conter a base apenas pelo histórico
+	// local (ex.: merge não publicado de uma resolução que falhou), sem que o
+	// commit externo contenha a base conflitante.
+	p.maybeResetConflictForExternalHead(ctx, run, wt, remoteHead)
 
 	if _, err := p.snapshotDiff(run); err != nil {
 		return err

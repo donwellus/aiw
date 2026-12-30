@@ -87,13 +87,30 @@ func TestConflictGuidanceNewAttemptPendingGateAndRoundSeq(t *testing.T) {
 		t.Fatalf("engine chamado %d vez(es), esperado 2", got)
 	}
 	loaded = f.reload(t)
-	if loaded.Conflict.Attempts != 2 || loaded.Conflict.RoundSeq != 2 {
-		t.Fatalf("contadores = %+v", loaded.Conflict)
+	if loaded.Conflict.Attempts != 0 || loaded.Conflict.LifetimeAttempts != 2 || loaded.Conflict.CumulativeAttempts() != 2 || loaded.Conflict.RoundSeq != 2 {
+		t.Fatalf("contadores após reset = %+v", loaded.Conflict)
 	}
 	for _, name := range []string{"conflict-round-1.md", "conflict-round-2.md"} {
 		if _, err := os.Stat(filepath.Join(f.run.Worktree, ".aiw-run", name)); err != nil {
 			t.Fatalf("%s ausente: %v", name, err)
 		}
+	}
+	resets := 0
+	for _, event := range readEvents(t, f.cfg, f.run.ID) {
+		if event["name"] == ConflictEventAttemptsReset {
+			resets++
+			if event["reason"] != ConflictResetReasonResolvedPushed {
+				t.Fatalf("motivo de reset = %v", event["reason"])
+			}
+			for _, key := range []string{"base", "head", "round_seq", "attempts_before", "lifetime_attempts"} {
+				if _, ok := event[key]; !ok {
+					t.Fatalf("evento de reset sem %s: %+v", key, event)
+				}
+			}
+		}
+	}
+	if resets != 1 {
+		t.Fatalf("eventos conflict.attempts.reset = %d, esperado 1", resets)
 	}
 
 	// Saldo esgotado (base 1, liberadas 1, usadas 1) volta ao limite sem engine.

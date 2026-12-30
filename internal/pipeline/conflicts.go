@@ -20,6 +20,13 @@ type conflictVerdict struct {
 	Details  string
 }
 
+const (
+	ConflictEventAttemptsReset = "conflict.attempts.reset"
+
+	ConflictResetReasonResolvedPushed       = "resolved_pushed"
+	ConflictResetReasonExternalBaseResolved = "external_base_resolved"
+)
+
 func (p *Pipeline) resolveConflictsEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(p.Cfg.Delivery.ResolveConflicts)) {
 	case "", "auto":
@@ -66,7 +73,11 @@ func (p *Pipeline) resolveMergeConflict(ctx context.Context, run *RunState, trac
 			DecisionBlocker: DecisionBlockerConflict,
 		})
 		p.save(run, p.runDir(run))
-		appendEvent(p.runDir(run), "conflict.limit", map[string]any{"attempts": state.Attempts})
+		appendEvent(p.runDir(run), "conflict.limit", map[string]any{
+			"attempts":          state.Attempts,
+			"lifetime_attempts": state.LifetimeAttempts,
+			"round_seq":         state.RoundSeq,
+		})
 		p.mirror(run)
 		return false, fmt.Errorf("%w: %s", ErrDeliveryPending, message)
 	}
@@ -185,7 +196,10 @@ func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, tra
 		baseRef = baseBranch(ctx, run)
 	}
 	remote := remoteEfetivo(run)
+	previousCumulative := state.CumulativeAttempts()
 	state.Attempts++
+	state.LifetimeAttempts = previousCumulative + 1
+	state.CycleBaseCommit = ""
 	if seq > 0 {
 		state.RoundSeq = seq
 	}
@@ -208,12 +222,20 @@ func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, tra
 		return p.failConflict(ctx, run, wt, "", state, err)
 	}
 	targetRef := remoteRef(run, baseRef)
+	cycleBase := ""
+	if targetRef != "" {
+		if sha, rerr := wt.RevParse(ctx, targetRef); rerr == nil {
+			cycleBase = strings.TrimSpace(sha)
+		}
+	}
 	conflicts, err := wt.MergeNoCommit(ctx, targetRef)
 	if err != nil {
 		return p.failConflict(ctx, run, wt, oldHead, state, fmt.Errorf("merge da base %s: %w", baseRef, err))
 	}
 	if len(conflicts) > 0 {
+		state.CycleBaseCommit = cycleBase
 		state.Files = append([]string(nil), conflicts...)
+		p.save(run, p.runDir(run))
 		p.writeWork(run, "conflict.md", "# Conflito de merge\n\nBase: "+targetRef+"\n\n```\n"+strings.Join(conflicts, "\n")+"\n```\n")
 		for _, file := range conflicts {
 			if protectedConflictPath(file) {
@@ -279,10 +301,93 @@ func (p *Pipeline) runMergeConflictRound(ctx context.Context, run *RunState, tra
 	state.Status = "resolved"
 	state.ResolvedAt = time.Now().UTC()
 	state.LastError = ""
+	resolvedAttempt := state.Attempts
 	p.save(run, p.runDir(run))
-	appendEvent(p.runDir(run), "conflict.resolved", map[string]any{"attempt": state.Attempts, "base": baseRef, "files": state.Files})
+	appendEvent(p.runDir(run), "conflict.resolved", map[string]any{"attempt": resolvedAttempt, "base": baseRef, "files": state.Files})
+	finalHead := ""
+	if head, err := wt.Head(ctx); err == nil {
+		finalHead = strings.TrimSpace(head)
+	}
+	if finalHead == "" {
+		finalHead = oldHead
+	}
+	resetBase := strings.TrimSpace(state.CycleBaseCommit)
+	if resetBase == "" {
+		resetBase = strings.TrimSpace(state.BaseCommit)
+	}
+	p.resetConflictAttempts(run, state, ConflictResetReasonResolvedPushed, resetBase, finalHead)
 	p.mirror(run)
 	return true, nil
+}
+
+// resetConflictAttempts zera Attempts do ciclo atual preservando o contador
+// cumulativo e registrando o reset. Retorna true se zerou.
+func (p *Pipeline) resetConflictAttempts(run *RunState, state *ConflictState, reason, base, head string) bool {
+	if state == nil || state.Attempts <= 0 {
+		return false
+	}
+	base = strings.TrimSpace(base)
+	head = strings.TrimSpace(head)
+	if base != "" && head != "" &&
+		strings.EqualFold(state.LastResetBase, base) &&
+		strings.EqualFold(state.LastResetHead, head) {
+		return false
+	}
+	before := state.Attempts
+	cumulative := state.CumulativeAttempts()
+	state.LifetimeAttempts = cumulative
+	state.Attempts = 0
+	state.LastResetBase = base
+	state.LastResetHead = head
+	p.save(run, p.runDir(run))
+	appendEvent(p.runDir(run), ConflictEventAttemptsReset, map[string]any{
+		"reason":            reason,
+		"attempts_before":   before,
+		"attempts_after":    state.Attempts,
+		"lifetime_attempts": state.LifetimeAttempts,
+		"base":              base,
+		"head":              head,
+		"round_seq":         state.RoundSeq,
+	})
+	return true
+}
+
+// maybeResetConflictForExternalHead zera a contagem do ciclo quando o head
+// externo contém a base que conflitava no ciclo (ancestralidade git).
+func (p *Pipeline) maybeResetConflictForExternalHead(ctx context.Context, run *RunState, wt *worktree.Worktree, head string) bool {
+	if run == nil || run.Conflict == nil {
+		return false
+	}
+	state := run.Conflict
+	head = strings.TrimSpace(head)
+	base := strings.TrimSpace(state.CycleBaseCommit)
+	if state.Attempts <= 0 || base == "" || head == "" || strings.EqualFold(base, head) {
+		return false
+	}
+	if strings.EqualFold(state.LastResetBase, base) && strings.EqualFold(state.LastResetHead, head) {
+		return false
+	}
+	if wt == nil {
+		if strings.TrimSpace(run.Worktree) == "" {
+			return false
+		}
+		if _, err := os.Stat(run.Worktree); err != nil {
+			return false
+		}
+		wt = &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	}
+	ancestor, err := wt.IsAncestor(ctx, base, head)
+	if err != nil && strings.TrimSpace(wt.Remote) != "" && strings.TrimSpace(run.Branch) != "" {
+		// Best-effort: no caminho de reconciliação o SHA externo pode ainda não
+		// existir no object DB local; um fetch restrito da branch resolve.
+		if fetchErr := wt.Fetch(ctx, wt.Remote, run.Branch); fetchErr == nil {
+			ancestor, err = wt.IsAncestor(ctx, base, head)
+		}
+	}
+	if err != nil || !ancestor {
+		return false
+	}
+	return p.resetConflictAttempts(run, state, ConflictResetReasonExternalBaseResolved, base, head)
 }
 
 func (p *Pipeline) resolveConflictWithEngine(ctx context.Context, run *RunState, trace telemetry.Trace, wt *worktree.Worktree, baseRef, oldHead string, conflicts []string, state *ConflictState, budget float64, onFail func(error) (bool, error)) (bool, error) {
