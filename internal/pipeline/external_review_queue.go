@@ -16,6 +16,9 @@ type externalReviewRequest struct {
 	// BlockOnDecision faz NO_ACTION devolver ErrDeliveryPending enquanto houver
 	// item em pending_decision. Fica desligado em delivery.merge: auto.
 	BlockOnDecision bool
+	// FeedbackComplete indica que Feedback e Threads são o retrato completo do
+	// PR. Zero (false) significa leitura incompleta/parcial: nada é podado.
+	FeedbackComplete bool
 }
 
 // externalQueue é a fila de uma passagem. Items traz os itens de Feedback
@@ -130,22 +133,57 @@ func (q externalQueue) unresolved(outcomes map[string]externalItemOutcome) []sou
 }
 
 // prunePendingDecision remove de pending_decision os IDs que saíram do PR,
-// mantendo a ordem. Devolve true se a lista mudou.
+// mantendo a ordem, e limpa as chaves correspondentes (além de órfãs) do mapa
+// de motivos. Devolve true se a lista ou o mapa mudou.
 func (p *Pipeline) prunePendingDecision(run *RunState, open []source.PullRequestFeedback) bool {
 	state := p.externalState(run)
 	present := make(map[string]bool, len(open))
 	for _, item := range open {
-		present[item.ID] = true
+		if strings.TrimSpace(item.ID) != "" {
+			present[item.ID] = true
+		}
 	}
+	changed := false
 	kept := make([]string, 0, len(state.PendingDecision))
 	for _, id := range state.PendingDecision {
 		if present[id] {
 			kept = append(kept, id)
+		} else {
+			changed = true
 		}
 	}
-	if len(kept) == len(state.PendingDecision) {
-		return false
+	if len(kept) == 0 {
+		state.PendingDecision = nil
+	} else {
+		state.PendingDecision = kept
 	}
-	state.PendingDecision = kept
-	return true
+	if len(state.PendingDecisionReasons) > 0 {
+		keptSet := make(map[string]bool, len(state.PendingDecision))
+		for _, id := range state.PendingDecision {
+			keptSet[id] = true
+		}
+		nextReasons := make(map[string]string, len(keptSet))
+		for id, reason := range state.PendingDecisionReasons {
+			if !keptSet[id] {
+				changed = true
+				continue
+			}
+			if reason != PendingDecisionReasonLimit && reason != PendingDecisionReasonDecision {
+				changed = true
+				continue
+			}
+			nextReasons[id] = reason
+		}
+		if len(nextReasons) == 0 {
+			state.PendingDecisionReasons = nil
+		} else {
+			state.PendingDecisionReasons = nextReasons
+		}
+	} else if len(state.PendingDecisionReasons) != 0 {
+		state.PendingDecisionReasons = nil
+	}
+	if len(state.PendingDecision) == 0 && state.PendingDecisionReasons != nil {
+		state.PendingDecisionReasons = nil
+	}
+	return changed
 }

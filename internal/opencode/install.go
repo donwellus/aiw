@@ -13,7 +13,7 @@ import (
 	"github.com/donwellus/aiw/internal/install"
 )
 
-const CoordinatorVersion = "19"
+const CoordinatorVersion = "20"
 
 // ResearchVersion é a versão do agente de pesquisa read-only aiw-research.
 const ResearchVersion = "1"

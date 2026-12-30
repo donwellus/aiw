@@ -240,7 +240,7 @@ func TestCoordinatorTemplateConfigPermissions(t *testing.T) {
 	if !strings.Contains(content, "<!-- aiw-coordinator: v"+CoordinatorVersion+" -->") {
 		t.Fatalf("marcador v%s ausente", CoordinatorVersion)
 	}
-	if CoordinatorVersion != "19" {
+	if CoordinatorVersion != "20" {
 		t.Fatalf("CoordinatorVersion = %q", CoordinatorVersion)
 	}
 	for _, fragment := range []string{"warnings", "config_warnings", "chave desconhecida"} {

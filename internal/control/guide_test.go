@@ -218,6 +218,132 @@ func TestGuideResolutionMatrixAndHistory(t *testing.T) {
 	}
 }
 
+func TestGuideLegacyNoActionBrakeNormalizesLimitReasonBeforeReset(t *testing.T) {
+	cfg := guideTestConfig(t, 2)
+	run := &pipeline.RunState{
+		ID:     "run-guide-legacy-brake",
+		Task:   source.Task{Source: "folder", ExternalID: "task-legacy", Title: "Legacy"},
+		Source: "folder",
+		Status: "paused",
+		Stage:  "deliver",
+		ExternalReview: &pipeline.ExternalReviewState{
+			Rounds:          2,
+			LastDecision:    "NO_ACTION",
+			NoProgress:      map[string]int{"pr-comment:A": 3},
+			PendingDecision: []string{"pr-comment:A"},
+		},
+	}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	// Histórico verificável sem conflito: a inferência legada do freio NO_ACTION
+	// só vira limit quando events.jsonl existe e foi lido com sucesso.
+	eventsPath := filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl")
+	if err := os.WriteFile(eventsPath, []byte(`{"name":"guidance.recorded"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Guide(cfg, run.ID, "oriente o freio", nil, "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Warning != "" || len(result.ReviewDecisionRequired) != 0 {
+		t.Fatalf("resultado = %+v; esperado sem aviso", result)
+	}
+	loaded, err := pipeline.LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.ExternalReview.PendingDecisionReasons["pr-comment:A"]; got != pipeline.PendingDecisionReasonLimit {
+		t.Fatalf("motivo persistido = %q; esperado limit", got)
+	}
+	if loaded.ExternalReview.NoProgress != nil || !loaded.ExternalReview.PendingRetry {
+		t.Fatalf("reset review externo = %+v", loaded.ExternalReview)
+	}
+	if len(loaded.ExternalReview.PendingDecision) != 1 || loaded.ExternalReview.PendingDecision[0] != "pr-comment:A" {
+		t.Fatalf("PendingDecision = %+v; esperado preservado", loaded.ExternalReview.PendingDecision)
+	}
+}
+
+func TestGuideWarnsOnlyForDecisionPendingItems(t *testing.T) {
+	t.Run("mistura decision e limit", func(t *testing.T) {
+		cfg := guideTestConfig(t, 2)
+		run := &pipeline.RunState{
+			ID:     "run-guide-mixed-warning",
+			Task:   source.Task{Source: "folder", ExternalID: "task-mixed", Title: "Mixed"},
+			Source: "folder",
+			Status: "paused",
+			Stage:  "deliver",
+			ExternalReview: &pipeline.ExternalReviewState{
+				Rounds:                 1,
+				LastDecision:           "NO_ACTION",
+				NoProgress:             map[string]int{"pr-comment:B": 3},
+				PendingDecision:        []string{"pr-comment:A", "pr-comment:B"},
+				PendingDecisionReasons: map[string]string{"pr-comment:A": pipeline.PendingDecisionReasonDecision},
+			},
+		}
+		if err := pipeline.SaveRun(cfg, run); err != nil {
+			t.Fatal(err)
+		}
+		eventsPath := filepath.Join(cfg.RunsDir(), run.ID, "events.jsonl")
+		if err := os.WriteFile(eventsPath, []byte(`{"name":"guidance.recorded"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		result, err := Guide(cfg, run.ID, "oriente", nil, "cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.ReviewDecisionRequired) != 1 || result.ReviewDecisionRequired[0] != "pr-comment:A" {
+			t.Fatalf("ReviewDecisionRequired = %+v", result.ReviewDecisionRequired)
+		}
+		if !strings.Contains(result.Warning, "aiw_review_decision") || !strings.Contains(result.Warning, "pr-comment:A") ||
+			strings.Contains(result.Warning, "pr-comment:B") {
+			t.Fatalf("Warning = %q; deveria citar só pr-comment:A", result.Warning)
+		}
+		loaded, err := pipeline.LoadRun(cfg, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reasons := loaded.ExternalReview.PendingDecisionReasons
+		if reasons["pr-comment:A"] != pipeline.PendingDecisionReasonDecision ||
+			reasons["pr-comment:B"] != pipeline.PendingDecisionReasonLimit {
+			t.Fatalf("reasons persistidos = %+v", reasons)
+		}
+	})
+
+	t.Run("só decision", func(t *testing.T) {
+		cfg := guideTestConfig(t, 2)
+		run := guideTestRun(t, cfg, "run-guide-only-decision", "paused", "deliver")
+		run.ExternalReview.PendingDecisionReasons = map[string]string{"pr-comment:A": pipeline.PendingDecisionReasonDecision}
+		if err := pipeline.SaveRun(cfg, run); err != nil {
+			t.Fatal(err)
+		}
+		result, err := Guide(cfg, run.ID, "oriente", nil, "cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.ReviewDecisionRequired) != 1 || result.ReviewDecisionRequired[0] != "pr-comment:A" ||
+			!strings.Contains(result.Warning, "aiw_review_decision") || !strings.Contains(result.Warning, "pr-comment:A") {
+			t.Fatalf("resultado = %+v", result)
+		}
+	})
+
+	t.Run("só limit", func(t *testing.T) {
+		cfg := guideTestConfig(t, 2)
+		run := guideTestRun(t, cfg, "run-guide-only-limit", "paused", "deliver")
+		run.ExternalReview.PendingDecisionReasons = map[string]string{"pr-comment:A": pipeline.PendingDecisionReasonLimit}
+		if err := pipeline.SaveRun(cfg, run); err != nil {
+			t.Fatal(err)
+		}
+		result, err := Guide(cfg, run.ID, "oriente", nil, "cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Warning != "" || len(result.ReviewDecisionRequired) != 0 {
+			t.Fatalf("resultado = %+v; esperado sem aviso", result)
+		}
+	})
+}
+
 func TestGuideIsolationBetweenRuns(t *testing.T) {
 	cfg := guideTestConfig(t, 2)
 	a := guideTestRun(t, cfg, "run-a", "paused", "deliver")

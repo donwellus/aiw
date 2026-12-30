@@ -289,7 +289,7 @@ Controle:
 | `aiw_set_dependencies` | define/substitui `depends_on` na mesma source; GitHub usa marcador no corpo, folder `depends_on` no frontmatter e Linear relações nativas `blocks` (“Blocked by”); atualiza imediatamente `depends_on`/`blocked_by`/`blocked_reason` também para task `paused` (preservando `paused`/`run_id`), com `blocked: true` para `paused` bloqueada e campos limpos quando liberada por `start_after`/stack |
 | `aiw_ignore_visual_reference` | dispensa auditável do gate de anexo quando o termo visual é falso positivo; grava marcador e rerun |
 | `aiw_ci_decision` | decisão humana `FIX_CODE`/`FIX_TEST`/`RETRY_CI` para run pausada em delivery — confirmação no OpenCode |
-| `aiw_guide` | registra orientação humana append-only em run pausada em `deliver` (`{run_id, feedback, rounds?}`; `feedback` não vazio, `rounds` opcional > 0, default `delivery.guided_rounds=1`, `confirm=true`), congela saldo/bases/custo e enfileira `resume`; origem `informado`/`config` na resposta — confirmação no OpenCode; nunca liberar rodadas por comentário no PR/issue |
+| `aiw_guide` | registra orientação humana append-only em run pausada em `deliver` (`{run_id, feedback, rounds?}`; `feedback` não vazio, `rounds` opcional > 0, default `delivery.guided_rounds=1`, `confirm=true`), congela saldo/bases/custo e enfileira `resume`; origem `informado`/`config` na resposta; quando há itens `pending_decision` com motivo `decision` (CONFLICT/NEEDS_CLARIFICATION), devolve `warning` e `review_decision_required` listando esses IDs para encaminhar a `review-decision-preview`/`review-decision` (itens `limit` não geram aviso) — confirmação no OpenCode; nunca liberar rodadas por comentário no PR/issue |
 | `aiw_config_apply` | aplica preview do config com `preview_id`, `confirm=true` e motivo — confirmação no OpenCode |
 
 ## Review com pendência humana e evidência
@@ -352,6 +352,19 @@ orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
   de CI (`aiw_ci_decision`, `FIX_CODE`/`FIX_TEST`/`RETRY_CI`, reset de
   `CIFix.Rounds` por `max_ci_fix_rounds`) permanece inalterado. Comentário no PR
   ou na issue, texto do revisor ou `resume` isolado nunca liberam rodadas.
+- `pending_decision` tem motivo por item em
+  `run.external_review.pending_decision_reasons`: `limit` (limite de rodadas ou
+  freio `no_progress`) ou `decision` (`CONFLICT`/`NEEDS_CLARIFICATION`).
+  `PendingRetry`/saldo reabilita **somente** itens `limit`; itens `decision` só
+  saem por `review-decision-preview`/`review-decision` ou por resolução no PR
+  (com leitura completa do review). Runs antigas sem o mapa são inferidas de
+  forma conservadora (inclusive o freio `no_progress`) e normalizadas no `guide`
+  antes de zerar o freio. Em pendência mista (limite + decisão) a entrega segue
+  bloqueada e a mensagem cita apenas os IDs que exigem `aiw_review_decision`.
+  Quando a orientação não destrava a run, a resposta de `guide` traz `warning`
+  e `review_decision_required` com os IDs `decision`; mostre-os ao humano e
+  encaminhe ao fluxo `review-decision-preview`/`review-decision` (nunca tente
+  liberar por comentário no PR).
 
 ### Emenda de escopo no review
 
@@ -929,17 +942,22 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `waiting_ci`, `remediating`, `syncing`, `resolving_conflict`, `needs_decision`,
   `ready_to_merge`); o merge continua humano no host. `resume` força uma passagem imediata pelo mesmo contrato (`allRegistered`) e `aiw_merge` só reconcilia PR já
   `MERGED` (PR aberto retorna erro claro e nunca chama `gh pr merge`). Feedback
-  em `pending_decision` não é reanalisado pela passagem periódica nem por
-  `resume`/`aiw_merge`; a decisão humana é registrada pelo fluxo
-  `review-decision-preview`/`review-decision`.
+  em `pending_decision` com motivo `decision` ou limite sem orientação válida
+  não é reanalisado pela passagem periódica nem por `resume`/`aiw_merge`; a
+  decisão humana é registrada pelo fluxo `review-decision-preview`/`review-decision`,
+  e itens resolvidos no PR saem da pendência na leitura completa do review. Itens
+  `limit` com `PendingRetry` e saldo são liberados inclusive na passagem
+  periódica e no `resume`.
 - `delivery.merge: delegated` não conclui a task ao armar auto-merge: o status
   fica `auto_merge_enabled`, `PRMerged=false` e o daemon faz uma passagem leve a
   cada `delivery.poll_interval` (default `5m`; `0` desliga), armando/rearmando o
   auto-merge e concluindo com write-back quando o host mergear. `resume`/`aiw_merge`
   são force-pass manuais; se houver poll em voo, `aiw_resume`/`aiw_merge` podem
   responder busy e o coordinator deve aguardar a operação atual. Com item em
-  `pending_decision`, a passagem não arma o auto-merge e `resume`/`aiw_merge`
-  retornam pendência até a decisão humana via `review-decision`.
+  `pending_decision` bloqueante (motivo `decision` ou `limit` sem orientação
+  válida), a passagem não arma o auto-merge e `resume`/`aiw_merge` retornam
+  pendência até a decisão humana via `review-decision` (ou resolução no PR). Um
+  item só de limite liberado por `PendingRetry` + saldo não impede o fluxo.
 - `delivery.merge: auto`: o worker é síncrono (espera CI/merge). Se a run
   pausar em `deliver` com PR conhecido (ex.: timeout de CI), o daemon reconcilia
   automaticamente um PR já `MERGED` no ciclo de `delivery.poll_interval` (tick
@@ -1070,11 +1088,12 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
 - Uma rodada de review externo trata a thread como conversa: cada thread aberta e
   não desatualizada vira **um único** item com todos os comentários em ordem,
   incluindo respostas anteriores do aiw com o rótulo `[resposta do aiw]`. Resposta
-  do aiw por último encerra a pendência, exceto se a thread estiver em
-  `pending_decision`: aí ela continua aguardando decisão humana registrada via
-  CLI/MCP `review-decision` (resolver/ficar desatualizada no host ou comentar no PR
-  não registra decisão). Réplica externa posterior não substitui o ID pendente
-  enquanto a decisão não for aplicada.
+  do aiw por último encerra a pendência, exceto se a thread ainda aberta estiver
+  em `pending_decision`: aí ela continua aguardando decisão humana registrada via
+  CLI/MCP `review-decision` (comentar no PR não registra decisão); resolver ou
+  ficar desatualizada no host faz a thread sair do PR e, com leitura completa do
+  review, é podada de `pending_decision`. Réplica externa posterior não substitui
+  o ID pendente enquanto a decisão não for aplicada.
 - O corretor responde por item com
   `ITEM_REPLY: <id> | FIXED|DEFENDED|SKIP | <texto>`. Só `FIXED` e `DEFENDED`
   publicam; `SKIP` fica em silêncio e marca o item como processado; item sem
@@ -1098,17 +1117,20 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   aguarda decisão humana; `auto_unless_conflict` (padrão) e `never` não publicam
   nesses caminhos. `FIXED`/`NO_ACTION` marcam apenas itens com desfecho
   reconhecido (`FIXED`/`DEFENDED`/`SKIP`); itens sem `ITEM_REPLY` e
-  conflito/limite **não** marcam e continuam pendentes. Item que aguarda decisão
-  humana não é reanalisado pela passagem periódica nem por `resume`/`aiw_merge`
-  (no `delegated`); feedback novo no PR tampouco libera a pendência: só o fluxo
-  `review-decision-preview`/`review-decision` decide (`ACCEPT`/`REJECT`/`DEFER`).
-  Item comum sem `ITEM_REPLY` é freado por
+  conflito/limite **não** marcam e continuam pendentes. Item com motivo
+  `decision` que aguarda decisão humana não é reanalisado pela passagem periódica
+  nem por `resume`/`aiw_merge` (no `delegated`); feedback novo no PR tampouco
+  libera a pendência: só o fluxo `review-decision-preview`/`review-decision` decide
+  (`ACCEPT`/`REJECT`/`DEFER`) ou a resolução no PR (leitura completa). Item comum
+  sem `ITEM_REPLY` é freado por
   `run.external_review.no_progress[ID]` (teto = `max_fix_rounds` efetivo): cada
   `NO_ACTION` sem desfecho reconhecido incrementa o contador e, ao atingir o teto,
-  o item entra em `pending_decision`; o freio só barra a passagem periódica e a
-  entrada em `pending_decision` (itens fora de `pending_decision` ainda são
-  reanalisados por `aiw_resume`/`aiw_merge` com `rounds < max_fix_rounds`, e
-  itens em `pending_decision` só saem pelo fluxo `review-decision`). A numeração
+  o item entra em `pending_decision` com motivo `limit`; o freio só barra a
+  passagem periódica e a entrada em `pending_decision` (itens fora de
+  `pending_decision` ainda são reanalisados por `aiw_resume`/`aiw_merge` com
+  `rounds < max_fix_rounds`). Itens em `pending_decision` com motivo `limit`
+  saem com orientação válida (`PendingRetry` + saldo) ou por resolução no PR;
+  itens `decision` só saem por `review-decision` ou resolução no PR. A numeração
   dos artefatos
   `external-review-round-N.md`/`external-review-feedback-round-N.md` é própria da
   análise (`analysis_seq`), separada de `rounds`; runs antigas derivam o próximo
@@ -1123,13 +1145,36 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   `external-review-limit.md`, preenche `pending_decision` e pausa a entrega. Sem
   feedback novo (`allRegistered`), a passagem periódica é curto-circuitada e
   `aiw_resume`/`aiw_merge` mantêm o caminho de limite sem engine.
-- Com itens em `pending_decision` e sem feedback novo, a passagem periódica
-  termina pendente com o motivo `feedback externo aguardando decisão humana`, sem
-  chamar a engine, gastar rodada nem repetir resposta. Review formal e comentário
-  de topo não têm thread: descartar o review ou apagar o comentário.
-  Com `max_fix_rounds` atingido e sem feedback novo, `aiw_resume` não reanalisa;
-  com feedback novo fora de `pending_decision`, faz triagem. Se a publicação da
-  mensagem falhar, a passagem periódica não tenta de novo.
+- Com itens em `pending_decision` bloqueantes (motivo `decision` ou `limit` sem
+  orientação válida) e sem feedback novo, a passagem periódica termina pendente
+  com o motivo `feedback externo aguardando decisão humana`, sem chamar a engine,
+  gastar rodada nem repetir resposta. Review formal e comentário de topo não têm
+  thread: descartar o review ou apagar o comentário. Com `max_fix_rounds`
+  atingido e sem feedback novo, `aiw_resume` não reanalisa; com feedback novo
+  fora de `pending_decision`, faz triagem. Se a publicação da mensagem falhar, a
+  passagem periódica não tenta de novo.
+- Motivo, poda e liberação (#262): `run.external_review.pending_decision_reasons`
+  grava `limit` (limite/freio `no_progress`) ou `decision`
+  (`CONFLICT`/`NEEDS_CLARIFICATION`) por item; runs antigas sem o mapa são
+  inferidas de forma conservadora a partir de `last_decision`, eventos
+  `external_review.limit`/`external_review.conflict`, `delivery.reason` e do
+  freio `no_progress`, sem migração manual. Com leitura completa do review, todo
+  ID fora da fila aberta do PR (feedback resolvido/apagado ou thread
+  resolvida/desatualizada) é podado da lista e do mapa; leitura parcial, erro ou
+  ausência de retrato completo preserva `pending_decision`, motivos e
+  `PendingRetry` intactos e nunca trata fila vazia como item resolvido (o modo
+  `delivery.merge: auto` permanece sem poda). Sem orientação válida, itens
+  `limit` continuam bloqueando (nenhum gasto passa do limite); com `PendingRetry`
+  e saldo, apenas os itens `limit` são liberados e uma nova passagem (periódica
+  ou `resume`) consome o saldo; itens `decision` só saem por
+  `review-decision-preview`/`review-decision` ou resolução no PR. Pendência mista
+  bloqueia e a mensagem cita apenas os IDs `decision`. As guardas de passagem
+  periódica, `resume`/`aiw_merge`/`awaitAndMergePR`, `ready_to_merge`/auto-merge,
+  `delivery.poll` e `base_update` (`when_approved`) usam a mesma regra única.
+  Quando `aiw guide`/`aiw_guide` não destrava a run, a resposta traz `warning` e
+  `review_decision_required` com os IDs `decision`; mostre-os ao humano e
+  encaminhe ao fluxo `review-decision-preview`/`review-decision`, nunca tentando
+  liberar por comentário no PR.
 - Decisão humana por item e emenda de spec/plano (#187): comentário/resposta no
   PR, mesmo com texto de aprovação, **não** é decisão e não altera
   `spec.md`/`plan.md`, `pending_decision` nem `decisions`; a decisão só é

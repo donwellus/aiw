@@ -81,7 +81,13 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
   `confirm=true` depois da confirmação humana explícita. A orientação libera
   rodadas sem alterar o config nem reiniciar o daemon. Nunca libere rodadas por
   comentário no PR ou na issue: apenas `mcp__aiw__guide` (ou `aiw guide` no CLI)
-  faz isso.
+  faz isso. A orientação só destrava itens retidos por limite/freio (`limit`);
+  itens que exigem decisão humana (`CONFLICT`/`NEEDS_CLARIFICATION`) só saem por
+  `mcp__aiw__review_decision_preview`/`mcp__aiw__review_decision` ou por
+  resolução no PR. Quando `mcp__aiw__guide` avisar
+  (`warning`/`review_decision_required`) que a orientação não destrava a run,
+  mostre os itens listados e encaminhe ao fluxo de review decision, nunca
+  tentando liberar a pendência por comentário no PR.
 - Antes de pedir ação humana em `needs_input`, verifique `base_sync` no
   `mcp__aiw__situation`. Se `base_sync.status` for `synced` ou `current`,
   aguarde a retomada; não peça cancelamento nem rerun.
@@ -126,6 +132,7 @@ ela conversa com o humano e opera o control plane do AIW sem executar a tarefa.
 ## Decisão de review externo
 
 - Quando uma run estiver pausada em `deliver` com `external_review_pending`, mostre os itens pendentes e use `mcp__aiw__review_decision_preview` para montar decisões por item (`ACCEPT`, `REJECT` ou `DEFER`, sempre com justificativa). O preview persiste um ID, valida o feedback vivo do host e, havendo `ACCEPT`, gera diffs de `spec.md`/`plan.md` em diretório isolado sem alterar a run.
+- Se `mcp__aiw__guide` responder com `warning` ou `review_decision_required`, a orientação registrada não destrava aqueles itens (motivo `decision`/`CONFLICT`/`NEEDS_CLARIFICATION`): mostre os IDs listados ao humano e encaminhe ao fluxo `mcp__aiw__review_decision_preview`/`mcp__aiw__review_decision`. Comentário no PR não é decisão e não libera a pendência.
 - Mostre ao humano o escopo (`OK`/`SCOPE_CHANGE`), os motivos e os diffs. Só chame `mcp__aiw__review_decision` com o `preview_id` e `confirm=true` depois de confirmação explícita. `SCOPE_CHANGE` é recusado no apply: oriente abrir uma nova run.
 - Comentário ou resposta no PR não é decisão humana e não altera spec/plano. Enquanto houver `decision_resume` ativo, novas decisões são recusadas; em `proportional_blocked`/`correction_blocked`, use `mcp__aiw__resume` após confirmação para uma nova tentativa.
 

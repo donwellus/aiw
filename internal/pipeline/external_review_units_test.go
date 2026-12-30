@@ -730,8 +730,11 @@ func TestSetExternalPendingDecisionFiltersSyntheticIDs(t *testing.T) {
 		{ID: "   "},
 		{ID: externalAggregateFeedbackID},
 		{ID: "review:R1"},
-	})
+	}, PendingDecisionReasonLimit, nil)
 	assertIDs(t, run.ExternalReview.PendingDecision, []string{"review:R1"})
+	if got := run.ExternalReview.PendingDecisionReasons["review:R1"]; got != PendingDecisionReasonLimit {
+		t.Fatalf("motivo = %q; esperado %q", got, PendingDecisionReasonLimit)
+	}
 }
 
 func newReReviewTestPipeline(t *testing.T, commands map[string]string) (*Pipeline, *config.Config, *RunState) {

@@ -2863,7 +2863,10 @@ func (s *Server) toolGuide(raw json.RawMessage) (any, *rpcError) {
 		return toolError(busyRunMessage(args.RunID)), nil
 	}
 	message := fmt.Sprintf("orientação registrada: rounds=%d origem=%s", guideResult.Rounds, guideResult.Origin)
-	value, err := toolResult(map[string]any{
+	if guideResult.Warning != "" {
+		message += "\n" + guideResult.Warning
+	}
+	result := map[string]any{
 		"run_id":    guideResult.RunID,
 		"rounds":    guideResult.Rounds,
 		"origin":    guideResult.Origin,
@@ -2873,7 +2876,14 @@ func (s *Server) toolGuide(raw json.RawMessage) (any, *rpcError) {
 		"operation": operation,
 		"daemon":    info,
 		"message":   message,
-	})
+	}
+	if len(guideResult.ReviewDecisionRequired) > 0 {
+		result["review_decision_required"] = guideResult.ReviewDecisionRequired
+	}
+	if guideResult.Warning != "" {
+		result["warning"] = guideResult.Warning
+	}
+	value, err := toolResult(result)
 	if err != nil {
 		return nil, invalidParams(err)
 	}

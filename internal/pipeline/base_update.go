@@ -157,8 +157,8 @@ func baseStatusApproved(status prStatus) bool {
 	return strings.EqualFold(strings.TrimSpace(status.ReviewDecision), "APPROVED")
 }
 
-func baseUpdatePendingFeedback(run *RunState) bool {
-	return run != nil && run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0
+func (p *Pipeline) baseUpdatePendingFeedback(run *RunState) bool {
+	return p.externalPendingBlocksDelivery(run)
 }
 
 // baseRelation classifica a contenção da base real (já resolvida após fetch)
@@ -618,7 +618,7 @@ func (p *Pipeline) evaluateBaseUpdate(ctx context.Context, run *RunState, status
 			p.recordBaseUpdateDeferred(run, baseKind, policy, BaseUpdateReasonApprovalRequired, BaseUpdateNextApproval, headSHA, actualBase, true)
 			return false, nil
 		}
-		if baseUpdatePendingFeedback(run) {
+		if p.baseUpdatePendingFeedback(run) {
 			p.recordBaseUpdateDeferred(run, baseKind, policy, BaseUpdateReasonPendingFeedback, BaseUpdateNextPendingFeedback, headSHA, actualBase, true)
 			return false, nil
 		}

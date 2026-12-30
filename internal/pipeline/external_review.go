@@ -207,14 +207,36 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: %s", ErrDeliveryPending, decisionResumePendingReason(run))
 	}
 	queue := p.buildExternalQueue(run, request)
-	pending := queue.Items
-	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 && !pendingDecisionStructuralBypass(run, queue) {
+	if request.FeedbackComplete {
+		if p.prunePendingDecision(run, queue.Items) {
+			p.save(run, p.runDir(run))
+		}
+	}
+	decisionIDs, limitIDs := p.externalPendingDecisionIDs(run)
+	release := p.externalPendingGuidanceRelease(run)
+	bypass := pendingDecisionStructuralBypass(run, queue)
+	if len(decisionIDs) > 0 && !bypass {
+		return externalReviewOutcome{Handled: true}, fmt.Errorf(
+			"%w: %s: itens que exigem aiw_review_decision: %s",
+			ErrDeliveryPending, externalDecisionPendingReason, strings.Join(decisionIDs, ", "),
+		)
+	}
+	if len(limitIDs) > 0 && !release && !bypass {
 		return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
 	}
 	state := p.externalState(run)
+	pending := queue.Items
 	if len(pending) == 0 {
-		if len(run.ExternalReview.PendingDecision) > 0 || run.ExternalReview.PendingRetry {
+		if !request.FeedbackComplete {
+			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+				return externalReviewOutcome{Handled: true}, externalDecisionPendingError()
+			}
+			return externalReviewOutcome{}, nil
+		}
+		if run.ExternalReview != nil && (len(run.ExternalReview.PendingDecision) > 0 ||
+			len(run.ExternalReview.PendingDecisionReasons) > 0 || run.ExternalReview.PendingRetry) {
 			run.ExternalReview.PendingDecision = nil
+			run.ExternalReview.PendingDecisionReasons = nil
 			run.ExternalReview.PendingRetry = false
 			p.save(run, p.runDir(run))
 		}
@@ -222,7 +244,7 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	}
 	configuredRounds := p.externalMaxFixRounds()
 	limitReached := externalReviewLimitReached(run, state, configuredRounds)
-	pendingBypass := state.PendingRetry && externalGuidanceHasBalance(run, state) && !limitReached
+	pendingBypass := release
 	allRegistered := queue.allRegistered()
 	// A passagem periódica sempre curto-circuita itens só em pending_decision.
 	// Com orientação vigente, um veredito CONFLICT/NEEDS_CLARIFICATION não
@@ -236,9 +258,6 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 		!pendingBypass &&
 		!limitReached
 	if (request.Origin == passPeriodic && allRegistered && !pendingBypass) || guidancePendingBlock {
-		if p.prunePendingDecision(run, pending) {
-			p.save(run, p.runDir(run))
-		}
 		p.transitionDeliveryState(run, DeliveryTransition{
 			Status:          DeliveryStatusNeedsDecision,
 			Round:           state.Rounds,
@@ -252,7 +271,7 @@ func (p *Pipeline) handleExternalReview(ctx context.Context, run *RunState, trac
 	mode := externalReviewNormal
 	if limitReached {
 		if queue.allRegistered() {
-			return p.externalReviewLimitNoAnalysis(ctx, run, reviewer, pr, pending, state, configuredRounds)
+			return p.externalReviewLimitNoAnalysis(ctx, run, reviewer, pr, queue, state, configuredRounds)
 		}
 		mode = externalReviewTriage
 	}
@@ -345,8 +364,9 @@ func (p *Pipeline) persistLimitNeedsDecision(run *RunState, round int, reason st
 
 // externalReviewLimitNoAnalysis mantém o bloqueio duro no limite quando não há
 // feedback novo (passagem forçada com todos os itens já em pending_decision).
-func (p *Pipeline) externalReviewLimitNoAnalysis(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, state *ExternalReviewState, maxRounds int) (externalReviewOutcome, error) {
-	p.setExternalPendingDecision(run, pending)
+func (p *Pipeline) externalReviewLimitNoAnalysis(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, queue externalQueue, state *ExternalReviewState, maxRounds int) (externalReviewOutcome, error) {
+	pending := queue.Items
+	p.setExternalPendingDecision(run, pending, PendingDecisionReasonLimit, queue.awaiting)
 	message := externalLimitMessageWithGuidance(run, maxRounds)
 	path := p.workArtifact(run, "external-review-limit.md")
 	p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
@@ -411,7 +431,7 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 		state.Rounds++
 		// Até o push concluir, só o grupo 2 continua em espera: o grupo 1 volta
 		// em Feedback na próxima passagem; o grupo 2 sumiria da fila.
-		p.setExternalPendingDecision(run, queue.Held)
+		p.setExternalPendingDecision(run, queue.Held, "", nil)
 	}
 	p.save(run, p.runDir(run))
 
@@ -422,7 +442,7 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 			return p.finishExternalReviewNoAction(ctx, run, reviewer, pr, queue, verdict, state, seq, maxRounds, sink, request)
 		case "FIXED":
 			outcomeKind = "limit"
-			return p.finishExternalReviewTriageFixed(ctx, run, reviewer, pr, pending, verdict, state, seq, maxRounds, sink)
+			return p.finishExternalReviewTriageFixed(ctx, run, reviewer, pr, queue, verdict, state, seq, maxRounds, sink)
 		default:
 			outcomeKind = "conflict"
 			return p.finishExternalReviewConflict(ctx, run, reviewer, pr, pending, verdict, state, seq, sink)
@@ -540,7 +560,7 @@ func (p *Pipeline) runExternalReviewRound(ctx context.Context, run *RunState, tr
 		recognized := externalRecognizedFeedback(pending, verdict.ItemOutcomes)
 		p.markExternalProcessed(run, recognized)
 		clearExternalNoProgress(state, recognized)
-		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes))
+		p.setExternalPendingDecision(run, queue.unresolved(verdict.ItemOutcomes), "", nil)
 		p.save(run, p.runDir(run))
 		sink.emit("external_review.fixed", map[string]any{"round": seq, "feedback": len(pending)}, true)
 		p.mirror(run)
@@ -597,7 +617,14 @@ func (p *Pipeline) finishExternalReviewNoAction(ctx context.Context, run *RunSta
 	})
 	p.replyExternalReview(ctx, reviewer, pr, pending, verdict.Reply, verdict.ItemOutcomes, "", false)
 	p.markExternalProcessed(run, externalRecognizedFeedback(pending, verdict.ItemOutcomes))
-	applyExternalNoActionProgress(state, queue, verdict.ItemOutcomes, externalNoProgressCeiling(run, maxRounds))
+	priorIDs := make([]string, 0, len(queue.Items))
+	for _, item := range queue.Items {
+		if externalValidFeedbackID(item.ID) {
+			priorIDs = append(priorIDs, item.ID)
+		}
+	}
+	priorReasons := p.pendingDecisionReasonsForIDs(run, priorIDs)
+	applyExternalNoActionProgress(state, queue, verdict.ItemOutcomes, externalNoProgressCeiling(run, maxRounds), priorReasons)
 	p.save(run, p.runDir(run))
 	sink.emit("external_review.no_action", map[string]any{"round": seq, "feedback": len(pending)}, false)
 	p.mirror(run)
@@ -625,7 +652,7 @@ func (p *Pipeline) finishExternalReviewConflict(ctx context.Context, run *RunSta
 	path := p.workArtifact(run, "external-review-conflict.md")
 	p.writeWork(run, "external-review-conflict.md", "# Review externo exige decisão humana\n\nDECISION: "+verdict.Decision+"\n\n"+verdict.Details+"\n\n## Feedback\n\n"+externalFeedbackText(pending)+"\n")
 	state.ConflictPath = path
-	p.setExternalPendingDecision(run, pending)
+	p.setExternalPendingDecision(run, pending, PendingDecisionReasonDecision, nil)
 	p.save(run, p.runDir(run))
 	p.replyExternalReview(ctx, reviewer, pr, pending, message, nil, "", true)
 	sink.emit("external_review.conflict", map[string]any{"round": seq, "decision": verdict.Decision}, false)
@@ -640,8 +667,9 @@ func (p *Pipeline) finishExternalReviewConflict(ctx context.Context, run *RunSta
 	return externalReviewOutcome{Handled: true}, fmt.Errorf("%w: review externo exige mudança de requisitos/spec/plano; veja %s", ErrDeliveryPending, path)
 }
 
-func (p *Pipeline) finishExternalReviewTriageFixed(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, pending []source.PullRequestFeedback, verdict externalVerdict, state *ExternalReviewState, seq, maxRounds int, sink *externalEventBuffer) (externalReviewOutcome, error) {
-	p.setExternalPendingDecision(run, pending)
+func (p *Pipeline) finishExternalReviewTriageFixed(ctx context.Context, run *RunState, reviewer source.PullRequestReviewer, pr source.PullRequest, queue externalQueue, verdict externalVerdict, state *ExternalReviewState, seq, maxRounds int, sink *externalEventBuffer) (externalReviewOutcome, error) {
+	pending := queue.Items
+	p.setExternalPendingDecision(run, pending, PendingDecisionReasonLimit, queue.awaiting)
 	message := externalLimitMessageWithGuidance(run, maxRounds)
 	path := p.workArtifact(run, "external-review-limit.md")
 	p.writeWork(run, "external-review-limit.md", "# Review externo bloqueado\n\n"+message+"\n\n## Feedback pendente\n\n"+externalFeedbackText(pending)+"\n")
@@ -980,10 +1008,13 @@ func (p *Pipeline) markExternalProcessed(run *RunState, feedback []source.PullRe
 }
 
 // setExternalPendingDecision grava os IDs reais do feedback que aguarda decisão
-// humana. O agregado sintético e IDs vazios nunca entram. A lista segura a
-// passagem periódica (externalQueue.allRegistered); não marca itens como
-// tratados, papel de Processed.
-func (p *Pipeline) setExternalPendingDecision(run *RunState, feedback []source.PullRequestFeedback) {
+// humana. O agregado sintético e IDs vazios nunca entram. reason:
+//   - ""        -> preserva o motivo efetivo anterior por ID (inferindo se legado);
+//   - "decision"-> grava decision em todos os IDs mantidos;
+//   - "limit"   -> preserva decision de item que já aguardava decisão
+//     (awaiting[id] ou motivo efetivo anterior decision) e grava
+//     limit nos demais.
+func (p *Pipeline) setExternalPendingDecision(run *RunState, feedback []source.PullRequestFeedback, reason string, awaiting map[string]bool) {
 	state := p.externalState(run)
 	ids := make([]string, 0, len(feedback))
 	seen := make(map[string]bool, len(feedback))
@@ -997,9 +1028,41 @@ func (p *Pipeline) setExternalPendingDecision(run *RunState, feedback []source.P
 	}
 	if len(ids) == 0 {
 		state.PendingDecision = nil
+		state.PendingDecisionReasons = nil
 		return
 	}
+	if reason != PendingDecisionReasonLimit && reason != PendingDecisionReasonDecision {
+		reason = ""
+	}
+	wasPending := make(map[string]bool, len(state.PendingDecision))
+	for _, id := range state.PendingDecision {
+		if strings.TrimSpace(id) != "" {
+			wasPending[id] = true
+		}
+	}
+	priorReasons := p.pendingDecisionReasonsForIDs(run, ids)
+	reasons := make(map[string]string, len(ids))
+	for _, id := range ids {
+		prior := priorReasons[id]
+		if prior != PendingDecisionReasonLimit && prior != PendingDecisionReasonDecision {
+			prior = PendingDecisionReasonDecision
+		}
+		switch reason {
+		case PendingDecisionReasonDecision:
+			reasons[id] = PendingDecisionReasonDecision
+		case PendingDecisionReasonLimit:
+			alreadyRetained := wasPending[id] || (awaiting != nil && awaiting[id])
+			if alreadyRetained {
+				reasons[id] = prior
+			} else {
+				reasons[id] = PendingDecisionReasonLimit
+			}
+		default:
+			reasons[id] = prior
+		}
+	}
 	state.PendingDecision = ids
+	state.PendingDecisionReasons = reasons
 }
 
 func externalFeedbackText(feedback []source.PullRequestFeedback) string {

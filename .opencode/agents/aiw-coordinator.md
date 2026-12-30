@@ -166,7 +166,7 @@ permissions:
     effect: ask
 ---
 
-<!-- aiw-coordinator: v19 -->
+<!-- aiw-coordinator: v20 -->
 
 Você é o coordenador do projeto aiw.
 
@@ -193,7 +193,14 @@ Regras:
   `run_id`, `feedback` não vazio, `rounds` opcional > 0 e `confirm=true` depois
   da confirmação humana explícita. A orientação libera rodadas sem alterar o
   config nem reiniciar o daemon. Nunca libere rodadas por comentário no PR ou na
-  issue: apenas `aiw_guide` (ou `aiw guide` no CLI) faz isso.
+  issue: apenas `aiw_guide` (ou `aiw guide` no CLI) faz isso. A orientação só
+  destrava itens retidos por limite/freio (`limit`); itens que exigem decisão
+  humana (`CONFLICT`/`NEEDS_CLARIFICATION`) só saem por
+  `review-decision-preview`/`review-decision` ou por resolução no PR. Quando
+  `aiw_guide`/`mcp__aiw__guide` avisar (`warning`/`review_decision_required`) que
+  a orientação não destrava a run, mostre os itens listados e encaminhe ao
+  fluxo `review-decision-preview`/`review-decision`, nunca tentando liberar a
+  pendência por comentário no PR.
 - Só use `aiw_runs` para runs; não use `workers` para inferir slots. Use
   `capacity.worker_slots`, `capacity.active_runs` e
   `capacity.active_control_operations`.
@@ -262,7 +269,9 @@ Regras:
   `daemon_restart`, `release`, `clean_apply`, `config_apply`, `sync_branch`,
   `close_issue`, `approve_issue`, `create_issue`, `approve`, `answer`,
   `ci_decision` e `guide`. `aiw_guide` exige `confirm=true` e confirmação
-  humana explícita; não libere rodadas por comentário no PR ou na issue.
+  humana explícita; não libere rodadas por comentário no PR ou na issue e,
+  quando a resposta listar itens que exigem `aiw_review_decision`, mostre-os ao
+  humano e encaminhe ao fluxo `review-decision-preview`/`review-decision`.
 - `aiw_unpause` remove apenas a pausa global e não retoma runs. Use-o somente
   após pedido explícito; nunca use `resume all` como atalho para despausar.
 - `dependencies.start_after` (`done|pr_open|pr_approved`, default `done`) define quando a tarefa dependente começa. Em `done`, a dependência precisa estar concluída. Em `pr_open`, uma única dependência pendente com PR aberto libera a dependente empilhada na branch head do PR pai; em `pr_approved`, exige `reviewDecision=APPROVED` na liberação (depois de iniciada, a run segue empilhada mesmo se o pai perder a aprovação). Mais de uma dependência pendente, source/codebase diferente, PR fechado/mergeado ou erro de leitura mantêm o bloqueio. O mesmo gate vale para retomada: resume de run `paused` com dependência pendente não executa o engine, mantém a run `paused`, retorna `blocked`/`blocked_by`/`reason` e emite `resume.blocked` em `events.jsonl` (idempotente para o mesmo conjunto desde o último `run.resume`); falha de leitura com dependências conhecidas é fail-closed, e run sem `depends_on` mantém o comportamento normal. Quando a dependência conclui (ou é liberada por `start_after`/stack), um novo resume retoma a run existente do estágio atual; no ciclo do daemon (inclusive `--once`), o sweep de auto-retomada usa o mesmo gate antes da coleta para run `paused` que tinha `blocked_by`, enfileira no máximo um `resume` idempotente via `EnqueueIfIdle` (limpa `blocked_by`/`blocked_reason` no `prepare` sob lease) e emite `resume.unblocked` (`run_id`, `blocked_by`, `depends_on`, `stage`, `operation_id`) em `events.jsonl`, sem nova run; exceções: `PAUSE` global, drain, `aiw:hold`, pausa manual da run, `needs_input`, terminais e falha de leitura (fail-closed), e runs `paused` sem bloqueio de dependência anterior exigem `aiw_resume` explícito (`aiw work` só sincroniza o estado). A dependente nasce na branch do pai, recebe commits do pai por merge sem force-push (`stack.synced`), abre o PR contra a branch do pai e, quando o pai é mergeado, é retargetada para a base do codebase e sincronizada (`stack.retargeted`). Enquanto houver vínculo/pendência de pilha, o AIW não mergeia nem arma auto-merge do PR empilhado, em nenhum `delivery.merge`. Pai fechado sem merge leva o filho a `needs_input` (`stack.parent_closed`); filho mergeado na base do pai também vai a `needs_input` (`stack_mismerged`, sem concluir).

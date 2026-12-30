@@ -1479,7 +1479,7 @@ func TestPollNeedsDecisionLimitPersistsAndDoesNotRepeat(t *testing.T) {
 			started3, started4, limits3, limits4, replies3, len(f.reviewer.calls))
 	}
 }
-func TestPollNeedsDecisionPendingRemovedRequiresHumanDecision(t *testing.T) {
+func TestPollNeedsDecisionPendingRemovedPrunesWithCompleteRead(t *testing.T) {
 	f := newHoldFixture(t, MergeModeManual, "run-poll-needs-removed")
 	run := f.reload(t)
 	run.Delivery.Status = DeliveryStatusAwaitingReview
@@ -1492,24 +1492,27 @@ func TestPollNeedsDecisionPendingRemovedRequiresHumanDecision(t *testing.T) {
 		t.Fatalf("primeira passagem = %+v", first)
 	}
 	callsBefore := f.calls(t)
-	// Item sai do PR, mas pending_decision só é liberado por decisão humana
-	// (review-decision); a passagem mantém o estado sem chamar engine.
+	// Item resolvido no PR: com leitura completa, a pendência é podada e a
+	// entrega não permanece em needs_decision por pendência externa.
 	f.reviewer.review.Feedback = nil
 	f.reviewer.review.Threads = nil
 	second := f.poll(t)
-	if second.Result != DeliveryPollNeedsDecision {
-		t.Fatalf("segunda passagem = %+v", second)
+	if second.Result != DeliveryPollReadyToMerge {
+		t.Fatalf("segunda passagem = %+v; esperado ready_to_merge", second)
 	}
 	if f.calls(t) != callsBefore {
 		t.Fatalf("passagem não deveria chamar engine: %d -> %d", callsBefore, f.calls(t))
 	}
 	loaded := f.reload(t)
-	if loaded.Delivery.Status != DeliveryStatusNeedsDecision || len(loaded.ExternalReview.PendingDecision) != 1 ||
-		loaded.ExternalReview.PendingDecision[0] != "review:R1" {
-		t.Fatalf("delivery = %+v pending=%v", loaded.Delivery, loaded.ExternalReview.PendingDecision)
+	if len(loaded.ExternalReview.PendingDecision) != 0 || len(loaded.ExternalReview.PendingDecisionReasons) != 0 {
+		t.Fatalf("pending=%v reasons=%v; esperado vazio",
+			loaded.ExternalReview.PendingDecision, loaded.ExternalReview.PendingDecisionReasons)
+	}
+	if loaded.Delivery.Status != DeliveryStatusReadyToMerge {
+		t.Fatalf("delivery = %+v; esperado ready_to_merge", loaded.Delivery)
 	}
 	statuses := deliveryStateStartedStatuses(t, f.cfg, f.run.ID)
-	if !containsSubsequence(statuses, []string{DeliveryStatusNeedsDecision}) {
+	if !containsSubsequence(statuses, []string{DeliveryStatusNeedsDecision, DeliveryStatusReadyToMerge}) {
 		t.Fatalf("sequência = %v", statuses)
 	}
 }

@@ -243,6 +243,54 @@ func TestGuideToolSuccessAndBusy(t *testing.T) {
 	}
 }
 
+func TestGuideToolWarningAndReviewDecisionRequired(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reason   string
+		wantWarn bool
+	}{
+		{"decision", pipeline.PendingDecisionReasonDecision, true},
+		{"limit", pipeline.PendingDecisionReasonLimit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, cfg, store := newTestServer(t)
+			server.allowWrite = true
+			cfg.Delivery.GuidedRounds = 2
+			run := seedGuideRun(t, cfg, store, "run-guide-warning-"+tc.name, "paused", "deliver")
+			run.ExternalReview.PendingDecisionReasons = map[string]string{"pr-comment:A": tc.reason}
+			if err := pipeline.SaveRun(cfg, run); err != nil {
+				t.Fatal(err)
+			}
+			writeActiveDaemon(t, cfg)
+			result := callToolResponse(t, server, "guide", `{"run_id":"`+run.ID+`","feedback":"oriente","confirm":true}`)
+			message, _ := result["message"].(string)
+			if !strings.Contains(message, "rounds=2") || !strings.Contains(message, "origem=config") {
+				t.Fatalf("message = %q", message)
+			}
+			if tc.wantWarn {
+				warning, _ := result["warning"].(string)
+				if !strings.Contains(warning, "aiw_review_decision") || !strings.Contains(warning, "pr-comment:A") {
+					t.Fatalf("warning = %q", warning)
+				}
+				if !strings.Contains(message, "aiw_review_decision") {
+					t.Fatalf("message sem aviso: %q", message)
+				}
+				required, ok := result["review_decision_required"].([]any)
+				if !ok || len(required) != 1 || required[0] != "pr-comment:A" {
+					t.Fatalf("review_decision_required = %+v", result["review_decision_required"])
+				}
+			} else {
+				if _, ok := result["warning"]; ok {
+					t.Fatalf("warning inesperado: %v", result["warning"])
+				}
+				if _, ok := result["review_decision_required"]; ok {
+					t.Fatalf("review_decision_required inesperado: %v", result["review_decision_required"])
+				}
+			}
+		})
+	}
+}
+
 func TestRunShowAndSituationExposeGuidanceSummary(t *testing.T) {
 	server, cfg, store := newTestServer(t)
 	run := seedGuideRun(t, cfg, store, "run-guide-summary", "paused", "deliver")

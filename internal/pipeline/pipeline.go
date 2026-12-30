@@ -2271,7 +2271,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 			return resumeErr
 		}
 		if handled {
-			if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+			if p.externalPendingBlocksDelivery(run) {
 				pendingErr := externalDecisionPendingError()
 				span.End(nil, pendingErr)
 				return pendingErr
@@ -2287,7 +2287,7 @@ func (p *Pipeline) deliver(ctx context.Context, run *RunState, trace telemetry.T
 			}
 		}
 	}
-	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+	if p.externalPendingBlocksDelivery(run) {
 		pendingErr := externalDecisionPendingError()
 		span.End(nil, pendingErr)
 		return pendingErr
@@ -2463,7 +2463,7 @@ func (p *Pipeline) awaitAndMergePR(ctx context.Context, run *RunState, trace tel
 	if ActiveDecisionResume(run) {
 		return decisionResumeActiveError(run)
 	}
-	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+	if p.externalPendingBlocksDelivery(run) {
 		return externalDecisionPendingError()
 	}
 	if resume {

@@ -388,7 +388,7 @@ func (p *Pipeline) applyManualRestingState(run *RunState, out prPassOutcome, pas
 	}
 	if out.Result == DeliveryPollNeedsDecision {
 		blocker := DecisionBlockerCI
-		if run.Delivery != nil && run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		if run.Delivery != nil && p.externalPendingBlocksDelivery(run) {
 			blocker = DecisionBlockerExternal
 		}
 		p.transitionDeliveryState(run, DeliveryTransition{
