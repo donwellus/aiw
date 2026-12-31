@@ -64,6 +64,9 @@ func newGuideCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(out, "orientação registrada na run %s: rounds=%d origem=%s\n", result.RunID, result.Rounds, result.Origin)
+			if result.Warning != "" {
+				fmt.Fprintln(out, result.Warning)
+			}
 			return resumeSingleRun(ctx, cfg, store, run, runID, false, 0, out)
 		},
 	}

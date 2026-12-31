@@ -104,6 +104,11 @@ type ExternalReviewState struct {
 	// itens daqui na fila, a passagem periódica não os reanalisa e a entrega
 	// fica pendente. O que já foi tratado continua definido por Processed.
 	PendingDecision []string `json:"pending_decision,omitempty"`
+	// PendingDecisionReasons registra, por ID em PendingDecision, por que o item
+	// está retido: "limit" (limite de rodadas ou freio NoProgress) ou "decision"
+	// (CONFLICT/NEEDS_CLARIFICATION). Ausente em runs antigas; nesse caso o motivo
+	// é inferido de forma conservadora.
+	PendingDecisionReasons map[string]string `json:"pending_decision_reasons,omitempty"`
 	// Decisões humanas por item, emendas aplicadas e estado da retomada
 	// condicional. Campos aditivos e omitempty mantêm runs antigas compatíveis.
 	Decisions      []ExternalReviewDecision      `json:"decisions,omitempty"`

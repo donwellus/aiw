@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,14 +14,16 @@ import (
 
 // GuideResult descreve a orientação persistida na run.
 type GuideResult struct {
-	RunID   string                 `json:"run_id"`
-	Text    string                 `json:"text"`
-	Rounds  int                    `json:"rounds"`
-	Origin  string                 `json:"origin"`
-	Actor   string                 `json:"actor"`
-	Channel string                 `json:"channel"`
-	At      time.Time              `json:"at"`
-	Entry   pipeline.GuidanceEntry `json:"entry"`
+	RunID                  string                 `json:"run_id"`
+	Text                   string                 `json:"text"`
+	Rounds                 int                    `json:"rounds"`
+	Origin                 string                 `json:"origin"`
+	Actor                  string                 `json:"actor"`
+	Channel                string                 `json:"channel"`
+	At                     time.Time              `json:"at"`
+	Entry                  pipeline.GuidanceEntry `json:"entry"`
+	ReviewDecisionRequired []string               `json:"review_decision_required,omitempty"`
+	Warning                string                 `json:"warning,omitempty"`
 }
 
 // Seams de processo para testes de ator/timestamp.
@@ -101,6 +104,17 @@ func Guide(cfg *config.Config, runID, feedback string, rounds *int, channel stri
 	if run.Conflict != nil {
 		conflictBase = run.Conflict.CumulativeAttempts()
 	}
+	var reviewDecisionRequired []string
+	warning := ""
+	if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		runDir := filepath.Join(cfg.RunsDir(), runID)
+		maxFix := pipeline.ExternalMaxFixRoundsForConfig(cfg)
+		decisionIDs, _ := pipeline.NormalizeExternalPendingDecisionReasons(run, runDir, maxFix)
+		reviewDecisionRequired = decisionIDs
+		if len(decisionIDs) > 0 {
+			warning = fmt.Sprintf("atenção: a orientação não destrava itens que exigem aiw_review_decision: %s", strings.Join(decisionIDs, ", "))
+		}
+	}
 	entry := pipeline.GuidanceEntry{
 		Text:                   text,
 		Rounds:                 resolved,
@@ -146,13 +160,15 @@ func Guide(cfg *config.Config, runID, feedback string, rounds *int, channel stri
 		"conflict_released":        entry.ConflictReleased,
 	})
 	return GuideResult{
-		RunID:   runID,
-		Text:    entry.Text,
-		Rounds:  entry.Rounds,
-		Origin:  entry.Origin,
-		Actor:   entry.Actor,
-		Channel: entry.Channel,
-		At:      entry.At,
-		Entry:   entry,
+		RunID:                  runID,
+		Text:                   entry.Text,
+		Rounds:                 entry.Rounds,
+		Origin:                 entry.Origin,
+		Actor:                  entry.Actor,
+		Channel:                entry.Channel,
+		At:                     entry.At,
+		Entry:                  entry,
+		ReviewDecisionRequired: reviewDecisionRequired,
+		Warning:                warning,
 	}, nil
 }

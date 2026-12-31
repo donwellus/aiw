@@ -287,15 +287,18 @@ func TestHoldThreadOutsideFeedback(t *testing.T) {
 			f.restart()
 			f.assertHeldPoll(t)
 
-			// Thread resolvida/desatualizada não libera automaticamente: o item
-			// segue em pending_decision aguardando decisão humana.
+			// Thread resolvida/desatualizada sai do PR: com leitura completa a
+			// pendência é podada e o fluxo normal arma o auto-merge.
 			f.reviewer.review.Feedback = nil
 			f.reviewer.review.Threads = nil
-			assertHoldReason(t, f.poll(t))
-			if s := f.snapshot(t); s.Pending != commentC1.ID || s.Calls != 1 {
+			result := f.poll(t)
+			if result.Result != DeliveryPollAutoMerge {
+				t.Fatalf("resultado = %+v; esperado auto-merge armado", result)
+			}
+			if s := f.snapshot(t); s.Pending != "" || s.Calls != 1 {
 				t.Fatalf("estado = %+v", s)
 			}
-			f.assertNotArmed(t)
+			f.assertArmed(t)
 		})
 	}
 }
@@ -660,9 +663,15 @@ func TestHoldGitHubThreadAnsweredByAIW(t *testing.T) {
 			}
 			assertIDs(t, loaded.ExternalReview.PendingDecision, []string{"thread-comment:C_external"})
 
-			assertHoldReason(t, poll(final))
-			if ghLogContains(t, logPath, "pr merge https://github.com/owner/repo/pull/42 --auto --squash") {
-				t.Fatalf("auto-merge não pode ser armado com decisão pendente:\n%s", readMaybe(logPath))
+			// Thread resolvida/desatualizada sai do PR: a poda com leitura
+			// completa libera a pendência CONFLICT e o fluxo normal arma o
+			// auto-merge.
+			finalResult := poll(final)
+			if finalResult.Result != DeliveryPollAutoMerge {
+				t.Fatalf("resultado final = %+v; esperado auto-merge armado", finalResult)
+			}
+			if !ghLogContains(t, logPath, "pr merge https://github.com/owner/repo/pull/42 --auto --squash") {
+				t.Fatalf("auto-merge deveria ser armado após resolução no PR:\n%s", readMaybe(logPath))
 			}
 			if count := strings.Count(readMaybe(logPath), "addPullRequestReviewThreadReply(input"); count != 1 {
 				t.Fatalf("respostas na thread = %d; esperado 1:\n%s", count, readMaybe(logPath))

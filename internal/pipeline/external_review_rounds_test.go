@@ -33,7 +33,7 @@ func installExternalRoundsEngine(t *testing.T, cfg *config.Config, stateDir, nam
 func callExternalRounds(t *testing.T, ctx context.Context, p *Pipeline, run *RunState, wt *worktree.Worktree, reviewer source.PullRequestReviewer, feedback []source.PullRequestFeedback, origin passOrigin) (externalReviewOutcome, error) {
 	t.Helper()
 	trace := p.Telemetry.Start(ctx, telemetry.TraceInfo{ID: run.ID, Name: "test.external-rounds"})
-	outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, externalReviewRequest{Feedback: feedback, Origin: origin}, 0)
+	outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, source.PullRequest{URL: run.PRURL}, externalReviewRequest{Feedback: feedback, Origin: origin, FeedbackComplete: true}, 0)
 	trace.End(nil, err)
 	return outcome, err
 }
@@ -1096,7 +1096,12 @@ func TestExternalReviewPauseDuringEngineWithoutCommitConcludesAnalysis(t *testin
 			// estado da análise concluída. Com pending_decision preenchido, a
 			// pendência de decisão humana bloqueia antes do checkpoint de pausa.
 			beforeCalls := retryCounter(engineDir, "engine")
-			outcome, err = callExternalRounds(t, ctx, p, run, wt, reviewer, []source.PullRequestFeedback{roundsFeedback("pr-comment:B")}, passRequested)
+			nextFeedback := []source.PullRequestFeedback{roundsFeedback("pr-comment:B")}
+			if len(loaded.ExternalReview.PendingDecision) > 0 {
+				// O retrato completo do PR mantém o item retido aberto.
+				nextFeedback = append(nextFeedback, tc.feedbackA)
+			}
+			outcome, err = callExternalRounds(t, ctx, p, run, wt, reviewer, nextFeedback, passRequested)
 			if len(loaded.ExternalReview.PendingDecision) > 0 {
 				if !errors.Is(err, ErrDeliveryPending) || !strings.Contains(err.Error(), externalDecisionPendingReason) {
 					t.Fatalf("próxima passagem com pending_decision = %+v, %v; esperado pendência de decisão", outcome, err)

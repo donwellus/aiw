@@ -159,18 +159,32 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 				return hold()
 			}
 			queue := p.buildExternalQueue(run, externalReviewRequest{
-				Feedback:        review.Feedback,
-				Threads:         review.Threads,
-				Origin:          origin,
-				BlockOnDecision: true,
+				Feedback:         review.Feedback,
+				Threads:          review.Threads,
+				Origin:           origin,
+				BlockOnDecision:  true,
+				FeedbackComplete: true,
 			})
+			hadPending := run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0
+			if p.prunePendingDecision(run, queue.Items) {
+				p.save(run, p.runDir(run))
+			}
+			decisionIDs, limitIDs := p.externalPendingDecisionIDs(run)
+			release := p.externalPendingGuidanceRelease(run)
+			bypass := pendingDecisionStructuralBypass(run, queue)
+			blockedDecision := len(decisionIDs) > 0 && !bypass
+			blockedLimit := len(limitIDs) > 0 && !release && !bypass
 			novel := len(queue.Items) > 0 && !queue.allRegistered()
-			if novel {
-				prefetchedReview = review
-				prefetchedReviewer = reviewer
-			} else if structuralHold || len(queue.Items) > 0 {
+			if blockedDecision || blockedLimit {
 				return hold()
 			}
+			hasPending := len(decisionIDs) > 0 || len(limitIDs) > 0
+			clearedPending := hadPending && !hasPending
+			if !hasPending && !novel && !clearedPending && (structuralHold || len(queue.Items) > 0) {
+				return hold()
+			}
+			prefetchedReview = review
+			prefetchedReviewer = reviewer
 		} else if structuralHold {
 			return hold()
 		}
@@ -179,8 +193,9 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 	// Itens em pending_decision exigem decisão humana (review-decision) e não
 	// são reanalisados pela passagem nem por resume. Exceção preservada para
 	// bloqueios estruturais (sync/CI/conflito) com feedback novo: a rodada pode
-	// processar o feedback novo sem liberar os itens pendentes.
-	if prefetchedReview == nil && run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+	// processar o feedback novo sem liberar os itens pendentes. Itens retidos só
+	// pelo limite liberam com orientação vigente (PendingRetry + saldo).
+	if prefetchedReview == nil && p.externalPendingBlocksDelivery(run) {
 		out.Result = DeliveryPollNeedsDecision
 		out.Reason = externalDecisionPendingReason
 		return out, fmt.Errorf("%w: %s", ErrDeliveryPending, out.Reason)
@@ -266,10 +281,11 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 			}
 		}
 		outcome, err := p.handleExternalReview(ctx, run, trace, wt, reviewer, pr, externalReviewRequest{
-			Feedback:        review.Feedback,
-			Threads:         review.Threads,
-			Origin:          origin,
-			BlockOnDecision: true,
+			Feedback:         review.Feedback,
+			Threads:          review.Threads,
+			Origin:           origin,
+			BlockOnDecision:  true,
+			FeedbackComplete: true,
 		}, budget)
 		if err != nil {
 			if run.Delivery != nil && NormalizeDeliveryStatus(run) == DeliveryStatusNeedsDecision {
@@ -475,7 +491,7 @@ func (p *Pipeline) prReviewPass(ctx context.Context, run *RunState, trace teleme
 		return out, nil
 	}
 	if ready {
-		if run.ExternalReview != nil && len(run.ExternalReview.PendingDecision) > 0 {
+		if p.externalPendingBlocksDelivery(run) {
 			out.Ready = false
 			out.Result = DeliveryPollNeedsDecision
 			out.Reason = externalDecisionPendingReason

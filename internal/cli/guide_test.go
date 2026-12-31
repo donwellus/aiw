@@ -94,6 +94,43 @@ func TestGuideCommandRegisteredAndValidation(t *testing.T) {
 	}
 }
 
+func TestGuideCommandPrintsWarningForDecisionPending(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reason   string
+		wantWarn bool
+		runID    string
+	}{
+		{"decisão", pipeline.PendingDecisionReasonDecision, true, "run-cli-guide-decision"},
+		{"limite", pipeline.PendingDecisionReasonLimit, false, "run-cli-guide-limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := writeGuideCLIConfig(t, root)
+			seedGuideCLIRun(t, cfg, tc.runID)
+			run, err := pipeline.LoadRun(cfg, tc.runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.ExternalReview.PendingDecisionReasons = map[string]string{"A": tc.reason}
+			if err := pipeline.SaveRun(cfg, run); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := executeRoot(t, "--root", root, "guide", tc.runID, "oriente", "--rounds", "3")
+			if !strings.Contains(out, "rounds=3 origem=informado") {
+				t.Fatalf("saída sem confirmação: %s", out)
+			}
+			if tc.wantWarn {
+				if !strings.Contains(out, "atenção: a orientação não destrava itens que exigem aiw_review_decision: A") {
+					t.Fatalf("saída sem aviso de decisão: %s", out)
+				}
+			} else if strings.Contains(out, "aiw_review_decision") {
+				t.Fatalf("saída não deveria avisar para item de limite: %s", out)
+			}
+		})
+	}
+}
+
 func TestGuideCommandPersistsAndPrintsOrigin(t *testing.T) {
 	root := t.TempDir()
 	cfg := writeGuideCLIConfig(t, root)

@@ -383,8 +383,26 @@ func removePendingDecisionIDs(state *ExternalReviewState, ids map[string]bool) b
 	}
 	if len(kept) == 0 {
 		state.PendingDecision = nil
-	} else {
-		state.PendingDecision = kept
+		state.PendingDecisionReasons = nil
+		return true
+	}
+	state.PendingDecision = kept
+	if len(state.PendingDecisionReasons) > 0 {
+		keptSet := make(map[string]bool, len(kept))
+		for _, id := range kept {
+			keptSet[id] = true
+		}
+		nextReasons := make(map[string]string, len(keptSet))
+		for _, id := range kept {
+			if reason := state.PendingDecisionReasons[id]; reason == PendingDecisionReasonLimit || reason == PendingDecisionReasonDecision {
+				nextReasons[id] = reason
+			}
+		}
+		if len(nextReasons) == 0 {
+			state.PendingDecisionReasons = nil
+		} else {
+			state.PendingDecisionReasons = nextReasons
+		}
 	}
 	return true
 }

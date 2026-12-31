@@ -450,3 +450,74 @@ quanto como número do artefato `conflict-round-N.md`.
 - O histórico e o saldo sobrevivem a restart e ficam isolados por run.
 - O fluxo de correção de CI e os defaults de `max_fix_rounds`/
   `conflict_max_rounds` permanecem inalterados.
+
+## Atualização #262 — motivo da retenção, poda no PR e liberação por orientação
+
+### Contexto
+
+Depois da #234, qualquer item em `pending_decision` bloqueava a passagem
+(período, `resume` e auto-merge) antes de podar itens que saíram do PR, calcular
+a orientação vigente ou chegar ao caminho de limite. Como o próprio limite e o
+freio `no_progress` gravam itens em `pending_decision`, uma run parada no limite
+não era destravada por `aiw guide`.
+
+### Decisão
+
+1. `ExternalReviewState.PendingDecisionReasons` (aditivo, `omitempty`) registra
+   por ID o motivo da retenção: `limit` (limite de rodadas ou freio
+   `no_progress`) ou `decision` (`CONFLICT`/`NEEDS_CLARIFICATION`). A lista
+   pública `PendingDecision` continua sendo a fonte observável; toda escrita e
+   limpeza mantém mapa e lista alinhados, sem órfãs, e motivo desconhecido/ausente
+   cai na inferência legada.
+2. `externalReviewRequest.FeedbackComplete` distingue leitura completa do review
+   (retrato de `Feedback`/`Threads`) de leitura parcial/ausente. Somente com
+   leitura completa `handleExternalReview` e o pré-carregamento de delivery podem
+   podar `PendingDecision`/motivos contra a fila aberta do PR. Leitura parcial,
+   erro do reviewer ou caminho `delivery.merge: auto` (sem `Threads`) preservam
+   pendência, motivos e `PendingRetry` intactos e nunca tratam fila vazia como
+   item resolvido.
+3. A regra única de classificação/liberação separa `decisionIDs` de `limitIDs`:
+   itens `decision` bloqueiam a entrega e só saem por `aiw_review_decision` ou
+   por resolução no PR (poda com leitura completa); itens `limit` bloqueiam sem
+   orientação válida e são liberados por `PendingRetry` + saldo (`release`), sem
+   remover `Processed`. Pendência mista continua bloqueada e a mensagem cita
+   apenas os IDs que exigem `aiw_review_decision`.
+4. Sem orientação válida nenhum gasto passa do limite; com orientação válida e
+   apenas itens `limit`, a passagem (inclusive periódica e `resume`) é liberada e
+   consome o saldo, voltando a bloquear quando esgotado. Escritas com motivo
+   `limit` preservam `decision` de itens que já aguardavam decisão (inclusive na
+   triagem sob bypass estrutural); `FIXED` preserva o motivo efetivo e
+   `CONFLICT`/`NEEDS_CLARIFICATION` grava `decision`.
+5. Runs antigas sem `PendingDecisionReasons` não exigem migração: o motivo é
+   inferido de forma conservadora e determinística (`LastDecision` de conflito →
+   `decision`; último evento `external_review.limit`/`conflict`; motivo de
+   `Delivery` de limite/conflito; freio `no_progress` com `LastDecision=NO_ACTION`
+   no teto e sem conflito conhecido → `limit`; demais casos → `decision`), nunca
+   falhando a passagem. O `aiw guide`/`aiw_guide` normaliza e persiste os motivos
+   efetivos antes de zerar `NoProgress`/`PendingRetry`, garantindo que uma run
+   antiga parada pelo freio `NO_ACTION` continue destravável na passagem seguinte.
+6. `aiw guide`/`aiw_guide` continua sem apagar `PendingDecision` e passa a
+   devolver `warning` e `review_decision_required` quando a orientação não
+   destrava a run (itens `decision`), listando apenas esses IDs; itens `limit`
+   não geram aviso. A CLI imprime o aviso antes de retomar e o MCP o anexa à
+   `message` e aos campos estruturados.
+7. As guardas externas (`delivery_pr_pass` no pré-carregamento periódico e no
+   gate de `ready`/auto-merge, `delivery_poll` na classificação de
+   `DecisionBlockerExternal`, `pipeline` em `deliver`/`resume`/
+   `awaitAndMergePR` e `base_update` no `when_approved`) passam a usar a mesma
+   regra `externalPendingBlocksDelivery`, em vez de `len(PendingDecision) > 0`.
+
+### Consequências
+
+- `aiw guide` destrava novamente runs paradas no limite (periódica, `resume` e
+  auto-merge), inclusive runs antigas, sem config global nem restart.
+- Itens resolvidos/desatualizados no PR deixam de prender a entrega e de
+  aparecer em `pending_decision`/`external_review_pending`/`GuidanceSummary`.
+- `CONFLICT`/`NEEDS_CLARIFICATION` continuam exigindo decisão humana explícita,
+  mesmo com orientação nova; itens de limite sem orientação não gastam além do
+  teto.
+- `delivery.merge: auto` mantém o contrato de não usar `Threads`/poda; nesse
+  caminho a pendência retida continua bloqueando em vez de ser limpa.
+- Documentação, `docs/coordinator.md` e templates do coordinator descrevem o
+  aviso de `guide` e o encaminhamento a
+  `review-decision-preview`/`review-decision`.

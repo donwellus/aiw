@@ -13,11 +13,7 @@ import (
 // externalMaxFixRounds devolve o teto efetivo de rodadas de correção do review
 // externo (e do freio de repetição de NO_ACTION). O default continua 3.
 func (p *Pipeline) externalMaxFixRounds() int {
-	maxRounds := p.Cfg.Delivery.MaxFixRounds
-	if maxRounds <= 0 {
-		maxRounds = 3
-	}
-	return maxRounds
+	return ExternalMaxFixRoundsForConfig(p.Cfg)
 }
 
 var externalReviewArtifactRe = regexp.MustCompile(`^external-review(?:-feedback)?-round-([0-9]+)\.md$`)
@@ -161,8 +157,9 @@ func clearExternalNoProgress(state *ExternalReviewState, recognized []source.Pul
 // applyExternalNoActionProgress atualiza NoProgress e PendingDecision após uma
 // análise NO_ACTION. Itens com ITEM_REPLY reconhecido saem do freio; os demais
 // incrementam o contador, e entram em PendingDecision se já aguardavam decisão
-// ou se atingiram o teto efetivo de rodadas.
-func applyExternalNoActionProgress(state *ExternalReviewState, queue externalQueue, outcomes map[string]externalItemOutcome, maxRounds int) {
+// ou se atingiram o teto efetivo de rodadas. priorReasons preserva o motivo
+// dos itens que já aguardavam decisão; os que entram pelo teto recebem "limit".
+func applyExternalNoActionProgress(state *ExternalReviewState, queue externalQueue, outcomes map[string]externalItemOutcome, maxRounds int, priorReasons map[string]string) {
 	next := externalNoProgressCopy(state.NoProgress)
 	if next == nil {
 		next = map[string]int{}
@@ -183,22 +180,36 @@ func applyExternalNoActionProgress(state *ExternalReviewState, queue externalQue
 	state.NoProgress = next
 
 	ids := make([]string, 0, len(queue.Items))
+	reasons := make(map[string]string, len(queue.Items))
 	seen := make(map[string]bool, len(queue.Items))
 	for _, item := range queue.Items {
 		if !externalValidFeedbackID(item.ID) || seen[item.ID] {
 			continue
 		}
+		seen[item.ID] = true
 		if _, ok := outcomes[item.ID]; ok {
 			continue
 		}
-		if queue.awaiting[item.ID] || next[item.ID] >= maxRounds {
-			seen[item.ID] = true
-			ids = append(ids, item.ID)
+		reason := ""
+		if queue.awaiting[item.ID] {
+			reason = priorReasons[item.ID]
+			if reason != PendingDecisionReasonLimit && reason != PendingDecisionReasonDecision {
+				reason = PendingDecisionReasonDecision
+			}
+		} else if maxRounds > 0 && next[item.ID] >= maxRounds {
+			reason = PendingDecisionReasonLimit
 		}
+		if reason == "" {
+			continue
+		}
+		ids = append(ids, item.ID)
+		reasons[item.ID] = reason
 	}
 	if len(ids) == 0 {
 		state.PendingDecision = nil
+		state.PendingDecisionReasons = nil
 		return
 	}
 	state.PendingDecision = ids
+	state.PendingDecisionReasons = reasons
 }
