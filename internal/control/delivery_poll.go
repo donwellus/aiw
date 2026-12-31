@@ -71,14 +71,16 @@ func EnqueueDeliveryPolls(
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	enqueued := 0
 	if pollMode != "" {
-		if _, err := RecoverOrphanActiveDeliveryStates(ctx, cfg, store, ops, now); err != nil {
+		recovery, err := RecoverOrphanState(ctx, cfg, store, ops, now)
+		if err != nil {
 			return 0, err
 		}
+		enqueued += recovery.OperationsEnqueued
 	}
 	next := now.Add(interval).UTC()
 
-	enqueued := 0
 	var firstErr error
 	for _, record := range state.LatestByID(store.All()) {
 		if err := ctx.Err(); err != nil {

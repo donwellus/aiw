@@ -281,8 +281,11 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, recErr := control.RecoverOrphanActiveDeliveryStates(ctx, cfg, store, ops, time.Now().UTC()); recErr != nil {
-				fmt.Fprintf(logOut, "[daemon] aviso: recuperação de delivery órfão: %v\n", recErr)
+			if res, recErr := control.RecoverOrphanState(ctx, cfg, store, ops, time.Now().UTC()); recErr != nil {
+				fmt.Fprintf(logOut, "[daemon] aviso: recuperação de estado órfão: %v\n", recErr)
+			} else if res.RunsRecovered+res.OperationsFailed+res.LeasesReleased+res.ClaimsReleased+res.OperationsEnqueued > 0 {
+				fmt.Fprintf(logOut, "[daemon] recuperação: runs=%d operações=%d leases=%d claims=%d enfileiradas=%d\n",
+					res.RunsRecovered, res.OperationsFailed, res.LeasesReleased, res.ClaimsReleased, res.OperationsEnqueued)
 			}
 			executor := control.NewExecutor(cfg, store, ops, run, logger, p.Telemetry, set)
 			executor.SetCleanupHook(cleanupRT.HandleRunID)
@@ -502,6 +505,12 @@ func newDaemonCommand(opts *rootOptions) *cobra.Command {
 				}
 				idleLogged = false
 				pool.SetPaused(false)
+				if res, recErr := control.RecoverOrphanState(ctx, cfg, store, ops, time.Now().UTC()); recErr != nil {
+					fmt.Fprintf(logOut, "[daemon] aviso: recuperação de estado órfão: %v\n", recErr)
+				} else if res.RunsRecovered+res.OperationsFailed+res.LeasesReleased+res.ClaimsReleased+res.OperationsEnqueued > 0 {
+					fmt.Fprintf(logOut, "[daemon] recuperação: runs=%d operações=%d leases=%d claims=%d enfileiradas=%d\n",
+						res.RunsRecovered, res.OperationsFailed, res.LeasesReleased, res.ClaimsReleased, res.OperationsEnqueued)
+				}
 				if recovered, recoverErr := control.EnqueueDecisionResumeRecoveries(ctx, cfg, store, ops); recoverErr != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[daemon] aviso: recuperação de decisão de review: %v\n", recoverErr)
 				} else if recovered > 0 {

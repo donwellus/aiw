@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/donwellus/aiw/internal/jsonfile"
+	"github.com/donwellus/aiw/internal/process"
 )
 
 type TaskRecord struct {
@@ -202,7 +203,7 @@ func (s *Store) ClaimByKey(key, source, id, runID string, ttl time.Duration) (*C
 	legacyPath := filepath.Join(s.claimsDir, legacyClaimFileName(source, id))
 	if legacyPath != path {
 		if stat, statErr := os.Stat(legacyPath); statErr == nil {
-			if ttl <= 0 || time.Since(stat.ModTime()) <= ttl {
+			if _, stale := claimStaleAt(legacyPath, stat, time.Now(), ttl); !stale {
 				return nil, false, nil
 			}
 			_ = os.Remove(legacyPath)
@@ -253,7 +254,7 @@ func (s *Store) ClaimByKey(key, source, id, runID string, ttl time.Duration) (*C
 			}
 			return nil, false, statErr
 		}
-		if ttl <= 0 || time.Since(stat.ModTime()) <= ttl {
+		if _, stale := claimStaleAt(path, stat, time.Now(), ttl); !stale {
 			return nil, false, nil
 		}
 
@@ -269,7 +270,7 @@ func (s *Store) ClaimByKey(key, source, id, runID string, ttl time.Duration) (*C
 			}
 			return nil, false, statErr
 		}
-		if time.Since(stat.ModTime()) <= ttl {
+		if _, stale := claimStaleAt(path, stat, time.Now(), ttl); !stale {
 			os.Remove(lockDir)
 			return nil, false, nil
 		}
@@ -282,6 +283,115 @@ func (s *Store) ClaimByKey(key, source, id, runID string, ttl time.Duration) (*C
 		return claim, acquired, err
 	}
 	return nil, false, nil
+}
+
+// claimStaleAt informa se o claim existente pode ser tomado/liberado: PID
+// comprovadamente morto (independente do TTL) ou TTL vencido. Sem PID
+// confiável (PID <= 0 ou JSON inválido) vale apenas o TTL.
+func claimStaleAt(path string, stat os.FileInfo, now time.Time, ttl time.Duration) (ClaimInfo, bool) {
+	if stat == nil {
+		return ClaimInfo{}, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	expired := ttl > 0 && now.Sub(stat.ModTime()) > ttl
+	info, err := readClaim(path)
+	if err != nil {
+		return ClaimInfo{}, expired
+	}
+	deadPID := info.PID > 0 && !process.Alive(info.PID)
+	return info, deadPID || expired
+}
+
+// InspectClaimByRunID informa se existe claim para a run e se o claim está
+// vivo (PID vivo quando presente e dentro do TTL).
+func (s *Store) InspectClaimByRunID(runID string, now time.Time, ttl time.Duration) (ClaimInfo, bool, bool) {
+	if s == nil || runID == "" {
+		return ClaimInfo{}, false, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(s.claimsDir)
+	if err != nil {
+		return ClaimInfo{}, false, false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lock") {
+			continue
+		}
+		path := filepath.Join(s.claimsDir, entry.Name())
+		info, err := readClaim(path)
+		if err != nil || info.RunID != runID {
+			continue
+		}
+		stat, statErr := os.Stat(path)
+		if statErr != nil {
+			return info, true, false
+		}
+		_, stale := claimStaleAt(path, stat, now, ttl)
+		return info, true, !stale
+	}
+	return ClaimInfo{}, false, false
+}
+
+// ReleaseOrphanClaims remove claims comprovadamente órfãos (PID morto ou TTL
+// vencido) sob o lock de takeover, sem tocar em claim de PID vivo dentro do
+// TTL. Retorna os claims removidos.
+func (s *Store) ReleaseOrphanClaims(now time.Time, ttl time.Duration) ([]ClaimInfo, error) {
+	if s == nil {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(s.claimsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	removed := make([]ClaimInfo, 0)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lock") || entry.Name() == ".takeover.lock" {
+			continue
+		}
+		path := filepath.Join(s.claimsDir, entry.Name())
+		stat, statErr := os.Stat(path)
+		if statErr != nil {
+			continue
+		}
+		initial, stale := claimStaleAt(path, stat, now, ttl)
+		if !stale {
+			continue
+		}
+		lockDir := filepath.Join(s.claimsDir, ".takeover.lock")
+		if err := acquireDirLock(lockDir, 2*time.Second); err != nil {
+			continue
+		}
+		stat, statErr = os.Stat(path)
+		if statErr != nil {
+			_ = os.Remove(lockDir)
+			continue
+		}
+		info, stillStale := claimStaleAt(path, stat, now, ttl)
+		if !stillStale {
+			_ = os.Remove(lockDir)
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(lockDir)
+			continue
+		}
+		_ = os.Remove(lockDir)
+		if info.Source == "" && info.ID == "" && info.RunID == "" {
+			info = initial
+		}
+		removed = append(removed, info)
+	}
+	return removed, nil
 }
 
 func acquireDirLock(path string, timeout time.Duration) error {

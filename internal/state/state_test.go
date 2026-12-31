@@ -288,3 +288,116 @@ func TestClaimByKeySeesLegacyClaim(t *testing.T) {
 		t.Fatalf("claim deveria ver o lock legado: ok=%v err=%v", ok, err)
 	}
 }
+
+func writeRawClaim(t *testing.T, store *Store, path string, info ClaimInfo, mtime time.Time) {
+	t.Helper()
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !mtime.IsZero() {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestClaimByKeyTakesOverDeadPIDBeforeTTL(t *testing.T) {
+	store, _ := openStore(t)
+	key := "folder:dead-pid"
+	path := filepath.Join(store.claimsDir, claimFileNameByKey(key))
+	writeRawClaim(t, store, path, ClaimInfo{
+		Key: key, Source: "folder", ID: "dead-pid", RunID: "run-old", PID: 999999, CreatedAt: time.Now().UTC(),
+	}, time.Now())
+
+	claim, ok, err := store.ClaimByKey(key, "folder", "dead-pid", "run-new", time.Hour)
+	if err != nil {
+		t.Fatalf("ClaimByKey: %v", err)
+	}
+	if !ok || claim == nil {
+		t.Fatal("claim de PID morto deveria ser assumido antes do TTL")
+	}
+	if claim.Info().RunID != "run-new" {
+		t.Fatalf("run_id = %q", claim.Info().RunID)
+	}
+	_ = claim.Release()
+}
+
+func TestClaimByKeyPreservesLivePIDWithinTTL(t *testing.T) {
+	store, _ := openStore(t)
+	key := "folder:live-pid"
+	path := filepath.Join(store.claimsDir, claimFileNameByKey(key))
+	info := ClaimInfo{Key: key, Source: "folder", ID: "live-pid", RunID: "run-live", PID: os.Getpid(), CreatedAt: time.Now().UTC()}
+	writeRawClaim(t, store, path, info, time.Now())
+
+	if claim, ok, err := store.ClaimByKey(key, "folder", "live-pid", "run-other", time.Hour); err != nil || ok || claim != nil {
+		t.Fatalf("claim de PID vivo deveria permanecer intacto: ok=%v claim=%+v err=%v", ok, claim, err)
+	}
+	got, err := readClaim(path)
+	if err != nil || got.PID != os.Getpid() || got.RunID != "run-live" {
+		t.Fatalf("claim vivo alterado: %+v err=%v", got, err)
+	}
+}
+
+func TestInspectClaimByRunID(t *testing.T) {
+	store, _ := openStore(t)
+	write := func(id, runID string, pid int, mtime time.Time) {
+		key := "folder:" + id
+		path := filepath.Join(store.claimsDir, claimFileNameByKey(key))
+		writeRawClaim(t, store, path, ClaimInfo{Key: key, Source: "folder", ID: id, RunID: runID, PID: pid, CreatedAt: time.Now().UTC()}, mtime)
+	}
+	now := time.Now()
+	write("live", "run-live", os.Getpid(), now)
+	write("dead", "run-dead", 999999, now)
+	write("expired", "run-expired", os.Getpid(), now.Add(-3*time.Hour))
+
+	if info, exists, live := store.InspectClaimByRunID("run-live", now, time.Hour); !exists || !live || info.ID != "live" {
+		t.Fatalf("claim vivo: info=%+v exists=%v live=%v", info, exists, live)
+	}
+	if info, exists, live := store.InspectClaimByRunID("run-dead", now, time.Hour); !exists || live || info.ID != "dead" {
+		t.Fatalf("claim de PID morto: info=%+v exists=%v live=%v", info, exists, live)
+	}
+	if info, exists, live := store.InspectClaimByRunID("run-expired", now, time.Hour); !exists || live || info.ID != "expired" {
+		t.Fatalf("claim expirado: info=%+v exists=%v live=%v", info, exists, live)
+	}
+	if _, exists, live := store.InspectClaimByRunID("run-missing", now, time.Hour); exists || live {
+		t.Fatalf("run ausente: exists=%v live=%v", exists, live)
+	}
+}
+
+func TestReleaseOrphanClaims(t *testing.T) {
+	store, _ := openStore(t)
+	now := time.Now()
+	write := func(id, runID string, pid int, mtime time.Time) string {
+		key := "folder:" + id
+		path := filepath.Join(store.claimsDir, claimFileNameByKey(key))
+		writeRawClaim(t, store, path, ClaimInfo{Key: key, Source: "folder", ID: id, RunID: runID, PID: pid, CreatedAt: now}, mtime)
+		return path
+	}
+	deadPath := write("dead", "run-dead", 999999, now)
+	livePath := write("live", "run-live", os.Getpid(), now)
+	expiredPath := write("expired", "run-expired", os.Getpid(), now.Add(-3*time.Hour))
+
+	removed, err := store.ReleaseOrphanClaims(now, time.Hour)
+	if err != nil {
+		t.Fatalf("ReleaseOrphanClaims: %v", err)
+	}
+	if len(removed) != 2 {
+		t.Fatalf("removidos = %+v, esperado 2", removed)
+	}
+	for _, path := range []string{deadPath, expiredPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("claim órfão %s deveria ter sido removido: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(livePath); err != nil {
+		t.Fatalf("claim de PID vivo removido: %v", err)
+	}
+	removed, err = store.ReleaseOrphanClaims(now, time.Hour)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("segunda liberação: removed=%+v err=%v", removed, err)
+	}
+}
