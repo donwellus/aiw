@@ -69,6 +69,8 @@ func (p *Pipeline) reconcileHead(ctx context.Context, run *RunState, status prSt
 		"source":   "external",
 		"provider": "github",
 	})
+	wt := &worktree.Worktree{Repo: run.Repo, Path: run.Worktree, Branch: run.Branch, BaseCommit: run.BaseCommit, Remote: remoteEfetivo(run)}
+	p.maybeResetConflictForExternalHead(ctx, run, wt, newHead)
 	return true, nil
 }
 

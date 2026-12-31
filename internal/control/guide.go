@@ -102,7 +102,7 @@ func Guide(cfg *config.Config, runID, feedback string, rounds *int, channel stri
 	}
 	conflictBase := 0
 	if run.Conflict != nil {
-		conflictBase = run.Conflict.Attempts
+		conflictBase = run.Conflict.CumulativeAttempts()
 	}
 	var reviewDecisionRequired []string
 	warning := ""

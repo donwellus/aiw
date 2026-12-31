@@ -21,7 +21,7 @@ func setGuidanceForTest(run *RunState, text string, rounds int, baseCost float64
 	}
 	conflictBase := 0
 	if run.Conflict != nil {
-		conflictBase = run.Conflict.Attempts
+		conflictBase = run.Conflict.CumulativeAttempts()
 	}
 	entry := GuidanceEntry{
 		Text:                   text,
@@ -277,5 +277,70 @@ func TestGuidanceSummaryDerivedCostAndPending(t *testing.T) {
 	run.Usage.CostUSD = 0.1
 	if got := BuildGuidanceSummary(run).CostSinceGuidanceUSD; got != 0 {
 		t.Fatalf("custo negativo deveria ser 0: %v", got)
+	}
+}
+
+func TestConflictGuidanceBalanceStableAcrossCycleReset(t *testing.T) {
+	t.Parallel()
+	run := &RunState{
+		ID:       "run-guidance-reset",
+		Conflict: &ConflictState{Attempts: 2, LifetimeAttempts: 2, RoundSeq: 2},
+		Guidance: &GuidanceState{History: []GuidanceEntry{{
+			Text: "guia", Rounds: 2, Origin: GuidanceOriginConfig,
+			ConflictBase: 1, ConflictReleased: 2,
+		}}},
+	}
+	summary := BuildGuidanceSummary(run)
+	if summary == nil || summary.Conflict == nil {
+		t.Fatal("summary ausente")
+	}
+	if summary.Conflict.Released != 2 || summary.Conflict.Used != 1 || summary.Conflict.Remaining != 1 {
+		t.Fatalf("summary antes do reset = %+v", summary.Conflict)
+	}
+	if conflictLimitReached(run, run.Conflict, 2) {
+		t.Fatal("saldo guiado não deveria bloquear com used=1 < released=2")
+	}
+	limited := &RunState{
+		ID:       "run-guidance-limited",
+		Conflict: &ConflictState{Attempts: 2, LifetimeAttempts: 2},
+		Guidance: &GuidanceState{History: []GuidanceEntry{{
+			ConflictBase: 1, ConflictReleased: 1,
+		}}},
+	}
+	if !conflictLimitReached(limited, limited.Conflict, 2) {
+		t.Fatal("saldo guiado esgotado deveria bloquear")
+	}
+
+	// Reset do ciclo: Attempts zera, cumulativo permanece.
+	run.Conflict.Attempts = 0
+	after := BuildGuidanceSummary(run)
+	if after.Conflict.Released != 2 || after.Conflict.Used != 1 || after.Conflict.Remaining != 1 {
+		t.Fatalf("summary após reset = %+v", after.Conflict)
+	}
+	if conflictLimitReached(run, run.Conflict, 2) {
+		t.Fatal("reset não deveria alterar bloqueio guiado")
+	}
+
+	// Nova orientação congela ConflictBase no cumulativo (2), não no ciclo (0).
+	run.Guidance.History = append(run.Guidance.History, GuidanceEntry{
+		Text: "nova", Rounds: 1, Origin: GuidanceOriginConfig,
+		ConflictBase: run.Conflict.CumulativeAttempts(), ConflictReleased: 1,
+	})
+	newSummary := BuildGuidanceSummary(run)
+	if newSummary.Conflict.Used != 0 || newSummary.Conflict.Remaining != 1 {
+		t.Fatalf("summary após nova orientação = %+v", newSummary.Conflict)
+	}
+	if run.Guidance.History[1].ConflictBase != 2 {
+		t.Fatalf("ConflictBase congelado = %d, esperado 2", run.Guidance.History[1].ConflictBase)
+	}
+
+	// Sem orientação, o limite configurado compara com o ciclo atual.
+	plain := &RunState{ID: "sem-guia", Conflict: &ConflictState{Attempts: 1, LifetimeAttempts: 5}}
+	if conflictLimitReached(plain, plain.Conflict, 2) {
+		t.Fatal("sem orientação, limite configurado deve usar Attempts do ciclo")
+	}
+	plain.Conflict.Attempts = 2
+	if !conflictLimitReached(plain, plain.Conflict, 2) {
+		t.Fatal("limite configurado deveria ser atingido com Attempts=2")
 	}
 }

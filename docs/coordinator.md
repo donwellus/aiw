@@ -323,7 +323,10 @@ orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
   passado, mesmo igual ao config; `config` caso contrário), ator local/fallback
   `humano`, canal (`cli`/`mcp`), timestamp UTC, custo-base (`run.usage.cost_usd`)
   e bases/saldos independentes de review externo (`external_review.rounds`) e
-  conflito (`conflict.attempts`). Nova orientação substitui o saldo anterior,
+  conflito (`conflict.lifetime_attempts`, efetivo
+  `max(lifetime_attempts, attempts)` em runs legadas; zerar `attempts` do
+  ciclo nunca aumenta `released`/`remaining` nem concede rodada extra). Nova
+  orientação substitui o saldo anterior,
   reinicia o custo-base e o freio `no_progress`, reabilita itens retidos sem
   tocar em `processed`, e não soma ao saldo restante. Config alterado ou restart
   não mudam o saldo gravado; runs antigas carregam sem migração e usam o contador
@@ -344,10 +347,18 @@ orientação não informa `rounds`. Os defaults `max_fix_rounds: 3` e
   `external_review_pending`; artefatos/mensagens de pausa por limite incluem o
   resumo quando há orientação vigente; cada orientação emite `guidance.recorded`
   com texto, número, origem, ator, canal, timestamp, custo-base, bases e saldos.
-- Numeração: `external_review.analysis_seq` continua separado de `rounds`; no
-  conflito, `conflict.round_seq` numera `conflict-round-N.md`/`ConflictRound` e
-  `attempts` continua como contador/limite, com fallback legado
-  `max(attempts, maior sufixo) + 1`.
+- Numeração e contagem de conflito: `external_review.analysis_seq` continua
+  separado de `rounds`; no conflito, `conflict.round_seq` numera de forma
+  monotônica `conflict-round-N.md`/`ConflictRound` (fallback legado
+  `max(attempts, maior sufixo) + 1`) e nunca muda em reset; `conflict.attempts`
+  é a contagem do ciclo atual, zerada após resolução enviada
+  (`resolved_pushed`) ou commit externo que contém a base conflitante
+  (`external_base_resolved`), com evento `conflict.attempts.reset` idempotente
+  por par `(head, base)` (sem reset em falhas pós-resolução, corretor não
+  `RESOLVED`, arquivo protegido, falha de push, avanço só da base ou commit
+  externo sem a base conflitante); `conflict.lifetime_attempts` é o contador
+  cumulativo preservado que alimenta o saldo/limite guiado, enquanto antes da
+  primeira orientação o limite configurado compara com `attempts` do ciclo.
 - `aiw guide`/`aiw_guide` não tocam `CIFix` nem `feedback/delivery.md`; o fluxo
   de CI (`aiw_ci_decision`, `FIX_CODE`/`FIX_TEST`/`RETRY_CI`, reset de
   `CIFix.Rounds` por `max_ci_fix_rounds`) permanece inalterado. Comentário no PR

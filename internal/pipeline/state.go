@@ -215,20 +215,31 @@ type ExternalSyncState struct {
 }
 
 type ConflictState struct {
-	Attempts     int       `json:"attempts,omitempty"`
-	BaseRef      string    `json:"base_ref,omitempty"`
-	BaseCommit   string    `json:"base_commit,omitempty"`
-	BaseMergeSHA string    `json:"base_merge_sha,omitempty"`
-	Files        []string  `json:"files,omitempty"`
-	Status       string    `json:"status,omitempty"`
-	LastError    string    `json:"last_error,omitempty"`
-	ResolvedAt   time.Time `json:"resolved_at,omitempty"`
-	ConflictPath string    `json:"conflict_path,omitempty"`
+	Attempts         int       `json:"attempts,omitempty"`
+	LifetimeAttempts int       `json:"lifetime_attempts,omitempty"`
+	BaseRef          string    `json:"base_ref,omitempty"`
+	BaseCommit       string    `json:"base_commit,omitempty"`
+	BaseMergeSHA     string    `json:"base_merge_sha,omitempty"`
+	Files            []string  `json:"files,omitempty"`
+	Status           string    `json:"status,omitempty"`
+	LastError        string    `json:"last_error,omitempty"`
+	ResolvedAt       time.Time `json:"resolved_at,omitempty"`
+	ConflictPath     string    `json:"conflict_path,omitempty"`
 
 	// RoundSeq numera sequencialmente os artefatos conflict-round-N.md e o
-	// ConflictRound do prompt. Attempts continua sendo o contador acumulado que
-	// alimenta o limite efetivo.
+	// ConflictRound do prompt. Attempts é a contagem do ciclo atual (pode ser
+	// zerada por reset); LifetimeAttempts é o acumulado usado pelo saldo guiado.
 	RoundSeq int `json:"round_seq,omitempty"`
+
+	// CycleBaseCommit é o SHA da base integrada no ciclo de conflito atual,
+	// registrado apenas quando MergeNoCommit retorna conflitos (limpo no início
+	// de cada ciclo), e usado para detectar commit externo que já contém a base
+	// conflitante.
+	CycleBaseCommit string `json:"cycle_base_commit,omitempty"`
+	// LastResetHead/LastResetBase formam o último par (head, base) que sofreu
+	// reset, garantindo idempotência (não reemite nem rezerá o mesmo par).
+	LastResetHead string `json:"last_reset_head,omitempty"`
+	LastResetBase string `json:"last_reset_base,omitempty"`
 
 	// PendingDecision indica veredito CONFLICT/NEEDS_CLARIFICATION após uma
 	// orientação humana. PendingHead/PendingBase registram a evidência observada
@@ -236,6 +247,18 @@ type ConflictState struct {
 	PendingDecision bool   `json:"pending_decision,omitempty"`
 	PendingHead     string `json:"pending_head,omitempty"`
 	PendingBase     string `json:"pending_base,omitempty"`
+}
+
+// CumulativeAttempts devolve o contador cumulativo efetivo de tentativas de
+// conflito. Runs legadas (sem LifetimeAttempts) preservam o valor de Attempts.
+func (s *ConflictState) CumulativeAttempts() int {
+	if s == nil {
+		return 0
+	}
+	if s.Attempts > s.LifetimeAttempts {
+		return s.Attempts
+	}
+	return s.LifetimeAttempts
 }
 
 type BaseSyncState struct {
