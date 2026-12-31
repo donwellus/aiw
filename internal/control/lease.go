@@ -190,8 +190,8 @@ func (l *runLeases) hasRunLeasesLocked() (bool, error) {
 	return false, nil
 }
 
-// pruneLocked remove leases órfãos (mtime mais antigo que o TTL) que não
-// estejam em posse deste processo.
+// pruneLocked remove leases órfãos (PID morto ou mtime mais antigo que o TTL)
+// que não estejam em posse deste processo.
 func (l *runLeases) pruneLocked() {
 	now := l.clock()
 	l.pruneFileLocked(filepath.Join(l.base, "global.lock"), "", now)
@@ -212,14 +212,116 @@ func (l *runLeases) pruneFileLocked(path, runID string, now time.Time) {
 	if l.held[runID] {
 		return
 	}
-	info, err := os.Stat(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return
 	}
-	if now.Sub(info.ModTime()) <= l.ttl {
+	if l.leaseFileLive(path, now) {
 		return
 	}
 	_ = os.Remove(path)
+}
+
+// leaseFileLive informa se o arquivo existe e está vivo: dentro do TTL e, se
+// houver PID no metadata, com processo vivo.
+func (l *runLeases) leaseFileLive(path string, now time.Time) bool {
+	if l == nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if now.IsZero() {
+		now = l.clock()
+	}
+	if now.Sub(info.ModTime()) > l.ttl {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var meta leaseMetadata
+		if json.Unmarshal(data, &meta) == nil && meta.PID > 0 && !process.Alive(meta.PID) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *runLeases) metadataAt(path string) (leaseMetadata, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return leaseMetadata{}, false
+	}
+	var meta leaseMetadata
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return leaseMetadata{}, false
+	}
+	return meta, true
+}
+
+type releasedLease struct {
+	key    string
+	reason string
+	pid    int
+}
+
+// pruneOrphansDetailed remove leases órfãos (global e por run) que não estão
+// em posse deste processo nem vivos, devolvendo chave, motivo e PID.
+func (l *runLeases) pruneOrphansDetailed(now time.Time) []releasedLease {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.IsZero() {
+		now = l.clock()
+	}
+	released := make([]releasedLease, 0)
+	tryRemove := func(path, key string) {
+		if l.held[key] {
+			return
+		}
+		if _, err := os.Stat(path); err != nil {
+			return
+		}
+		if l.leaseFileLive(path, now) {
+			return
+		}
+		reason := "ttl_expirado"
+		pid := 0
+		if meta, ok := l.metadataAt(path); ok {
+			pid = meta.PID
+			if meta.PID > 0 && !process.Alive(meta.PID) {
+				reason = "pid_morto"
+			}
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		released = append(released, releasedLease{key: key, reason: reason, pid: pid})
+	}
+	tryRemove(filepath.Join(l.base, "global.lock"), "")
+	entries, err := os.ReadDir(l.runs)
+	if err != nil {
+		return released
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lock") {
+			continue
+		}
+		key := strings.TrimSuffix(entry.Name(), ".lock")
+		tryRemove(filepath.Join(l.runs, entry.Name()), key)
+	}
+	return released
+}
+
+func (l *runLeases) pruneOrphans(now time.Time) []string {
+	detailed := l.pruneOrphansDetailed(now)
+	keys := make([]string, 0, len(detailed))
+	for _, item := range detailed {
+		keys = append(keys, item.key)
+	}
+	return keys
 }
 
 func leaseKey(operation *Operation) string {
@@ -239,25 +341,50 @@ func (l *runLeases) inspectLease(runID string, now time.Time) (exists bool, live
 	if err != nil {
 		return false, false
 	}
-	info, err := os.Stat(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return false, false
 	}
 	exists = true
 	if now.IsZero() {
 		now = l.clock()
 	}
-	if now.Sub(info.ModTime()) > l.ttl {
-		return exists, false
+	return exists, l.leaseFileLive(path, now)
+}
+
+// PruneOrphanLeases remove leases órfãos (PID morto ou TTL vencido) que não
+// estejam em posse deste processo e devolve as chaves removidas ("" é o
+// lease global).
+func (s *OperationStore) PruneOrphanLeases(now time.Time) []string {
+	if s == nil || s.leases == nil {
+		return nil
 	}
-	data, err := os.ReadFile(path)
-	if err == nil {
-		var meta leaseMetadata
-		if json.Unmarshal(data, &meta) == nil && meta.PID > 0 && !process.Alive(meta.PID) {
-			return exists, false
-		}
+	return s.leases.pruneOrphans(now)
+}
+
+// ReleaseLeaseIfDead remove o lease da run somente se existir e não estiver
+// vivo (PID morto ou TTL vencido), sem tocar em lease desta instância.
+func (s *OperationStore) ReleaseLeaseIfDead(runID string, now time.Time) bool {
+	if s == nil || s.leases == nil {
+		return false
 	}
-	return exists, true
+	l := s.leases
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	path, err := l.path(runID)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	if l.leaseFileLive(path, now) {
+		return false
+	}
+	if err := os.Remove(path); err != nil {
+		return false
+	}
+	delete(l.held, runID)
+	return true
 }
 
 // LeaseLive informa se há lease válido para a run.
@@ -282,6 +409,10 @@ func (s *OperationStore) FailOrphanOperation(id, reason string) error {
 	if reason == "" {
 		reason = "operação interrompida (processo encerrado)"
 	}
-	result := map[string]any{"interrupted": true, "orphan": true}
-	return s.Finish(id, StatusFailed, result, reason)
+	result := map[string]any{"interrupted": true, "orphan": true, "reason": reason}
+	if err := s.finish(id, StatusFailed, result, reason, false); err != nil {
+		return err
+	}
+	s.ReleaseLeaseIfDead(leaseKey(operation), time.Now().UTC())
+	return nil
 }

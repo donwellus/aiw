@@ -438,48 +438,133 @@ func (p *Pipeline) restoreDeliverySnapshot(run *RunState, snapshot *DeliveryStat
 	}
 }
 
-// RecoverOrphanDeliveryState recupera um estado ativo órfão no pipeline sem
-// tocar no worktree nem em PendingDecision/Processed/ExternalReview.Rounds.
-func RecoverOrphanDeliveryState(cfg *config.Config, runID string) (bool, error) {
+// RunRecoveryResult descreve a normalização de uma run interrompida no
+// startup/ciclo do daemon.
+type RunRecoveryResult struct {
+	Changed                bool
+	PreviousRunStatus      string
+	RunStatus              string
+	PreviousDeliveryStatus string
+	DeliveryStatus         string
+}
+
+// RecoverInterruptedRun normaliza uma run abandonada por processo morto sem
+// chamar engine nem tocar no worktree: running vira paused; delivery ativo
+// (ou waiting_ci/auto_merge_enabled quando a run estava running ou há
+// evidência de interrupção) vira awaiting_review com worktree_in_use=false.
+// PendingDecision, Processed, ExternalReview.Rounds, estágio e artefatos são
+// preservados. É idempotente: uma segunda chamada sobre o estado normalizado
+// retorna no-op sem novos eventos.
+func RecoverInterruptedRun(cfg *config.Config, runID string, interrupted bool) (RunRecoveryResult, error) {
 	if cfg == nil || strings.TrimSpace(runID) == "" {
-		return false, nil
+		return RunRecoveryResult{}, nil
 	}
 	run, err := LoadRun(cfg, runID)
 	if err != nil {
-		return false, err
+		return RunRecoveryResult{}, err
 	}
-	if run.Status != "paused" || run.Delivery == nil {
-		return false, nil
+	res := RunRecoveryResult{
+		PreviousRunStatus: run.Status,
+		RunStatus:         run.Status,
 	}
-	previousStatus := strings.TrimSpace(run.Delivery.Status)
-	if !IsActiveDeliveryStatus(previousStatus) || !isPRDeliveryRun(run) {
-		return false, nil
+	if run.Delivery != nil {
+		res.PreviousDeliveryStatus = strings.TrimSpace(run.Delivery.Status)
+		res.DeliveryStatus = res.PreviousDeliveryStatus
 	}
-	target := DeliveryStatusAwaitingReview
+	switch run.Status {
+	case "succeeded", "failed", "canceled", "needs_input", "waiting_network":
+		return res, nil
+	}
+	recoverRun := run.Status == "running"
+	deliveryStatus := ""
+	if run.Delivery != nil {
+		deliveryStatus = strings.TrimSpace(run.Delivery.Status)
+	}
+	deliveryRecoverable := false
+	if run.Delivery != nil && isPRDeliveryRun(run) {
+		switch {
+		case IsActiveDeliveryStatus(deliveryStatus):
+			deliveryRecoverable = true
+		case (deliveryStatus == DeliveryStatusWaitingCI || deliveryStatus == DeliveryStatusAutoMergeEnabled) &&
+			(recoverRun || interrupted):
+			deliveryRecoverable = true
+		}
+	}
+	if !recoverRun && !deliveryRecoverable {
+		return res, nil
+	}
+
 	p := &Pipeline{
 		Cfg: cfg,
 		Log: slog.New(slog.NewTextHandler(discardWriter{}, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
-	reason := "recuperada após interrupção do estado " + previousStatus
-	p.transitionDeliveryState(run, DeliveryTransition{
-		Status: target,
-		Reason: reason,
-	})
-	// Garante worktree fora de uso mesmo se o status alvo não mudar por algum
-	// motivo.
-	if run.Delivery != nil {
-		run.Delivery.WorktreeInUse = false
-		run.Delivery.WorktreeReason = ""
+	previousRunStatus := run.Status
+	if recoverRun {
+		run.Status = "paused"
+		run.Error = ""
+	}
+	deliveryReason := "recuperada após interrupção do processo"
+	if deliveryRecoverable {
+		previousDelivery := deliveryStatus
+		target := DeliveryStatusAwaitingReview
+		reason := "recuperada após interrupção do estado " + previousDelivery
+		deliveryReason = reason
+		p.transitionDeliveryState(run, DeliveryTransition{
+			Status: target,
+			Reason: reason,
+		})
+		// Garante worktree fora de uso mesmo se o status alvo não mudar por algum
+		// motivo.
+		if run.Delivery != nil {
+			run.Delivery.WorktreeInUse = false
+			run.Delivery.WorktreeReason = ""
+			p.save(run, p.runDir(run))
+		}
+		appendEvent(p.runDir(run), "delivery.recovery.interrupted", map[string]any{
+			"run_id":          run.ID,
+			"previous_status": previousDelivery,
+			"status":          target,
+			"reason":          reason,
+		})
+		res.PreviousDeliveryStatus = previousDelivery
+		res.DeliveryStatus = target
+	} else if recoverRun {
+		if run.Delivery != nil {
+			run.Delivery.WorktreeInUse = false
+			run.Delivery.WorktreeReason = ""
+		}
 		p.save(run, p.runDir(run))
 	}
-	appendEvent(p.runDir(run), "delivery.recovery.interrupted", map[string]any{
-		"run_id":          run.ID,
-		"previous_status": previousStatus,
-		"status":          target,
-		"reason":          reason,
-	})
+	if recoverRun {
+		finalDeliveryStatus := ""
+		if run.Delivery != nil {
+			finalDeliveryStatus = strings.TrimSpace(run.Delivery.Status)
+		}
+		appendEvent(p.runDir(run), "run.recovered", map[string]any{
+			"run_id":                   run.ID,
+			"previous_status":          previousRunStatus,
+			"status":                   run.Status,
+			"stage":                    run.Stage,
+			"delivery_status":          finalDeliveryStatus,
+			"previous_delivery_status": res.PreviousDeliveryStatus,
+			"reason":                   deliveryReason,
+		})
+	}
 	p.mirror(run)
-	return true, nil
+	res.Changed = true
+	res.RunStatus = run.Status
+	if run.Delivery != nil {
+		res.DeliveryStatus = strings.TrimSpace(run.Delivery.Status)
+	}
+	return res, nil
+}
+
+// RecoverOrphanDeliveryState recupera um estado ativo órfão no pipeline sem
+// tocar no worktree nem em PendingDecision/Processed/ExternalReview.Rounds.
+// Mantém o contrato compatível para runs paused.
+func RecoverOrphanDeliveryState(cfg *config.Config, runID string) (bool, error) {
+	res, err := RecoverInterruptedRun(cfg, runID, false)
+	return res.Changed, err
 }
 
 type discardWriter struct{}

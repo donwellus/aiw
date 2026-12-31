@@ -93,12 +93,19 @@ nos dois modos `awaiting_review` (incluindo legados `pr_review` e
 inelegível, preservando a recuperação de crash pós-merge. `DeliveryReconcileEligible`
 herda a mesma checagem via `DeliveryPollEligible`.
 
-Estado ativo órfão (sem operação `queued`/`running` viva ou lease válido) é
-recuperado na próxima passagem/startup para `awaiting_review` nos dois modos, com
-`worktree_in_use=false`, evento `delivery.recovery.interrupted` com
+Estado ativo órfão (sem operação `queued`/`running` viva, lease vivo ou claim
+vivo) é recuperado na próxima passagem/startup para `awaiting_review` nos dois
+modos, com `worktree_in_use=false`, evento `delivery.recovery.interrupted` com
 `status=awaiting_review` e sem reset/clean/checkout: alterações do worktree e
-`PendingDecision`/`Processed` são preservados. Estado ativo com
-operação/lease vivo não é sobrescrito.
+`PendingDecision`/`Processed` são preservados. Run `running` interrompida é
+normalizada para `paused` preservando estágio/dados; delivery ativo de PR,
+inclusive `waiting_ci`/`auto_merge_enabled` quando a run estava `running` ou há
+operação/lease/claim órfão da run, vira `awaiting_review` e emite
+`run.recovered`/`delivery.recovery.interrupted`. Após normalizar, o startup e o
+ciclo do daemon enfileiram automaticamente a retomada/verificação adequada
+(`delivery_poll`, reconciliação de PR mergeado ou `resume`) respeitando pausa
+global, drain, `PAUSE`, `aiw:hold`, dependências, `needs_input` e terminais
+(ADR 072). Estado ativo com operação/lease/claim vivo não é sobrescrito.
 
 ### Compatibilidade
 

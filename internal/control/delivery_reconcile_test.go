@@ -45,7 +45,7 @@ func TestEnqueueDeliveryReconcileMatrix(t *testing.T) {
 		{name: "needs_input", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Status = "needs_input"
 		}},
-		{name: "running", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
+		{name: "running", status: "waiting_ci", want: "poll", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {
 			run.Status = "running"
 		}},
 		{name: "succeeded", status: "waiting_ci", want: "none", mutate: func(_ *testing.T, _ *controlDeliveryFixture, run *pipeline.RunState) {

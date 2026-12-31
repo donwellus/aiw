@@ -47,5 +47,5 @@ Negativas e riscos:
 
 - `resume` exige daemon ativo e heartbeat; sem ele, fica explícito que não roda.
 - Latência de até ~1s para iniciar uma operação.
-- Operações `running` órfãs após crash do daemon exigem recuperação futura.
+- Operações `queued`/`running` órfãs após crash do daemon são recuperadas automaticamente no startup/ciclo do daemon (ver ADR 072).
 - Cancelamento de run em andamento e needs_input ainda são manuais.
