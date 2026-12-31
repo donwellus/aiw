@@ -120,7 +120,7 @@ func externalNoProgressCeiling(run *RunState, configured int) int {
 // conflictLimitReached informa se o limite efetivo de conflito foi atingido.
 func conflictLimitReached(run *RunState, state *ConflictState, configured int) bool {
 	if entry := latestGuidance(run); entry != nil {
-		return clampUsed(state.Attempts, entry.ConflictBase) >= entry.ConflictReleased
+		return clampUsed(state.CumulativeAttempts(), entry.ConflictBase) >= entry.ConflictReleased
 	}
 	return state.Attempts >= configured
 }
@@ -171,10 +171,11 @@ func BuildGuidanceSummary(run *RunState) *GuidanceSummary {
 		}
 	}
 	if run.Conflict != nil {
+		counter := run.Conflict.CumulativeAttempts()
 		summary.Conflict = &GuidanceMechanismSummary{
 			Released:     entry.ConflictReleased,
-			Used:         clampUsed(run.Conflict.Attempts, entry.ConflictBase),
-			Remaining:    guidanceRemaining(run.Conflict.Attempts, entry.ConflictBase, entry.ConflictReleased),
+			Used:         clampUsed(counter, entry.ConflictBase),
+			Remaining:    guidanceRemaining(counter, entry.ConflictBase, entry.ConflictReleased),
 			PendingItems: copyStrings(run.Conflict.Files),
 		}
 	}

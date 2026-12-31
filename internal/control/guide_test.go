@@ -218,6 +218,67 @@ func TestGuideResolutionMatrixAndHistory(t *testing.T) {
 	}
 }
 
+func TestGuideFreezesCumulativeConflictBase(t *testing.T) {
+	cfg := guideTestConfig(t, 2)
+	run := guideTestRun(t, cfg, "run-guide-cumulative", "paused", "deliver")
+	run.Conflict = &pipeline.ConflictState{Attempts: 1, LifetimeAttempts: 3}
+	if err := pipeline.SaveRun(cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	one := 1
+	if _, err := Guide(cfg, run.ID, "base cumulativa", &one, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := pipeline.LoadRun(cfg, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Guidance.History[0].ConflictBase; got != 3 {
+		t.Fatalf("ConflictBase = %d, esperado 3", got)
+	}
+	events := readGuideEvents(t, cfg, run.ID)
+	if len(events) != 1 || events[0]["conflict_base"] != float64(3) {
+		t.Fatalf("eventos = %+v", events)
+	}
+
+	// Run legada só com attempts continua congelando o valor legado.
+	legacy := guideTestRun(t, cfg, "run-guide-legacy", "paused", "deliver")
+	legacy.Conflict = &pipeline.ConflictState{Attempts: 2}
+	if err := pipeline.SaveRun(cfg, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Guide(cfg, legacy.ID, "legado", &one, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	loadedLegacy, err := pipeline.LoadRun(cfg, legacy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loadedLegacy.Guidance.History[0].ConflictBase; got != 2 {
+		t.Fatalf("ConflictBase legado = %d, esperado 2", got)
+	}
+}
+
+func readGuideEvents(t *testing.T, cfg *config.Config, runID string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cfg.RunsDir(), runID, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event)
+	}
+	return events
+}
+
 func TestGuideIsolationBetweenRuns(t *testing.T) {
 	cfg := guideTestConfig(t, 2)
 	a := guideTestRun(t, cfg, "run-a", "paused", "deliver")
