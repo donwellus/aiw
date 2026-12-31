@@ -975,6 +975,44 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   imediato de startup/restart + periódico), sem `aiw_resume`; nesse modo a
   reconciliação é a única ação do loop de delivery (sem passagem periódica de
   review/CI, sem auto-merge de PR `OPEN` e sem recuperação de órfãos no tick).
+  O startup (incluindo `--once` e restart) e o ciclo principal do daemon
+  executam `RecoverOrphanState` em todos os modos, inclusive `auto`, recuperando
+  operações/leases/claims órfãos e runs interrompidas.
+- Recuperação de órfãos após morte do processo (`RecoverOrphanState`,
+  ADR 072): no startup do daemon (incluindo `--once` e restart) e no ciclo
+  principal periódico, em todos os modos de `delivery.merge`, o daemon detecta
+  operações `queued`/`running` sem executor, leases em `.aiw/control/locks/` e
+  claims em `.aiw/state/claims/` cujo PID está comprovadamente morto (inexistente
+  ou zumbi via `process.Alive`) ou cujo lease/claim venceu o TTL existente,
+  sem esperar o TTL longo quando o PID está morto. Recursos com PID/lease vivo
+  dentro do TTL nunca são tocados. Operações órfãs viram `failed` com resultado
+  `{interrupted:true, orphan:true, reason}` e motivo auditável; leases e claims
+  órfãos são liberados sob lock de takeover/recheck. Runs em `running` e/ou com
+  `delivery.status` ativo (`fixing`, `answering`, `syncing`,
+  `resolving_conflict`, `remediating`, `merging`, e `waiting_ci`/
+  `auto_merge_enabled` quando interrompidas) são normalizadas para `paused` e
+  `awaiting_review` com `worktree_in_use=false`/`worktree_reason` limpo,
+  preservando worktree/diff/artefatos, `PendingDecision`, `Processed`,
+  `ExternalReview.Rounds`, estágio e estado de tarefa reconciliado para
+  `paused`, sem chamar engine; runs `running` sem delivery ativo apenas viram
+  `paused`. Após normalizar, a retomada é enfileirada automaticamente via
+  `EnqueueIfIdle` com revalidação sob lease: `delivery_poll` para PR elegível em
+  `manual`/`delegated` com `poll_interval > 0`, reconciliação de PR mergeado
+  (`reconcile=merged_pr`) quando cabível (inclusive `auto` com `PRMerged`/
+  `merged`), `resume` (`recovery=true`) para estado ativo em `auto` ainda não
+  conhecido como mergeado e para os demais casos (sem delivery ativo,
+  local/`none`, `poll_interval: 0`). Gates (pausa global `PAUSE`, drain,
+  marcador `PAUSE` da run, `aiw:hold` em labels/fonte, dependências pendentes,
+  `needs_input`, `waiting_network` e terminais) bloqueiam o enfileiramento e a
+  reconciliação, mas a normalização/limpeza de órfãos pode ocorrer para deixar o
+  estado consistente. Eventos estáveis e idempotentes na transição efetiva:
+  `run.recovered`, `delivery.recovery.interrupted`, `control.operation.recovered`,
+  `control.claim.recovered`, `control.lease.recovered`. O tick de delivery em
+  `auto` continua só reconciliando PR `MERGED` (sem recuperação de órfãos,
+  passagem periódica ou auto-merge de `OPEN`); em `manual`/`delegated` o tick
+  chama a recuperação via `EnqueueDeliveryPolls`. `poll_interval: 0` e `--once`
+  desligam o loop/tick de delivery, mas o startup e o ciclo principal continuam
+  recuperando órfãos.
 - Atualização da branch quando a base avança (`delivery.base_update.default_branch`
   para base principal e `.stacked` para pai empilhado aberto; valores `wait`,
   `on_advance`, `when_approved`; ausência/`null`/`{}` mantém o legado):
@@ -1019,8 +1057,10 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   estado/motivo e retorna `result=needs_decision` sem chamar engine; feedback
   novo reentra o ciclo automaticamente, e itens removidos/resolvidos do PR
   permitem reclassificar. Em `ready_to_merge` (manual), feedback novo volta ao
-  ciclo com nova rodada. Estado ativo órfão (sem operação/lease vivo) é
-  recuperado para `awaiting_review` nos dois modos sem tocar no worktree.
+  ciclo com nova rodada. Estado ativo órfão (sem operação/lease/claim vivo)
+  e run `running` interrompida são recuperados para `paused`/`awaiting_review`
+  sem tocar no worktree, com retomada automática após o startup/ciclo do daemon
+  conforme o modo (`delivery_poll`, reconciliação ou `resume`).
 - PR já mergeado em run `paused` com PR conhecido (em `manual`/`delegated`,
   fora dos estados da passagem periódica, ex.: `paused`, `conflict`, `open`,
   vazio, `merged` sem `PRMerged` ou status de modo incompatível; em `auto`,
@@ -1031,7 +1071,9 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   terminal `recordPRMerged`/`finishDeliverySuccess`, com write-back e task
   `succeeded`), sem engine, remediação de CI, merge ou alteração do worktree;
   a varredura não grava `delivery_next_poll_at`. Em `auto` não há passagem
-  periódica nem auto-merge de `OPEN`; a reconciliação é a única ação do loop.
+  periódica nem auto-merge de `OPEN`; a reconciliação é a única ação do loop de
+  delivery, enquanto o startup e o ciclo principal ainda executam
+  `RecoverOrphanState`.
   `OPEN`/`CLOSED` sem merge e erro transitório são no-op observável para o
   próximo ciclo; `needs_input` não é reconciliada. Pausa global, drain,
   `PAUSE` da run e `aiw:hold` bloqueiam a varredura, e
@@ -1378,5 +1420,4 @@ sem bloquear worker`) passou a depender de #81, #82 e #83.
   de `running` e sem política de justiça/starvation. `aiw:hold` continua sendo
   pausa manual.
 - Sem notificações proativas.
-- Operações `running` órfãs após crash do daemon exigem recuperação manual.
 - É necessário manter OpenCode e o daemon vivos.

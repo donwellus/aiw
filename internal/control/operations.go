@@ -351,11 +351,17 @@ func (s *OperationStore) ClaimNext() (*Operation, error) {
 }
 
 func (s *OperationStore) Finish(id, status string, result map[string]any, errMessage string) error {
+	return s.finish(id, status, result, errMessage, true)
+}
+
+func (s *OperationStore) finish(id, status string, result map[string]any, errMessage string, releaseOwnedLease bool) error {
 	operation, err := s.Get(id)
 	if err != nil {
 		return err
 	}
-	defer s.leases.Release(leaseKey(operation))
+	if releaseOwnedLease {
+		defer s.leases.Release(leaseKey(operation))
+	}
 	now := time.Now().UTC()
 	operation.Status = status
 	operation.FinishedAt = &now
